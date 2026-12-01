@@ -1099,5 +1099,10 @@ describe('TradeOS v2 16 REST Routes', () => {
     expect(cleanRes.status).toBe(200);
     expect(settingsRepo.get('paper_wallet_balance')).toEqual({ balance: 5000, currency: 'USDT' });
     expect(resetCleanSlate).toHaveBeenCalledWith(5000);
+
+    settingsRepo.set('paper_wallet_balance', { balance: 4759.74, currency: 'USDT' });
+    const resetBalRes = await callLocal('POST', '/api/paper/reset-balance', {});
+    expect(resetBalRes.status).toBe(200);
+    expect(settingsRepo.get('paper_wallet_balance')).toEqual({ balance: 5000, currency: 'USDT' });
   });
 });

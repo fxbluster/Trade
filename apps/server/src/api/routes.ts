@@ -1085,6 +1085,9 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
 
     try {
+      if (ctx.broker.mode === 'LOCAL_PAPER') {
+        settingsRepo.set('paper_wallet_balance', { balance: 5000, currency: 'USDT' });
+      }
       const walletBalance = await resolvePropFirmWalletBalance(ctx);
       const status = ctx.propFirmRiskGuard.startNewCycle(walletBalance);
       ctx.autoPilotManager?.clearPropFirmBlock();
@@ -1100,6 +1103,24 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { error: `Failed to start new prop firm cycle: ${msg}` });
     }
+  });
+
+  // 26b. POST /api/paper/reset-balance — Reset LOCAL_PAPER wallet balance to $5,000 when flat
+  app.post('/api/paper/reset-balance', async (_req: Request, res: Response) => {
+    if (ctx.broker.mode !== 'LOCAL_PAPER') {
+      return sendJson(res, 400, { error: 'Balance reset is only available in LOCAL_PAPER mode.' });
+    }
+    const tradesRepo = new TradesRepo(ctx.db);
+    const active = tradesRepo.getActivePosition(ctx.broker.mode);
+    if (active) {
+      return sendJson(res, 409, {
+        error: `Active position exists on ${active.symbol}. Close all positions before resetting paper balance.`,
+        code: 'OPEN_POSITION_EXISTS',
+      });
+    }
+    settingsRepo.set('paper_wallet_balance', { balance: 5000, currency: 'USDT' });
+    const account = await ctx.broker.getAccount();
+    sendJson(res, 200, { ok: true, account });
   });
 
   // 27. POST /api/admin/clean-slate — Wipe historical trades, logs, cooldowns, and propfirm cycles

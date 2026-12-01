@@ -1241,6 +1241,43 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
   });
 
+  // 29. POST /api/admin/trades/:id/adjust — One-time admin correction for a CLOSED trade record
+  app.post('/api/admin/trades/:id/adjust', (req: Request, res: Response) => {
+    const tradeId = String(req.params?.id || '').trim();
+    if (!tradeId) {
+      return sendJson(res, 400, { error: 'Missing trade id' });
+    }
+    const existing = ctx.db.prepare('SELECT * FROM trades WHERE id = ?').get(tradeId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      return sendJson(res, 404, { error: 'Trade not found' });
+    }
+    if (existing.status !== 'CLOSED') {
+      return sendJson(res, 409, { error: 'Only CLOSED trades can be adjusted' });
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const allowed = ['quantity', 'margin_usd', 'realized_pnl', 'fees_usd'] as const;
+    const updates: string[] = [];
+    const values: number[] = [];
+    for (const key of allowed) {
+      if (body[key] !== undefined) {
+        const num = Number(body[key]);
+        if (!Number.isFinite(num)) {
+          return sendJson(res, 400, { error: `Invalid numeric value for ${key}` });
+        }
+        updates.push(`${key} = ?`);
+        values.push(num);
+      }
+    }
+    if (updates.length === 0) {
+      return sendJson(res, 400, { error: 'No valid fields provided' });
+    }
+    ctx.db.prepare(`UPDATE trades SET ${updates.join(', ')} WHERE id = ?`).run(...values, tradeId);
+    const updated = ctx.db.prepare('SELECT * FROM trades WHERE id = ?').get(tradeId);
+    sendJson(res, 200, { ok: true, trade: updated });
+  });
+
   return app;
 }
 

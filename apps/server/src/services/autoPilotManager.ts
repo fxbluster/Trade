@@ -169,6 +169,7 @@ export class AutoPilotManager {
   private oppositeFirstSeenAtBySymbol: Map<string, number> = new Map();
   private readonly oppositePersistenceMs = 30_000;
   private peakPriceByTrade: Map<string, number> = new Map();
+  private worstPriceByTrade: Map<string, number> = new Map();
   private recordedClosedTradeIds: Set<string> = new Set();
   private isManagingPosition: boolean = false;
   private isManagingSymbol: Set<string> = new Set();
@@ -2122,6 +2123,70 @@ export class AutoPilotManager {
         this.oppositeConsensusTickCount = 0;
       }
     }
+
+    // Case 4: Stale Recovery Breakeven (20m+) & Time-Decay Exit (40m+) when TP1 has not hit
+    if (trade.status === 'OPEN' && trade.opened_at && trade.opened_at > 0) {
+      const prevWorst = this.worstPriceByTrade.get(trade.id) ?? trade.entry_price;
+      const worstPrice =
+        trade.side === 'BUY' ? Math.min(prevWorst, markPrice) : Math.max(prevWorst, markPrice);
+      if (worstPrice !== prevWorst || !this.worstPriceByTrade.has(trade.id)) {
+        this.worstPriceByTrade.set(trade.id, worstPrice);
+      }
+
+      const nowMs = Date.now();
+      const tradeAgeMs = nowMs - trade.opened_at;
+      const slDist =
+        trade.stop_loss && trade.stop_loss > 0
+          ? Math.abs(trade.entry_price - trade.stop_loss)
+          : trade.entry_price * 0.005;
+      const maxAdverseDist =
+        trade.side === 'BUY'
+          ? Math.max(0, trade.entry_price - worstPrice)
+          : Math.max(0, worstPrice - trade.entry_price);
+      const feeSafeBePrice =
+        trade.side === 'BUY' ? trade.entry_price * 1.0008 : trade.entry_price * 0.9992;
+      const recoveredToFeeSafeBe =
+        trade.side === 'BUY' ? markPrice >= feeSafeBePrice : markPrice <= feeSafeBePrice;
+
+      if (
+        tradeAgeMs >= 20 * 60_000 &&
+        maxAdverseDist >= Math.max(slDist * 0.5, trade.entry_price * 0.0015) &&
+        recoveredToFeeSafeBe
+      ) {
+        this.state = 'CLOSING';
+        this.tradesRepo.update(trade.id, { status: 'CLOSING_IN_PROGRESS' });
+        this.broadcastStatus();
+        try {
+          await this.tradeManager.closePosition(symbol, 'STALE_RECOVERY_EXIT');
+        } finally {
+          const updated = this.tradesRepo.getById(tradeId);
+          this.handlePositionClosed(updated);
+        }
+        return;
+      }
+
+      if (tradeAgeMs >= 40 * 60_000 && profitPerUnit >= -trade.entry_price * 0.0025) {
+        const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
+        const thesisLost =
+          snapshot &&
+          (!snapshot.consensusMet ||
+            snapshot.compositeScore < 55 ||
+            (trade.side === 'BUY' && snapshot.consensusBias !== 'BULLISH') ||
+            (trade.side === 'SELL' && snapshot.consensusBias !== 'BEARISH'));
+        if (thesisLost) {
+          this.state = 'CLOSING';
+          this.tradesRepo.update(trade.id, { status: 'CLOSING_IN_PROGRESS' });
+          this.broadcastStatus();
+          try {
+            await this.tradeManager.closePosition(symbol, 'TIME_DECAY_EXIT');
+          } finally {
+            const updated = this.tradesRepo.getById(tradeId);
+            this.handlePositionClosed(updated);
+          }
+          return;
+        }
+      }
+    }
   }
 
   /**
@@ -2193,6 +2258,7 @@ export class AutoPilotManager {
     this.oppositeFirstSeenAtBySymbol.delete(sym);
     if (trade?.id) {
       this.peakPriceByTrade.delete(trade.id);
+      this.worstPriceByTrade.delete(trade.id);
     }
     const remainingTrades = this.syncOpenTradesFromDb().filter((t) => t.id !== trade?.id);
     if (trade?.id) {

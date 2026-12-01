@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.13',
+    timestampMs: Date.parse('2026-12-01T16:40:00Z'),
+    timeLabel: '20:40',
+    summary: '20dəq+ zərərdən girişə qayıdanda başabaş çıxış (STALE_RECOVERY_EXIT) və 40dəq+ siqnal sönməsində TIME_DECAY_EXIT',
+  },
+  {
     version: 'v2.12',
     timestampMs: Date.parse('2026-12-01T15:45:00Z'),
     timeLabel: '19:45',

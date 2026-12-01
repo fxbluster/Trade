@@ -202,6 +202,36 @@ export class LocalPaperAdapter implements BrokerAdapter {
     });
   }
 
+  private recordFillPosition(
+    symUpper: string,
+    side: TradeSide,
+    execPrice: number,
+    qty: number,
+    leverage: number,
+    marginUsd: number,
+    openedAt: number
+  ): void {
+    const existing = this.positions.get(symUpper);
+    if (existing && existing.side === side && existing.quantity > 0) {
+      const totalQty = existing.quantity + qty;
+      const weightedEntry =
+        (existing.entryPrice * existing.quantity + execPrice * qty) / totalQty;
+      existing.entryPrice = Number(weightedEntry.toFixed(6));
+      existing.quantity = Number(totalQty.toFixed(6));
+      existing.marginUsd = Number((existing.marginUsd + marginUsd).toFixed(4));
+      return;
+    }
+    this.positions.set(symUpper, {
+      symbol: symUpper,
+      side,
+      entryPrice: execPrice,
+      quantity: qty,
+      leverage,
+      marginUsd,
+      openedAt,
+    });
+  }
+
   /**
    * Attaches live mark price tick from Mainnet streams to evaluate paper LIMIT & SL/TP orders.
    */
@@ -228,15 +258,7 @@ export class LocalPaperAdapter implements BrokerAdapter {
 
         const lev = ord.leverage ?? 10;
         const margin = ord.marginUsd ?? (execPrice * ord.quantity) / lev;
-        this.positions.set(symUpper, {
-          symbol: symUpper,
-          side: ord.side,
-          entryPrice: execPrice,
-          quantity: ord.quantity,
-          leverage: lev,
-          marginUsd: margin,
-          openedAt: Date.now(),
-        });
+        this.recordFillPosition(symUpper, ord.side, execPrice, ord.quantity, lev, margin, Date.now());
 
         this.ordersById.set(orderId, {
           orderId,
@@ -478,16 +500,16 @@ export class LocalPaperAdapter implements BrokerAdapter {
 
     const filledAt = Date.now();
 
-    // Record position
-    this.positions.set(symUpper, {
-      symbol: symUpper,
-      side: req.side,
-      entryPrice: execPrice,
-      quantity: qty,
-      leverage: req.leverage,
-      marginUsd: req.marginUsd,
-      openedAt: filledAt,
-    });
+    // Record position (accumulate across TWAP child slices)
+    this.recordFillPosition(
+      symUpper,
+      req.side,
+      execPrice,
+      qty,
+      req.leverage,
+      req.marginUsd,
+      filledAt
+    );
 
     const filledResult: OrderExecutionResult = {
       orderId,

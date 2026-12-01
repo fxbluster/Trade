@@ -1515,6 +1515,7 @@ export class AutoPilotManager {
           leverage,
           margin_usd: actualMarginUsd,
           stop_loss: anchoredStopLoss,
+          initial_stop_loss: anchoredStopLoss,
           tp1: anchoredTp1,
           tp2: anchoredTp2,
           be_price: bePrice,

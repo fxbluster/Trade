@@ -32,6 +32,7 @@ export type BlockReason =
   | 'BLOCKED_AIRBAG_VIOLATION'
   | 'UPCOMERS_DAILY_HALT'
   | 'UPCOMERS_TRAILING_HALT'
+  | 'COUNTER_ORDER_FLOW_VETO'
   | 'CYCLE_TERMINAL';
 
 export type AutoPilotState =

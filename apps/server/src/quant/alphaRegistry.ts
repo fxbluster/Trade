@@ -207,24 +207,51 @@ export class AlphaRegistry {
       };
     }
 
-    // 1. Compute raw outputs and align sign with authoritative confirmed pillars when provided
+    // 1. Compute raw outputs and sync with authoritative pillars when provided
     const contextPillars = (context as FactorEvaluationContext & {
-      pillars?: Array<{ id: string; bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'; confirmed: boolean }>;
+      pillars?: Array<{
+        id: string;
+        bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+        confirmed: boolean;
+        score?: number;
+      }>;
     }).pillars;
 
     const outputs: FactorOutput[] = this.factors.map((f) => {
       const out = f.computeFactor(context);
       if (contextPillars && contextPillars.length > 0) {
         const matchedPillar = contextPillars.find((p) => p.id === out.factorId);
-        if (matchedPillar && matchedPillar.confirmed && matchedPillar.bias !== 'NEUTRAL') {
+        if (matchedPillar) {
+          // [DEF-17] Pillar-Neutral Sync: never hallucinate alpha when the pillar is NEUTRAL or unconfirmed
+          if (!matchedPillar.confirmed || matchedPillar.bias === 'NEUTRAL') {
+            return {
+              ...out,
+              rawAlpha: 0,
+              bias: 'NEUTRAL',
+              confidence: 0,
+            };
+          }
+
           const expectedSign = matchedPillar.bias === 'BULLISH' ? 1 : -1;
-          const mag = Math.abs(out.rawAlpha);
-          if (out.rawAlpha * expectedSign < 0) {
+          let mag = Math.abs(out.rawAlpha);
+          let nextConfidence = out.confidence;
+
+          // [DEF-18] ORDER_FLOW_L2 Sync: preserve strong confirmed pillar magnitude (|rawAlpha| >= 0.5)
+          if (out.factorId === 'ORDER_FLOW_L2' && matchedPillar.score !== undefined) {
+            const pillarMag = Math.max(0.5, Math.min(1.0, matchedPillar.score / 100));
+            if (mag < pillarMag) {
+              mag = pillarMag;
+              nextConfidence = Math.max(nextConfidence, mag);
+            }
+          }
+
+          if (out.rawAlpha * expectedSign < 0 || mag !== Math.abs(out.rawAlpha)) {
             const alignedAlpha = expectedSign * mag;
             return {
               ...out,
               rawAlpha: alignedAlpha,
               bias: mag > 0.1 ? matchedPillar.bias : out.bias,
+              confidence: nextConfidence,
             };
           }
         }

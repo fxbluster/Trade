@@ -819,5 +819,57 @@ describe('AlphaRegistry', () => {
       expect(weightsNoPenalty[0]).toBeCloseTo(0.5, 6);
       expect(weightsNoPenalty[1]).toBeCloseTo(0.5, 6);
     });
+
+    it('[DEF-17 & DEF-18] zeros factor rawAlpha when matched pillar is NEUTRAL/unconfirmed and syncs confirmed ORDER_FLOW_L2 magnitude', () => {
+      const registry = new AlphaRegistry();
+      registry.registerFactor(
+        createMockFactor('NATIVE_SMC', 'Native SMC', 0.3, {
+          rawAlpha: -1.0,
+          bias: 'BEARISH',
+          confidence: 0.9,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('CVD_ABSORPTION', 'CVD Absorption', 0.3, {
+          rawAlpha: -0.8,
+          bias: 'BEARISH',
+          confidence: 0.8,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('ORDER_FLOW_L2', 'Order Flow L2', 0.4, {
+          rawAlpha: 0.031,
+          bias: 'NEUTRAL',
+          confidence: 0.031,
+        })
+      );
+
+      const res = registry.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 150,
+        candles: [],
+        timestamp: Date.now(),
+        pillars: [
+          { id: 'NATIVE_SMC', bias: 'NEUTRAL', confirmed: false, score: 50 },
+          { id: 'CVD_ABSORPTION', bias: 'BULLISH', confirmed: false, score: 55 },
+          { id: 'ORDER_FLOW_L2', bias: 'BULLISH', confirmed: true, score: 100 },
+        ],
+      } as any);
+
+      const smc = res.details.find((d) => d.factorId === 'NATIVE_SMC')!;
+      const cvd = res.details.find((d) => d.factorId === 'CVD_ABSORPTION')!;
+      const flow = res.details.find((d) => d.factorId === 'ORDER_FLOW_L2')!;
+
+      // DEF-17: NEUTRAL / unconfirmed pillars clamp rawAlpha to 0 and bias to NEUTRAL
+      expect(smc.rawAlpha).toBe(0);
+      expect(smc.bias).toBe('NEUTRAL');
+      expect(cvd.rawAlpha).toBe(0);
+      expect(cvd.bias).toBe('NEUTRAL');
+
+      // DEF-18: Confirmed ORDER_FLOW_L2 (score 100, BULLISH) lifts rawAlpha >= 0.5
+      expect(flow.rawAlpha).toBeGreaterThanOrEqual(0.5);
+      expect(flow.bias).toBe('BULLISH');
+      expect(res.compositeBias).toBe('BULLISH');
+    });
   });
 });

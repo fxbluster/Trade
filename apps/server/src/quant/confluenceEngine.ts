@@ -409,14 +409,28 @@ export class ConfluenceEngine {
       baseRecommendedAction === 'SELL' ||
       baseRecommendedAction === 'STRONG_SELL';
 
+    // [DEF-19] Counter-OrderFlow Veto: block entry when ORDER_FLOW_L2 strongly opposes (confirmed, score >= 90)
+    const counterOrderFlowVeto =
+      !gateCheck.blocked &&
+      p4OrderFlow.confirmed &&
+      p4OrderFlow.score >= 90 &&
+      p4OrderFlow.bias !== 'NEUTRAL' &&
+      mathBias !== 'NEUTRAL' &&
+      p4OrderFlow.bias !== mathBias;
+
+    const effectiveBlockReason: BlockReason | null = blockReason
+      ?? (counterOrderFlowVeto ? 'COUNTER_ORDER_FLOW_VETO' : null);
+
     const consensusMet =
       !gateCheck.blocked &&
       !isHardLongVeto &&
+      !counterOrderFlowVeto &&
       (isScoreThresholdMode
         ? thresholdMet && isActionable
         : compositeScore >= 75 || (compositeScore >= 60 && thresholdMet && isActionable));
     const consensusBias = consensusMet ? mathBias : 'NEUTRAL';
-    const finalRecommendedAction = gateCheck.blocked ? 'WAIT' : baseRecommendedAction;
+    const finalRecommendedAction =
+      gateCheck.blocked || counterOrderFlowVeto ? 'WAIT' : baseRecommendedAction;
 
     const factorDetails: FactorDetail[] | undefined = alphaEval?.details;
     const factorOutputs: FactorOutput[] | undefined = alphaEval?.details?.map((d) => ({
@@ -472,7 +486,7 @@ export class ConfluenceEngine {
       activeFvgs,
       activeOrderBlocks,
       latestSweep,
-      blockReason,
+      blockReason: effectiveBlockReason,
       eventBlackoutActive,
       noiseBandActive,
       noiseBand: noiseBandTelemetry,

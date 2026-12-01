@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.11',
+    timestampMs: Date.parse('2026-12-01T15:25:00Z'),
+    timeLabel: '19:25',
+    summary: 'DEF-17..19: Sütun↔MGS tam sinxronizasiya (NEUTRAL=0), ORDER_FLOW_L2 uyğunlaşması və 90+ əks-axın vetosu',
+  },
+  {
     version: 'v2.10',
     timestampMs: Date.parse('2026-12-01T15:00:00Z'),
     timeLabel: '19:00',

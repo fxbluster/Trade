@@ -230,10 +230,11 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       for (let m = 15; m >= 1; m--) {
         engine.orderFlowEngine.processTrade(m * 10, false, now - m * 60_000, 105);
       }
-      // Aggressive seller absorption: large market sells fail to push price down (price rises 105 -> 105.5)
-      engine.orderFlowEngine.processTrade(600, true, now - 2000, 105);
-      engine.orderFlowEngine.processTrade(600, true, now - 1000, 105.5);
-      // Heavy Level 2 bid depth pressure
+      // Aggressive seller absorption in the 15m window: large market sells fail to push price down (price rises 105 -> 105.5)
+      engine.orderFlowEngine.processTrade(600, true, now - 70_000, 105);
+      engine.orderFlowEngine.processTrade(600, true, now - 65_000, 105.5);
+      // Current 60s aggressive buyer follow-through + heavy Level 2 bid depth pressure
+      engine.orderFlowEngine.processTrade(500, false, now - 1000, 105.5);
       engine.orderFlowEngine.updateDepth([[105.5, 5000]], [[106, 50]]);
 
       // 4. SENTIMENT_MACRO: Bullish headlines
@@ -665,6 +666,60 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       const sumWeights = activeFactors.reduce((s, f) => s + f.effectiveWeight, 0);
       expect(sumWeights).toBeCloseTo(1.0, 6);
       expect(snap.telemetryEvent?.collinearFactors).toContain('Funding Arbitrage');
+    });
+
+    it('[DEF-19] vetoes entry with COUNTER_ORDER_FLOW_VETO when ORDER_FLOW_L2 pillar strongly opposes (confirmed, score >= 90)', () => {
+      const isolatedEngine = new ConfluenceEngine({
+        economicEventGuard: new EconomicEventGuard(),
+        noiseBandEngine: new NoiseBandEngine(),
+      });
+      isolatedEngine.setConsensusThreshold(65);
+
+      // Force ORDER_FLOW_L2 pillar to BULLISH(100), confirmed
+      vi.spyOn(isolatedEngine.orderFlowEngine, 'evaluateL2').mockReturnValue({
+        id: 'ORDER_FLOW_L2',
+        title: 'Order Flow L2',
+        score: 100,
+        bias: 'BULLISH',
+        valueText: '20x Buy Flow',
+        subText: 'Strong bid pressure',
+        confirmed: true,
+        updatedAt: Date.now(),
+      });
+
+      // AlphaRegistry proposes a strong BEARISH (SELL) setup
+      isolatedEngine.setAlphaRegistry({
+        evaluate: vi.fn().mockReturnValue({
+          compositeBias: 'BEARISH',
+          compositeScore: 20, // converts to 80 in ConfluenceEngine
+          rawConviction: -0.6,
+          details: [
+            {
+              factorId: 'MACRO_REGIME',
+              name: 'Macro Regime',
+              rawAlpha: -0.8,
+              orthogonalAlpha: -0.8,
+              posteriorWeight: 1,
+              bias: 'BEARISH',
+              confidence: 0.9,
+              isCollinear: false,
+              informationRatio: 1.5,
+            },
+          ],
+          evaluatedAt: Date.now(),
+        }),
+      } as any);
+
+      const snap = isolatedEngine.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 100,
+        indicators: createMockIndicators(),
+        cvd: createMockCvd(),
+      });
+
+      expect(snap.blockReason).toBe('COUNTER_ORDER_FLOW_VETO');
+      expect(snap.recommendedAction).toBe('WAIT');
+      expect(snap.consensusMet).toBe(false);
     });
   });
 });

@@ -60,6 +60,7 @@ export class BinanceStreamsManager {
   private safetySyncIntervalMs: number;
 
   private publicWs: WebSocket | null = null;
+  private publicDepthWs: WebSocket | null = null;
   private userDataWs: WebSocket | null = null;
 
   private activeSymbols: Set<string> = new Set();
@@ -84,7 +85,7 @@ export class BinanceStreamsManager {
     this.publicWsBaseUrl =
       options.publicWsBaseUrl ||
       process.env.BINANCE_PUBLIC_WS_URL ||
-      'wss://fstream.binance.com/ws';
+      'wss://fstream.binance.com/market/ws';
     this.userDataWsBaseUrl =
       options.userDataWsBaseUrl ||
       process.env.BINANCE_USER_DATA_WS_URL ||
@@ -170,8 +171,28 @@ export class BinanceStreamsManager {
     }
 
     this.connectPublicWs();
+    if (this.publicWsBaseUrl.includes('/market/ws')) {
+      this.connectPublicDepthWs();
+    }
     await this.startUserDataStream();
     this.startSafetySyncTimer();
+  }
+
+  private getMarketStreams(symLower: string): string[] {
+    return [
+      `${symLower}@markPrice@1s`,
+      `${symLower}@kline_1m`,
+      `${symLower}@kline_5m`,
+      `${symLower}@kline_15m`,
+      `${symLower}@kline_1h`,
+      `${symLower}@aggTrade`,
+    ];
+  }
+
+  private sendSubMsg(ws: WebSocket | null, method: 'SUBSCRIBE' | 'UNSUBSCRIBE', params: string[]): void {
+    if (ws && ws.readyState === WebSocket.OPEN && params.length > 0) {
+      ws.send(JSON.stringify({ method, params, id: this.subRequestId++ }));
+    }
   }
 
   /**
@@ -182,25 +203,9 @@ export class BinanceStreamsManager {
     if (this.activeSymbols.has(symUpper)) return;
     this.activeSymbols.add(symUpper);
 
-    if (this.publicWs && this.publicWs.readyState === WebSocket.OPEN) {
-      const symLower = symUpper.toLowerCase();
-      const streams = [
-        `${symLower}@markPrice@1s`,
-        `${symLower}@kline_1m`,
-        `${symLower}@kline_5m`,
-        `${symLower}@kline_15m`,
-        `${symLower}@kline_1h`,
-        `${symLower}@aggTrade`,
-        `${symLower}@depth20@100ms`,
-      ];
-      this.publicWs.send(
-        JSON.stringify({
-          method: 'SUBSCRIBE',
-          params: streams,
-          id: this.subRequestId++,
-        })
-      );
-    }
+    const symLower = symUpper.toLowerCase();
+    this.sendSubMsg(this.publicWs, 'SUBSCRIBE', this.getMarketStreams(symLower));
+    this.sendSubMsg(this.publicDepthWs, 'SUBSCRIBE', [`${symLower}@depth20@100ms`]);
   }
 
   /**
@@ -211,85 +216,84 @@ export class BinanceStreamsManager {
     if (!this.activeSymbols.has(symUpper)) return;
     this.activeSymbols.delete(symUpper);
 
-    if (this.publicWs && this.publicWs.readyState === WebSocket.OPEN) {
-      const symLower = symUpper.toLowerCase();
-      const streams = [
-        `${symLower}@markPrice@1s`,
-        `${symLower}@kline_1m`,
-        `${symLower}@kline_5m`,
-        `${symLower}@kline_15m`,
-        `${symLower}@kline_1h`,
-        `${symLower}@aggTrade`,
-        `${symLower}@depth20@100ms`,
-      ];
-      this.publicWs.send(
-        JSON.stringify({
-          method: 'UNSUBSCRIBE',
-          params: streams,
-          id: this.subRequestId++,
-        })
-      );
-    }
+    const symLower = symUpper.toLowerCase();
+    this.sendSubMsg(this.publicWs, 'UNSUBSCRIBE', this.getMarketStreams(symLower));
+    this.sendSubMsg(this.publicDepthWs, 'UNSUBSCRIBE', [`${symLower}@depth20@100ms`]);
   }
 
   // --------------------------------------------------------------------------
-  // Public WebSocket (Mainnet)
+  // Public WebSocket (Mainnet /market/ws + /public/ws for depth)
   // --------------------------------------------------------------------------
+
+  private attachWsHandlers(
+    ws: WebSocket,
+    label: string,
+    getStreams: () => string[],
+    onCloseClear: () => void,
+    reconnect: () => void
+  ): void {
+    ws.on('open', () => {
+      this.sendSubMsg(ws, 'SUBSCRIBE', getStreams());
+    });
+    ws.on('message', (data: WebSocket.RawData) => {
+      try {
+        this.handlePublicMessage(JSON.parse(data.toString()));
+      } catch (err) {
+        console.error(`[${label}] Failed to parse message:`, err);
+      }
+    });
+    ws.on('error', (err: Error) => {
+      console.error(`[${label}] Connection error:`, err.message);
+    });
+    ws.on('close', () => {
+      onCloseClear();
+      if (this.isRunning) {
+        setTimeout(reconnect, 3000);
+      }
+    });
+  }
 
   private connectPublicWs(): void {
     if (!this.isRunning) return;
-
     try {
-      this.publicWs = new WebSocket(this.publicWsBaseUrl);
-
-      this.publicWs.on('open', () => {
-        if (this.activeSymbols.size > 0) {
-          const streams: string[] = [];
-          for (const sym of this.activeSymbols) {
-            const symLower = sym.toLowerCase();
-            streams.push(
-              `${symLower}@markPrice@1s`,
-              `${symLower}@kline_1m`,
-              `${symLower}@kline_5m`,
-              `${symLower}@kline_15m`,
-              `${symLower}@kline_1h`,
-              `${symLower}@aggTrade`,
-              `${symLower}@depth20@100ms`
-            );
-          }
-          this.publicWs?.send(
-            JSON.stringify({
-              method: 'SUBSCRIBE',
-              params: streams,
-              id: this.subRequestId++,
-            })
-          );
-        }
-      });
-
-      this.publicWs.on('message', (data: WebSocket.RawData) => {
-        try {
-          const payload = JSON.parse(data.toString());
-          this.handlePublicMessage(payload);
-        } catch (err) {
-          console.error('[PUBLIC WS] Failed to parse message:', err);
-        }
-      });
-
-      this.publicWs.on('error', (err: Error) => {
-        console.error('[PUBLIC WS] Connection error:', err.message);
-      });
-
-      this.publicWs.on('close', () => {
-        this.publicWs = null;
-        if (this.isRunning) {
-          setTimeout(() => this.connectPublicWs(), 3000);
-        }
-      });
+      const ws = new WebSocket(this.publicWsBaseUrl);
+      this.publicWs = ws;
+      this.attachWsHandlers(
+        ws,
+        'PUBLIC WS',
+        () => Array.from(this.activeSymbols).flatMap((s) => this.getMarketStreams(s.toLowerCase())),
+        () => {
+          this.publicWs = null;
+        },
+        () => this.connectPublicWs()
+      );
     } catch (err) {
       console.error('[PUBLIC WS] Initialization failed:', err);
       if (this.isRunning) {
         setTimeout(() => this.connectPublicWs(), 5000);
+      }
+    }
+  }
+
+  private connectPublicDepthWs(): void {
+    if (!this.isRunning) return;
+    try {
+      const depthUrl = this.publicWsBaseUrl.replace('/market/ws', '/public/ws');
+      const ws = new WebSocket(depthUrl);
+      this.publicDepthWs = ws;
+      this.attachWsHandlers(
+        ws,
+        'PUBLIC DEPTH WS',
+        () => Array.from(this.activeSymbols).map((s) => `${s.toLowerCase()}@depth20@100ms`),
+        () => {
+          this.publicDepthWs = null;
+        },
+        () => this.connectPublicDepthWs()
+      );
+    } catch (err) {
+      console.error('[PUBLIC DEPTH WS] Initialization failed:', err);
+      if (this.isRunning) {
+        setTimeout(() => this.connectPublicDepthWs(), 5000);
       }
     }
   }
@@ -556,6 +560,12 @@ export class BinanceStreamsManager {
         this.publicWs.terminate();
       } catch (_) {}
       this.publicWs = null;
+    }
+    if (this.publicDepthWs) {
+      try {
+        this.publicDepthWs.terminate();
+      } catch (_) {}
+      this.publicDepthWs = null;
     }
 
     if (this.userDataWs) {

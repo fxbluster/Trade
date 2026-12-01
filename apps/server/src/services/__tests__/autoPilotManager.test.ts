@@ -243,8 +243,8 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(mockBroker.openOrderCalls.length).toBe(1);
     const orderReq = mockBroker.openOrderCalls[0];
 
-    // Verify 10% margin cap ($100 on $1000 balance)
-    expect(orderReq.marginUsd).toBe(100);
+    // Verify 1% risk-capped notional ($10 / 2.25% SL = $444.44 -> $44.44 margin)
+    expect(orderReq.marginUsd).toBe(44.44);
     expect(orderReq.leverage).toBe(10);
     expect(orderReq.side).toBe('BUY');
     expect(orderReq.orderType).toBe('MARKET');
@@ -329,15 +329,15 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     });
     tradesRepo.update(tradeId, { status: 'PARTIALLY_CLOSED', remaining_qty: trade.quantity * 0.5 });
 
-    // Price at +0.35% -> POST_TP1_ENTRY_LOCK protects at +0.05% (100.05), while Case 2b must NOT move to 100.20 (< 0.35% floor)
+    // Price at +0.35% -> POST_TP1_ENTRY_LOCK protects at +0.12% (100.12), while Case 2b must NOT move to 100.20 (< 0.35% floor)
     markPrice = trade.entry_price * 1.0035;
     await smallAtrAutoPilot.onTick('SOLUSDT', markPrice);
     const afterLowTick = tradesRepo.getById(tradeId)!;
-    expect(afterLowTick.stop_loss).toBe(Number((trade.entry_price * 1.0005).toFixed(4)));
+    expect(afterLowTick.stop_loss).toBe(Number((trade.entry_price * 1.0012).toFixed(4)));
     expect(afterLowTick.is_breakeven).toBe(0);
 
-    // Price at +0.60% -> BE + net buffer triggers and persists is_breakeven = 1 with SL >= +0.35%
-    markPrice = trade.entry_price * 1.006;
+    // Price at +0.90% -> BE + net buffer triggers and persists is_breakeven = 1 with SL >= +0.35%
+    markPrice = trade.entry_price * 1.009;
     await smallAtrAutoPilot.onTick('SOLUSDT', markPrice);
     const afterHighTick = tradesRepo.getById(tradeId)!;
     expect(afterHighTick.is_breakeven).toBe(1);
@@ -384,20 +384,20 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(autoPilot.getState()).toBe('POSITION_OPEN');
     expect(mockBroker.closePositionCalls.length).toBe(0);
 
-    // Advance past 120s hold guard
+    // Advance past 480s hold guard
     const tradesRepo = new TradesRepo(db);
-    tradesRepo.update(autoPilot.getOpenTradeId()!, { opened_at: Date.now() - 130_000 });
+    tradesRepo.update(autoPilot.getOpenTradeId()!, { opened_at: Date.now() - 490_000 });
 
-    // Tick 1 & Tick 2 within < 30s persistence window -> Position should remain open
-    await autoPilot.onTick('SOLUSDT', 100);
-    await autoPilot.onTick('SOLUSDT', 99.9);
+    // Tick 1 & Tick 2 within < 60s persistence window (outside 0.15% deadband) -> Position should remain open
+    await autoPilot.onTick('SOLUSDT', 99.8);
+    await autoPilot.onTick('SOLUSDT', 99.8);
     expect(autoPilot.getState()).toBe('POSITION_OPEN');
     expect(mockBroker.closePositionCalls.length).toBe(0);
 
-    // Advance sustained opposite signal past 30s persistence window
-    (autoPilot as any).oppositeFirstSeenAtBySymbol.set('SOLUSDT', Date.now() - 35_000);
+    // Advance sustained opposite signal past 60s persistence window
+    (autoPilot as any).oppositeFirstSeenAtBySymbol.set('SOLUSDT', Date.now() - 65_000);
 
-    // Next opposite tick >= 30s -> Must trigger emergency early exit!
+    // Next opposite tick >= 60s -> Must trigger emergency early exit!
     await autoPilot.onTick('SOLUSDT', 99.8);
     expect(mockBroker.closePositionCalls.length).toBe(1);
     expect(mockBroker.closePositionCalls[0].symbol).toBe('SOLUSDT');
@@ -1127,11 +1127,11 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     await tinyAtrAutoPilot.onTick('SOLUSDT', 100);
     expect(mockBroker.openOrderCalls).toHaveLength(1);
     const req = mockBroker.openOrderCalls[0];
-    // SL floored at 0.50% -> 100 - 0.50 = 99.50
-    expect(req.stopLoss).toBe(99.5);
-    // TP1/TP2 scaled proportionally: effectiveAtr = 0.50 / 1.5 = 0.3333 -> TP1 = 100.33, TP2 = 100.83
-    expect(req.tp1).toBeGreaterThanOrEqual(100.33);
-    expect(req.tp2).toBeGreaterThanOrEqual(100.83);
+    // SL floored at 1.00% -> 100 - 1.00 = 99.00
+    expect(req.stopLoss).toBe(99);
+    // TP1/TP2 scaled with v2.20 floors: TP1 >= 101.00, TP2 >= 102.20
+    expect(req.tp1).toBeGreaterThanOrEqual(101);
+    expect(req.tp2).toBeGreaterThanOrEqual(102.2);
   });
 
   it('aborts chase cleanly when orderFlowEngine BBO diverges > 0.15% from markPrice', async () => {

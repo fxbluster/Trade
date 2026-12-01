@@ -205,7 +205,14 @@ describe('AutoPilotManager Next-Gen Modular Integration', () => {
   });
 
   it('routes high notional orders (>= $5,000) to TwapExecutionSlicer and logs to ExecutionChaseLogsRepo', async () => {
-    // S=90 conviction on $10,000 wallet with 10x leverage produces > $5,000 notional
+    // 1% risk on $20,000 wallet at 3% SL produces > $5,000 notional
+    vi.spyOn(broker, 'getAccount').mockResolvedValue({
+      walletBalance: 20_000,
+      availableBalance: 20_000,
+      unrealizedPnl: 0,
+      equity: 20_000,
+      marginRatio: 0,
+    });
     setConfluenceSnapshot(90, 'BUY');
 
     const twapSpy = vi.spyOn(twapSlicer, 'execute').mockResolvedValue({
@@ -570,25 +577,25 @@ describe('AutoPilotManager Next-Gen Modular Integration', () => {
       (localAutoPilot as any).state = 'POSITION_OPEN';
       (localAutoPilot as any).openTradeId = tradeId;
 
-      // 0.40% MFE (< 0.60% floor) -> trailing_stop_active stays 0
+      // 0.40% MFE (< 1.10% floor) -> trailing_stop_active stays 0
       currentMarkPrice = 100.4;
       await localAutoPilot.onTick('SOLUSDT', 100.4);
       expect(tradesRepo.getById(tradeId)!.trailing_stop_active).toBe(0);
 
-      // 1.00% MFE (>= 0.60% floor) -> trailing_stop_active becomes 1
-      currentMarkPrice = 101.0;
-      await localAutoPilot.onTick('SOLUSDT', 101.0);
+      // 1.20% MFE (>= 1.10% floor) -> trailing_stop_active becomes 1
+      currentMarkPrice = 101.2;
+      await localAutoPilot.onTick('SOLUSDT', 101.2);
       expect(tradesRepo.getById(tradeId)!.trailing_stop_active).toBe(1);
 
-      // 30% pullback (100.70, giveback 0.30 < 0.35) -> should NOT close
-      currentMarkPrice = 100.7;
-      await localAutoPilot.onTick('SOLUSDT', 100.7);
+      // 30% pullback (100.84, giveback 0.36 < 0.35 * 1.2 = 0.42) -> should NOT close
+      currentMarkPrice = 100.84;
+      await localAutoPilot.onTick('SOLUSDT', 100.84);
       expect(broker.closePositionCalls.length).toBe(0);
 
-      // 35% pullback (100.65, giveback 0.35 >= 0.35 * 1.0) -> triggers TRAILING_GIVEBACK_HALF
+      // 35% pullback (100.78, giveback 0.42 >= 0.35 * 1.2) -> triggers TRAILING_GIVEBACK_HALF
       const closeSpy = vi.spyOn(tradeManager, 'closePosition');
-      currentMarkPrice = 100.65;
-      await localAutoPilot.onTick('SOLUSDT', 100.65);
+      currentMarkPrice = 100.78;
+      await localAutoPilot.onTick('SOLUSDT', 100.78);
       expect(closeSpy).toHaveBeenCalledWith('SOLUSDT', 'TRAILING_GIVEBACK_HALF');
     });
 
@@ -727,24 +734,24 @@ describe('AutoPilotManager Next-Gen Modular Integration', () => {
 
       const closeSpy = vi.spyOn(tradeManager, 'closePosition');
 
-      // Within 180s: opposite conviction 72 (< 75) for 2 ticks -> must NOT close
-      setConfluenceSnapshot(72, 'SELL');
-      await localAutoPilot.onTick('SOLUSDT', 100);
-      await localAutoPilot.onTick('SOLUSDT', 100);
+      // Within 480s: opposite conviction 80 (>= 78) for 2 ticks -> must NOT close
+      setConfluenceSnapshot(80, 'SELL');
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
       expect(closeSpy).not.toHaveBeenCalled();
 
-      // After 180s: opposite conviction 65 (< 70) for 2 ticks -> must NOT close
-      tradesRepo.update(tradeId, { opened_at: Date.now() - 200_000 });
-      setConfluenceSnapshot(65, 'SELL');
-      await localAutoPilot.onTick('SOLUSDT', 100);
-      await localAutoPilot.onTick('SOLUSDT', 100);
+      // After 480s: opposite conviction 75 (< 78) for 2 ticks -> must NOT close
+      tradesRepo.update(tradeId, { opened_at: Date.now() - 500_000 });
+      setConfluenceSnapshot(75, 'SELL');
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
       expect(closeSpy).not.toHaveBeenCalled();
 
-      // After 180s: opposite conviction 70 (>= 70) sustained >= 30s -> closes with OPPOSITE_CONFLUENCE_REVERSAL
-      setConfluenceSnapshot(70, 'SELL');
-      await localAutoPilot.onTick('SOLUSDT', 100);
-      (localAutoPilot as any).oppositeFirstSeenAtBySymbol.set('SOLUSDT', Date.now() - 35_000);
-      await localAutoPilot.onTick('SOLUSDT', 100);
+      // After 480s: opposite conviction 78 (>= 78) sustained >= 60s outside 0.15% deadband -> closes
+      setConfluenceSnapshot(78, 'SELL');
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
+      (localAutoPilot as any).oppositeFirstSeenAtBySymbol.set('SOLUSDT', Date.now() - 65_000);
+      await localAutoPilot.onTick('SOLUSDT', 99.8);
       expect(closeSpy).toHaveBeenCalledWith('SOLUSDT', 'OPPOSITE_CONFLUENCE_REVERSAL');
     });
   });

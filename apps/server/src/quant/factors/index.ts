@@ -9,3 +9,5 @@ export * from './macroRegimeFactor.js';
 export * from './fundingArbitrageFactor.js';
 export * from './crossExchangeSweepFactor.js';
 export * from './liqClustersFactor.js';
+export * from './momentumRvolFactor.js';
+export * from './sentimentMacroFactor.js';

@@ -705,6 +705,13 @@ export interface FactorEvaluationContext {
   cvd?: CvdSnapshot;
   candles: KlineCandle[];
   indicators?: TechnicalSummary;
+  indicators15m?: TechnicalSummary | null;
+  sentimentEvaluation?: {
+    score: number;
+    bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    confirmed: boolean;
+    valueText: string;
+  } | null;
   timestamp: number;
 }
 
@@ -821,6 +828,11 @@ export interface SizingTelemetrySnapshot {
   volatilityParityMultiplier: number;
   circuitBreakerMultiplier: number;
   solvencyAirbagOk: boolean;
+  horizonMode?: 'DUAL_15M_1M';
+  atr15m?: number;
+  slPct?: number;
+  tp1Pct?: number;
+  expectedFeeToTp1Pct?: number;
 }
 
 export type FactorTelemetryTriggerType =

@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.20',
+    timestampMs: Date.parse('2026-12-01T21:40:00Z'),
+    timeLabel: '01:40',
+    summary: 'Dual-Horizon (15m ATR/Momentum + 1m Sniper): min SL/TP1 1.00%, 1% risk həcm limiti, 480s/78+ əks çıxış, AlphaRegistry 71/29 və telemetry',
+  },
+  {
     version: 'v2.14',
     timestampMs: Date.parse('2026-12-01T17:15:00Z'),
     timeLabel: '21:15',

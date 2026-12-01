@@ -36,18 +36,19 @@ import type { AlphaRegistry, CompositeFactorEvaluation } from './alphaRegistry.j
  */
 export const CALIBRATED_CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
   MACRO_REGIME: 0.25,
-  NATIVE_SMC: 0.175,
-  CVD_ABSORPTION: 0.20,
-  ORDER_FLOW_L2: 0.15,
-  LIQ_CLUSTERS: 0.11,
-  MOMENTUM_RVOL: 0.09,
-  SENTIMENT_MACRO: 0.025,
+  NATIVE_SMC: 0.22,
+  MOMENTUM_RVOL: 0.14,
+  LIQ_CLUSTERS: 0.10,
+  CVD_ABSORPTION: 0.14,
+  ORDER_FLOW_L2: 0.10,
+  SENTIMENT_MACRO: 0.05,
 };
 
 export interface ConfluenceMarketData {
   symbol: string;
   currentPrice: number;
   indicators: TechnicalSummary | null;
+  indicators15m?: TechnicalSummary | null;
   cvd: CvdSnapshot | null;
   recentHigh?: number;
   recentLow?: number;
@@ -204,10 +205,10 @@ export class ConfluenceEngine {
       this.compute15mAtr14(candles15mForNoise) ?? indicators?.atr14 ?? undefined;
     const rawIndAtr = indicators?.atr14;
     const effectiveLiqAtr14 =
-      rawIndAtr !== undefined && rawIndAtr !== null && rawIndAtr > 0
-        ? rawIndAtr
-        : atr14ForNoiseBand && atr14ForNoiseBand > 0
-          ? atr14ForNoiseBand
+      atr14ForNoiseBand && atr14ForNoiseBand > 0
+        ? atr14ForNoiseBand
+        : rawIndAtr !== undefined && rawIndAtr !== null && rawIndAtr > 0
+          ? rawIndAtr
           : currentPrice > 0
             ? currentPrice * 0.005
             : null;
@@ -221,8 +222,13 @@ export class ConfluenceEngine {
       triggerAtrMultiplier: 0.45,
     });
 
-    // 6. Pillar: MOMENTUM_RVOL (5% Bayesian weight: Volatility-adjusted RSI & MACD momentum)
-    const p6Momentum = this.evaluateMomentumRvol(indicators, now);
+    // 6. Pillar: MOMENTUM_RVOL (14% Bayesian weight: 15m RSI & MACD momentum with 1m warmup fallback)
+    const momIndicators = Boolean(
+      data.indicators15m && data.indicators15m.rsi14 !== null && data.indicators15m.macd !== null
+    )
+      ? data.indicators15m!
+      : indicators;
+    const p6Momentum = this.evaluateMomentumRvol(momIndicators, now);
 
     // 7. Pillar: SENTIMENT_MACRO (2.5% Bayesian weight: Funding rate & news sentiment)
     const rawNlp = this.sentimentHarvester.evaluate();
@@ -322,6 +328,13 @@ export class ConfluenceEngine {
         candles1h,
         pillars,
         indicators: indicators ?? undefined,
+        indicators15m: data.indicators15m ?? null,
+        sentimentEvaluation: {
+          score: rawNlp.score,
+          bias: rawNlp.bias,
+          confirmed: rawNlp.confirmed,
+          valueText: rawNlp.valueText,
+        },
         timestamp: now,
         ...(data.fundingRate !== undefined ? { fundingRate: data.fundingRate } : {}),
         ...(data.spotPrice !== undefined ? { spotPrice: data.spotPrice } : {}),

@@ -87,6 +87,8 @@ const FACTOR_DISPLAY_NAMES: Record<string, string> = {
   NATIVE_SMC: 'Native SMC',
   CVD_ABSORPTION: 'CVD Absorption',
   MACRO_REGIME: 'Macro Regime',
+  MOMENTUM_RVOL: 'Momentum & RVOL',
+  SENTIMENT_MACRO: 'Macro & Funding Sentiment',
   FUNDING_ARBITRAGE: 'Funding Arbitrage',
   CROSS_EXCHANGE_SWEEP: 'Cross-Exchange Sweep',
   LIQ_CLUSTERS: 'Liquidity Clusters',
@@ -616,9 +618,10 @@ export class DecisionAuditService {
       return;
     }
 
-    // Compute virtual bracket levels: 1.5 ATR SL and TP
-    const sl = side === 'BUY' ? markPrice - 1.5 * atr : markPrice + 1.5 * atr;
-    const tp = side === 'BUY' ? markPrice + 1.5 * atr : markPrice - 1.5 * atr;
+    // Compute virtual bracket levels: max(1.5 ATR, 1.00% floor) matching v2.20 SL/TP1
+    const shadowDist = Math.max(1.5 * atr, markPrice * 0.01);
+    const sl = side === 'BUY' ? markPrice - shadowDist : markPrice + shadowDist;
+    const tp = side === 'BUY' ? markPrice + shadowDist : markPrice - shadowDist;
     const expires_at = now + this.EXPIRY_HORIZON_MS;
 
     const vetoReasons: string[] = [];

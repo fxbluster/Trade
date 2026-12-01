@@ -352,15 +352,15 @@ export async function bootstrapServer(): Promise<{
   const alphaRegistry = defaultQuantCtx.alphaRegistry;
   const confluenceEngine = defaultQuantCtx.confluenceEngine;
 
-  // Strategy Decay Engine & CUSUM drift detection
+  // Strategy Decay Engine & CUSUM drift detection (v2.20 Dual-Horizon 71% core / 29% entry+sentiment)
   const strategyDecayEngine = new StrategyDecayEngine();
-  strategyDecayEngine.registerFactor('ORDER_FLOW_L2', 0.20);
-  strategyDecayEngine.registerFactor('NATIVE_SMC', 0.20);
-  strategyDecayEngine.registerFactor('CVD_ABSORPTION', 0.15);
-  strategyDecayEngine.registerFactor('MACRO_REGIME', 0.18);
-  strategyDecayEngine.registerFactor('FUNDING_ARBITRAGE', 0.10);
-  strategyDecayEngine.registerFactor('CROSS_EXCHANGE_SWEEP', 0.09);
-  strategyDecayEngine.registerFactor('LIQ_CLUSTERS', 0.08);
+  strategyDecayEngine.registerFactor('MACRO_REGIME', 0.25);
+  strategyDecayEngine.registerFactor('NATIVE_SMC', 0.22);
+  strategyDecayEngine.registerFactor('MOMENTUM_RVOL', 0.14);
+  strategyDecayEngine.registerFactor('LIQ_CLUSTERS', 0.10);
+  strategyDecayEngine.registerFactor('CVD_ABSORPTION', 0.14);
+  strategyDecayEngine.registerFactor('ORDER_FLOW_L2', 0.10);
+  strategyDecayEngine.registerFactor('SENTIMENT_MACRO', 0.05);
 
   let autoPilotManagerRef: AutoPilotManager | null = null;
 
@@ -513,6 +513,9 @@ export async function bootstrapServer(): Promise<{
     alertNotifier,
     getMarkPrice: (sym) => markPriceMap.get(sym) || 0,
     getAtr: (sym) => {
+      const candles15m = mtfManager.getCandles(sym, '15m');
+      const ind15m = candles15m.length >= 15 ? calculateIndicators(candles15m, 0.01) : null;
+      if (ind15m?.atr14 && ind15m.atr14 > 0) return ind15m.atr14;
       const candles = candleHistoryMap.get(sym) || [];
       const ind = calculateIndicators(candles, 0.01);
       return ind?.atr14 || (markPriceMap.get(sym) || 100) * 0.005;
@@ -691,6 +694,7 @@ export async function bootstrapServer(): Promise<{
     const recentLow = candles.length > 0 ? Math.min(...candles.slice(-20).map(c => c.low)) : undefined;
 
     const candles15m = mtfManager.getCandles(sym, '15m');
+    const ind15m = candles15m.length >= 15 ? calculateIndicators(candles15m, 0.01) : null;
     const candle15m = candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
     const prevCandle15m = candles15m.length > 1 ? candles15m[candles15m.length - 2] : undefined;
     const rollingVwap15m = vwap15mMap.get(sym) ?? event.markPrice;
@@ -699,6 +703,7 @@ export async function bootstrapServer(): Promise<{
       symbol: sym,
       currentPrice: event.markPrice,
       indicators: ind,
+      indicators15m: ind15m,
       cvd: cvdSnap,
       recentHigh,
       recentLow,
@@ -711,7 +716,7 @@ export async function bootstrapServer(): Promise<{
       createdWsHub.broadcastConfluence(confluenceSnapshot);
     }
 
-    const atr = ind?.atr14 || (markPriceMap.get(sym) || event.markPrice || 100) * 0.005;
+    const atr = ind15m?.atr14 || ind?.atr14 || (markPriceMap.get(sym) || event.markPrice || 100) * 0.005;
     decisionAuditService.evaluateSnapshot(confluenceSnapshot, atr, event.markPrice);
     if (confluenceSnapshot.telemetryEvent) {
       const te = confluenceSnapshot.telemetryEvent;

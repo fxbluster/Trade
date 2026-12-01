@@ -34,11 +34,18 @@ describe('AutoPilotManager onOrderDispatched hook', () => {
         action: 'EXECUTED',
         tradeId: 't_123',
         price: 100,
-        marginUsd: 100, // min(1000 * 10%, 1000)
+        marginUsd: 44.44, // v2.20 1% risk cap ($10 / 2.25% SL = $444.44 notional)
         leverage: 10,
         atr: 1.5,
       })
     );
+    const dispatchedArg = onOrderDispatched.mock.calls[0][0];
+    expect(JSON.parse(dispatchedArg.sizingBreakdownJson)).toMatchObject({
+      horizonMode: 'DUAL_15M_1M',
+      atr15m: 1.5,
+      slPct: 2.25,
+      tp1Pct: 1.5,
+    });
   });
 
   it('calls onOrderDispatched with FAILED when wallet balance <= 0', async () => {

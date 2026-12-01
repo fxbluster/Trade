@@ -8,9 +8,9 @@ import {
   NativeSmcFactor,
   CvdAbsorptionFactor,
   MacroRegimeFactor,
-  FundingArbitrageFactor,
-  CrossExchangeSweepFactor,
   LiqClustersFactor,
+  MomentumRvolFactor,
+  SentimentMacroFactor,
 } from './factors/index.js';
 import { ConfluenceEngine } from './confluenceEngine.js';
 import { HierarchicalMtfManager } from './hierarchicalMtfManager.js';
@@ -100,9 +100,9 @@ export class SymbolQuantRegistry {
     alphaRegistry.registerFactor(new NativeSmcFactor());
     alphaRegistry.registerFactor(new CvdAbsorptionFactor());
     alphaRegistry.registerFactor(new MacroRegimeFactor());
-    alphaRegistry.registerFactor(new FundingArbitrageFactor());
-    alphaRegistry.registerFactor(new CrossExchangeSweepFactor());
     alphaRegistry.registerFactor(new LiqClustersFactor());
+    alphaRegistry.registerFactor(new MomentumRvolFactor());
+    alphaRegistry.registerFactor(new SentimentMacroFactor());
 
     if (this.calibratedWeights) {
       alphaRegistry.applyCalibratedWeights(this.calibratedWeights);

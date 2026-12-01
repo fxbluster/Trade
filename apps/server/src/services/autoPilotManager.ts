@@ -167,7 +167,7 @@ export class AutoPilotManager {
   private oppositeConsensusTickCount: number = 0;
   private oppositeConsensusBySymbol: Map<string, number> = new Map();
   private oppositeFirstSeenAtBySymbol: Map<string, number> = new Map();
-  private readonly oppositePersistenceMs = 30_000;
+  private readonly oppositePersistenceMs = 60_000;
   private peakPriceByTrade: Map<string, number> = new Map();
   private worstPriceByTrade: Map<string, number> = new Map();
   private recordedClosedTradeIds: Set<string> = new Set();
@@ -449,7 +449,7 @@ export class AutoPilotManager {
     const peakPrice = active.peak_price ?? active.entry_price;
     const peakMfe = active.peak_mfe ?? 0;
     const activeFlag = active.trailing_stop_active === 1;
-    const activationMfeThreshold = Math.max(2.5 * atr, active.entry_price * 0.006);
+    const activationMfeThreshold = Math.max(2.5 * atr, active.entry_price * 0.011);
     const floor =
       active.side === 'BUY'
         ? peakPrice - 0.35 * peakMfe
@@ -549,8 +549,28 @@ export class AutoPilotManager {
   private buildSizingTelemetry(
     sizing: SizingBreakdown | null,
     marginUsd: number,
-    marginAllocationPct: number
+    marginAllocationPct: number,
+    horizon?: { atr15m: number; entryPrice: number; stopLoss: number; tp1: number }
   ): SizingTelemetrySnapshot {
+    const horizonFields: Partial<SizingTelemetrySnapshot> =
+      horizon && horizon.entryPrice > 0
+        ? (() => {
+            const slPct = Number(
+              ((Math.abs(horizon.entryPrice - horizon.stopLoss) / horizon.entryPrice) * 100).toFixed(2)
+            );
+            const tp1Pct = Number(
+              ((Math.abs(horizon.tp1 - horizon.entryPrice) / horizon.entryPrice) * 100).toFixed(2)
+            );
+            return {
+              horizonMode: 'DUAL_15M_1M' as const,
+              atr15m: Number(horizon.atr15m.toFixed(4)),
+              slPct,
+              tp1Pct,
+              expectedFeeToTp1Pct:
+                tp1Pct > 0 ? Number(((0.07 / tp1Pct) * 100).toFixed(2)) : undefined,
+            };
+          })()
+        : {};
     if (sizing) {
       return {
         allocatedMarginUsd: sizing.marginUsd,
@@ -560,6 +580,7 @@ export class AutoPilotManager {
         volatilityParityMultiplier: sizing.volatilityParity,
         circuitBreakerMultiplier: sizing.circuitMultiplier,
         solvencyAirbagOk: sizing.solvencyAirbagOk,
+        ...horizonFields,
       };
     }
     return {
@@ -570,6 +591,7 @@ export class AutoPilotManager {
       volatilityParityMultiplier: 1,
       circuitBreakerMultiplier: 1,
       solvencyAirbagOk: true,
+      ...horizonFields,
     };
   }
 
@@ -1083,10 +1105,7 @@ export class AutoPilotManager {
         }
       }
 
-      let notionalUsd = marginUsd * leverage;
-      let targetQty = Number((notionalUsd / markPrice).toFixed(4));
       const refPrice = markPrice;
-
       const { stopLoss, tp1, tp2 } = this.computeSlTpLevels(
         refPrice,
         side,
@@ -1095,6 +1114,19 @@ export class AutoPilotManager {
         symbol,
         snapshot
       );
+
+      // v2.20 Risk-based notional cap: cap notional at 1% wallet risk / SL distance
+      const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.01;
+      const targetRiskUsd = Math.max(10, sizingBasisUsd * 0.01);
+      const riskCappedNotional = slDistPct > 0 ? targetRiskUsd / slDistPct : marginUsd * leverage;
+      let notionalUsd = Math.min(marginUsd * leverage, riskCappedNotional);
+      if (notionalUsd < marginUsd * leverage) {
+        marginUsd = Number((notionalUsd / leverage).toFixed(2));
+        if (sizingBasisUsd > 0) {
+          marginAllocationPct = Number(((marginUsd / sizingBasisUsd) * 100).toFixed(2));
+        }
+      }
+      let targetQty = Number((notionalUsd / markPrice).toFixed(4));
 
       // Upcomers $250/trade max risk quantity clamp (fail-closed if <= 0)
       if (this.propFirmRiskGuard) {
@@ -1620,6 +1652,14 @@ export class AutoPilotManager {
         const persistedTrade = this.tradesRepo.getById(tradeId) ?? tradeRecord;
         void this.alertNotifier?.notifyTradeOpened(persistedTrade);
 
+        const postFillSizingTelemetry = this.buildSizingTelemetry(
+          this.adaptiveSizingEngine ? this.latestSizingBreakdown : null,
+          actualMarginUsd,
+          marginAllocationPct,
+          { atr15m: atr, entryPrice: effectivePrice, stopLoss: anchoredStopLoss, tp1: anchoredTp1 }
+        );
+        const postFillSerializedSizing = JSON.stringify(postFillSizingTelemetry);
+
         const enteredEvent = this.buildTelemetryEvent(
           'POSITION_ENTERED',
           symbol,
@@ -1628,7 +1668,7 @@ export class AutoPilotManager {
           snapshot,
           {
             chasingTelemetry: finalChasingTelemetry,
-            sizingTelemetry,
+            sizingTelemetry: postFillSizingTelemetry,
           }
         );
         this.emitTelemetry(enteredEvent);
@@ -1638,7 +1678,7 @@ export class AutoPilotManager {
           side,
           action: 'EXECUTED',
           price: effectivePrice,
-          marginUsd,
+          marginUsd: actualMarginUsd,
           leverage,
           atr,
           tradeId,
@@ -1648,7 +1688,7 @@ export class AutoPilotManager {
           macroVetoActive: snapshot?.macroVetoActive,
           factorTelemetryJson: serializedFactorTelemetry,
           executionChaseJson: serializedChaseTelemetry,
-          sizingBreakdownJson: serializedSizingBreakdown,
+          sizingBreakdownJson: postFillSerializedSizing,
           noiseBandState,
         });
       } else {
@@ -1680,13 +1720,21 @@ export class AutoPilotManager {
         this.broadcastStatus();
         this.emitStateTransition('POSITION_OPEN');
 
+        const marketSizingTelemetry = this.buildSizingTelemetry(
+          this.adaptiveSizingEngine ? this.latestSizingBreakdown : null,
+          marginUsd,
+          marginAllocationPct,
+          { atr15m: atr, entryPrice: fillEntryPrice, stopLoss, tp1 }
+        );
+        const marketSerializedSizing = JSON.stringify(marketSizingTelemetry);
+
         const enteredEvent = this.buildTelemetryEvent(
           'POSITION_ENTERED',
           symbol,
           fillEntryPrice,
           side,
           snapshot,
-          { sizingTelemetry }
+          { sizingTelemetry: marketSizingTelemetry }
         );
         this.emitTelemetry(enteredEvent);
 
@@ -1705,7 +1753,7 @@ export class AutoPilotManager {
           macroVetoActive: snapshot?.macroVetoActive,
           factorTelemetryJson: serializedFactorTelemetry,
           executionChaseJson: null,
-          sizingBreakdownJson: serializedSizingBreakdown,
+          sizingBreakdownJson: marketSerializedSizing,
           noiseBandState,
         });
       }
@@ -1893,23 +1941,10 @@ export class AutoPilotManager {
     }
 
     if (trade.is_breakeven === 0) {
-      // [DEF-07 / ARCH-16] Raise BE migration threshold to max(2.0 * ATR, 0.45% profit)
-      // and take 50% partial profit before moving SL to BE on the remaining 50% runner.
-      const triggerThreshold = Math.max(2.0 * atr, trade.entry_price * 0.0045);
+      // [v2.20] Move SL to BE+fee buffer at max(1.8 * 15m ATR, 0.85% profit); exchange TP1 (1.00%) handles 50% partial fill.
+      const triggerThreshold = Math.max(1.8 * atr, trade.entry_price * 0.0085);
 
       if (profitPerUnit >= triggerThreshold) {
-        if (
-          trade.status === 'OPEN' &&
-          trade.remaining_qty > 0 &&
-          trade.remaining_qty >= trade.quantity * 0.95 &&
-          typeof (this.tradeManager as any).takePartialProfit === 'function'
-        ) {
-          try {
-            await (this.tradeManager as any).takePartialProfit(symbol, 0.5);
-          } catch {
-            // Proceed to breakeven migration even if partial TP skipped (e.g. min notional)
-          }
-        }
         try {
           await this.tradeManager.moveToBreakeven(symbol);
           this.tradesRepo.update(trade.id, { is_breakeven: 1 });
@@ -1929,11 +1964,11 @@ export class AutoPilotManager {
     }
 
     // Post-TP1 Protection: Once TP1 has filled 50% (PARTIALLY_CLOSED), move remaining 50% SL
-    // to entry + 0.05% fee buffer (if tighter than current SL) so a TP1 winner never ends in net loss,
-    // while leaving ~0.28% breathing room to let the runner reach TP2.
-    if (trade.status === 'PARTIALLY_CLOSED' && trade.is_breakeven === 0) {
+    // to entry + 0.12% fee buffer (if tighter than current SL) so a TP1 winner never ends in net loss
+    // even on IOC taker entries (0.10% round-trip fees).
+    if (trade.status === 'PARTIALLY_CLOSED') {
       const postTp1Sl = Number(
-        (trade.side === 'BUY' ? trade.entry_price * 1.0005 : trade.entry_price * 0.9995).toFixed(4)
+        (trade.side === 'BUY' ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988).toFixed(4)
       );
       const currentSl = trade.stop_loss ?? (trade.side === 'BUY' ? 0 : Infinity);
       const improves =
@@ -1972,9 +2007,8 @@ export class AutoPilotManager {
       }
     }
 
-    // [ARCH-05] Trailing stop activation floor: require at least max(2.5x ATR, 0.60% MFE)
-    // and tighten giveback trigger to 35% pullback (locking in 65% of peak MFE).
-    const minTrailActivationMfe = Math.max(2.5 * atr, trade.entry_price * 0.006);
+    // [v2.20] Trailing stop activation floor: require at least max(2.5x ATR, 1.10% MFE) strictly above TP1 (1.00%).
+    const minTrailActivationMfe = Math.max(2.5 * atr, trade.entry_price * 0.011);
 
     if (!trailingActive && peakMfe >= minTrailActivationMfe) {
       trailingActive = true;
@@ -2076,30 +2110,37 @@ export class AutoPilotManager {
       }
     }
 
-    // Case 3: Opposite-Confluence Exit (persisting for >= 2 consecutive ticks AND >= 30s sustained)
-    // Minimum 120s hold guard so brief orderbook/tick flickers right after fill don't burn commissions;
-    // SL remains active on the exchange during the first 120s.
-    // [ARCH-08a / ARCH-11] Require >= 70 opposite conviction (>= 75 during 120s..180s) sustained for >= 30s.
+    // Case 3: Opposite-Confluence Exit (v2.20: 480s hold guard, >= 78 opposite conviction for 60s, 0.15% deadband)
     if (this.config.oppositeExitEnabled) {
       const nowMs = Date.now();
       const tradeAgeMs = nowMs - (trade.opened_at ?? 0);
-      if (tradeAgeMs < 120_000) {
+      if (tradeAgeMs < 480_000) {
         this.oppositeConsensusBySymbol.set(symUpper, 0);
         this.oppositeFirstSeenAtBySymbol.delete(symUpper);
         this.oppositeConsensusTickCount = 0;
         return;
       }
       const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
-      const minOppositeConviction = tradeAgeMs < 180_000 ? 75 : 70;
+      const minOppositeConviction = 78;
       const oppositeConviction = snapshot?.compositeScore ?? 0;
+      const oppositeBias = trade.side === 'BUY' ? 'BEARISH' : 'BULLISH';
       const isOpposite =
         snapshot &&
         snapshot.consensusMet &&
         oppositeConviction >= minOppositeConviction &&
-        ((trade.side === 'BUY' && snapshot.consensusBias === 'BEARISH') ||
-          (trade.side === 'SELL' && snapshot.consensusBias === 'BULLISH'));
+        snapshot.consensusBias === oppositeBias;
 
-      if (isOpposite) {
+      const macroFlipped = Boolean(
+        snapshot &&
+          ((trade.side === 'BUY' && snapshot.macroRegime === 'MACRO_BEARISH') ||
+            (trade.side === 'SELL' && snapshot.macroRegime === 'MACRO_BULLISH'))
+      );
+      const smcPillar = snapshot?.pillars?.find((p) => p.id === 'NATIVE_SMC');
+      const smcFlipped = Boolean(smcPillar?.confirmed === true && smcPillar.bias === oppositeBias);
+      const inDeadbandWithoutFlip =
+        Math.abs(profitPerUnit) < trade.entry_price * 0.0015 && !macroFlipped && !smcFlipped;
+
+      if (isOpposite && !inDeadbandWithoutFlip) {
         const nextCount = (this.oppositeConsensusBySymbol.get(symUpper) ?? 0) + 1;
         this.oppositeConsensusBySymbol.set(symUpper, nextCount);
         const firstSeenAt = this.oppositeFirstSeenAtBySymbol.get(symUpper) ?? nowMs;
@@ -2138,13 +2179,13 @@ export class AutoPilotManager {
       const slDist =
         trade.stop_loss && trade.stop_loss > 0
           ? Math.abs(trade.entry_price - trade.stop_loss)
-          : trade.entry_price * 0.005;
+          : trade.entry_price * 0.01;
       const maxAdverseDist =
         trade.side === 'BUY'
           ? Math.max(0, trade.entry_price - worstPrice)
           : Math.max(0, worstPrice - trade.entry_price);
       const feeSafeBePrice =
-        trade.side === 'BUY' ? trade.entry_price * 1.0008 : trade.entry_price * 0.9992;
+        trade.side === 'BUY' ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988;
       const recoveredToFeeSafeBe =
         trade.side === 'BUY' ? markPrice >= feeSafeBePrice : markPrice <= feeSafeBePrice;
 
@@ -2286,9 +2327,8 @@ export class AutoPilotManager {
   ): { stopLoss: number; tp1: number; tp2: number } {
     // [ARCH-01] Dynamic price precision for sub-$10 pairs (e.g. XRPUSDT)
     const priceDecimals = anchorPrice < 10 ? 4 : 2;
-    // [ARCH-02 / DEF-07] Dead-SL Armor Clamping with minimum 0.50% SL floor so 0.07%-0.10% fees
-    // never consume 30% of SL risk; TP1/TP2 scale proportionally via effectiveAtr.
-    const minSlPct = 0.005;
+    // [v2.20] Dual-Horizon 15m ATR SL/TP Geometry: 1.00% min SL floor, >= 1.00% TP1 (>= 1:1 R:R), >= 2.20% TP2
+    const minSlPct = 0.01;
     const estLiq = calculateLiquidationPrice(side, anchorPrice, leverage, 0.005);
     const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / 1.5);
     const minSlDist = Math.max(1.5 * effectiveAtr, anchorPrice * minSlPct);
@@ -2300,7 +2340,7 @@ export class AutoPilotManager {
     // [DEF-03 / ARCH-02] Calibrate TP1 distance to effectiveAtr (0.8x-1.2x) so partial profit taking scales proportionally.
     // Pin to a liquidation cluster only if it lies within [0.8x, 1.2x] effectiveAtr and clears round-trip fees (>= 0.30%).
     const clusters = this.getConfluenceForSymbol(symbol).liquidationEngine.projectClusters(anchorPrice, 100_000_000);
-    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * 0.003);
+    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * 0.01);
     const maxTp1Dist = Math.max(1.2 * effectiveAtr, anchorPrice * minSlPct);
 
     let clusterTp1: number | null = null;
@@ -2336,14 +2376,14 @@ export class AutoPilotManager {
     if (clusterTp1 !== null) {
       tp1 = Number(clusterTp1.toFixed(priceDecimals));
     } else {
-      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * 0.003);
+      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * 0.01);
       tp1 = Number(
         (side === 'BUY' ? anchorPrice + atrTp1Reward : anchorPrice - atrTp1Reward).toFixed(priceDecimals)
       );
     }
 
-    // Dynamic TP2: +2.5x effectiveAtr or 2x TP1 distance
-    const tp2Reward = Math.max(2.5 * effectiveAtr, Math.abs(tp1 - anchorPrice) * 2);
+    // Dynamic TP2: +2.5x effectiveAtr, 2x TP1 distance, or >= 2.20% floor
+    const tp2Reward = Math.max(2.5 * effectiveAtr, Math.abs(tp1 - anchorPrice) * 2, anchorPrice * 0.022);
     const tp2 = Number(
       (side === 'BUY' ? anchorPrice + tp2Reward : anchorPrice - tp2Reward).toFixed(priceDecimals)
     );

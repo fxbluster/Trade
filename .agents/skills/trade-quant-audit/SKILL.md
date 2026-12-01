@@ -68,8 +68,11 @@ Audit zamanı bu canlı qaydaları nəzərə al:
    * **MƏCBURİ TƏK-TƏK ƏMƏLİYYAT TƏFTİŞİ (`decision_logs` vs `journal`):** Son bağlanan zərərli (xüsusən `peak_mfe = 0` və ya tam `SL` vurmuş) əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` içindən tapıb **hər birini tək-tək** yoxla:
      - `pillars_json` (7 Sütun) ilə `factor_telemetry_json` (MGS faktorları) nəticələrini yan-yana müqayisə et (məs: sütunda `100` / `20x` deyən `ORDER_FLOW_L2` MGS-də `NEUTRAL` qalıbmı, yaxud sütunda `NEUTRAL` olan `NATIVE_SMC` / `CVD` MGS-də `±1.0` olubmu?).
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
-3. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu:**
-   * `/api/journal` və `/api/pnl/summary` üzrə Maker (`GTX`) vs Taker sürüşməsi və komissiya yükü nə qədərdir?
+3. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu (`v2.20 Dual-Horizon & Fee-Drag`):**
+   * `/api/journal` və `/api/pnl/summary` üzrə Maker (`GTX`) vs Taker sürüşməsi və komissiya yükü nə qədərdir? **Xəbərdarlıq həddi:** `fees_usd / |gross_pnl| > 0.35` (və ya `expectedFeeToTp1Pct > 10%`) olarsa, bunu `[DEF-XX]` kimi işarələ.
+   * `decision_logs.sizing_breakdown_json` içində `horizonMode === 'DUAL_15M_1M'`, `atr15m` və `slPct >= 1.00%` / `tp1Pct >= 1.00%` olmasını yoxla; `1m` ATR ilə `0.50%` SL-ə düşən köhnə rejimə qayıdış varsa xəbərdarlıq et.
+   * `OPPOSITE_CONFLUENCE_REVERSAL` çıxışlarının saxlanma müddətini yoxla: `v2.20` üzrə minimum **`480 san` (8 dəq)** gözləmə və `>= 78` əks xal (`60 san` davamlı) qorunmalıdır; `0.15%` deadband içində səbəbsiz bağlanma olmamalıdır.
+   * `AlphaRegistry` faktorları (`MACRO_REGIME`, `NATIVE_SMC`, `MOMENTUM_RVOL`, `LIQ_CLUSTERS`, `CVD_ABSORPTION`, `ORDER_FLOW_L2`, `SENTIMENT_MACRO`) üzrə `15m`/`1h` IC/IR sağlamlığını yoxla.
    * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (panel xarici / yetim) pozisiya qalıbmı?
 4. **Risk, Prop-Firm Limitləri və Qazancın Qorunması:**
    * Upcomers `$50K` günlük/trailing limitlərinə yaxınlaşma oldumu? Breakeven və Trailing Stop pik qazancı qorudumu?

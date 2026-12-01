@@ -65,6 +65,9 @@ Audit zamanı bu canlı qaydaları nəzərə al:
 2. **Kvant Faktorları, Sütunlar və MGS Alpha Telemetriyası:**
    * `/api/audit/pillars` üzrə hansı coində hansı sütunun hit-rate-i yüksəkdir, hansı gecikdi və ya yalan siqnal verdi?
    * `NoiseBand` həddi (`0.5×`) real bazarda çox sıx və ya çox boşdurmu?
+   * **MƏCBURİ TƏK-TƏK ƏMƏLİYYAT TƏFTİŞİ (`decision_logs` vs `journal`):** Son bağlanan zərərli (xüsusən `peak_mfe = 0` və ya tam `SL` vurmuş) əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` içindən tapıb **hər birini tək-tək** yoxla:
+     - `pillars_json` (7 Sütun) ilə `factor_telemetry_json` (MGS faktorları) nəticələrini yan-yana müqayisə et (məs: sütunda `100` / `20x` deyən `ORDER_FLOW_L2` MGS-də `NEUTRAL` qalıbmı, yaxud sütunda `NEUTRAL` olan `NATIVE_SMC` / `CVD` MGS-də `±1.0` olubmu?).
+     - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
 3. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu:**
    * `/api/journal` və `/api/pnl/summary` üzrə Maker (`GTX`) vs Taker sürüşməsi və komissiya yükü nə qədərdir?
    * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (panel xarici / yetim) pozisiya qalıbmı?

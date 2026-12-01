@@ -84,7 +84,7 @@ export class BinanceStreamsManager {
     this.publicWsBaseUrl =
       options.publicWsBaseUrl ||
       process.env.BINANCE_PUBLIC_WS_URL ||
-      'wss://stream.binancefuture.com/ws';
+      'wss://fstream.binance.com/ws';
     this.userDataWsBaseUrl =
       options.userDataWsBaseUrl ||
       process.env.BINANCE_USER_DATA_WS_URL ||

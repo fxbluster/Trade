@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.14',
+    timestampMs: Date.parse('2026-12-01T17:15:00Z'),
+    timeLabel: '21:15',
+    summary: 'Canlı WebSocket bazar axını (kline/aggTrade/markPrice/depth) Testnet-dən real Mainnet-ə (fstream.binance.com) keçirildi',
+  },
+  {
     version: 'v2.13',
     timestampMs: Date.parse('2026-12-01T16:40:00Z'),
     timeLabel: '20:40',

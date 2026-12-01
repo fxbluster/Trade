@@ -1105,8 +1105,8 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
   });
 
-  // 26b. POST /api/paper/reset-balance — Reset LOCAL_PAPER wallet balance to $5,000 when flat
-  app.post('/api/paper/reset-balance', async (_req: Request, res: Response) => {
+  // 26b. POST /api/paper/reset-balance — Reset LOCAL_PAPER wallet balance (default $5,000) when flat
+  app.post('/api/paper/reset-balance', async (req: Request, res: Response) => {
     if (ctx.broker.mode !== 'LOCAL_PAPER') {
       return sendJson(res, 400, { error: 'Balance reset is only available in LOCAL_PAPER mode.' });
     }
@@ -1118,7 +1118,12 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         code: 'OPEN_POSITION_EXISTS',
       });
     }
-    settingsRepo.set('paper_wallet_balance', { balance: 5000, currency: 'USDT' });
+    const rawBal = Number((req.body as { balanceUsd?: unknown } | undefined)?.balanceUsd);
+    const targetBalance =
+      Number.isFinite(rawBal) && rawBal > 0 && rawBal <= 1_000_000
+        ? Math.round(rawBal * 10000) / 10000
+        : 5000;
+    settingsRepo.set('paper_wallet_balance', { balance: targetBalance, currency: 'USDT' });
     const account = await ctx.broker.getAccount();
     sendJson(res, 200, { ok: true, account });
   });

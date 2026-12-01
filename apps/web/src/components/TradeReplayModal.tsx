@@ -330,11 +330,12 @@ export const TradeReplayModal: React.FC<TradeReplayModalProps> = ({ trade, onClo
     const exitBarTime = snapTime(trade.closed_at, trade.exit_price);
     if (exitBarTime !== null && trade.exit_price) {
       const net = (trade.realized_pnl || 0) - (trade.fees_usd || 0);
+      const isExitAbove = trade.exit_price >= trade.entry_price;
       markers.push({
         time: exitBarTime as UTCTimestamp,
-        position: isLong ? 'aboveBar' : 'belowBar',
+        position: isExitAbove ? 'aboveBar' : 'belowBar',
         color: net >= 0 ? '#0ecb81' : '#f6465d',
-        shape: isLong ? 'arrowDown' : 'arrowUp',
+        shape: isExitAbove ? 'arrowDown' : 'arrowUp',
         text: `ÇIXIŞ $${trade.exit_price.toFixed(priceDec)}`,
       });
     }

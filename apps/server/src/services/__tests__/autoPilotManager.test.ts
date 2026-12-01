@@ -329,11 +329,11 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     });
     tradesRepo.update(tradeId, { status: 'PARTIALLY_CLOSED', remaining_qty: trade.quantity * 0.5 });
 
-    // Price at +0.35% -> candidateSl = 100.35 - 0.15 = 100.20 (< 100.35 floor), must NOT move SL
+    // Price at +0.35% -> POST_TP1_ENTRY_LOCK protects at +0.05% (100.05), while Case 2b must NOT move to 100.20 (< 0.35% floor)
     markPrice = trade.entry_price * 1.0035;
     await smallAtrAutoPilot.onTick('SOLUSDT', markPrice);
     const afterLowTick = tradesRepo.getById(tradeId)!;
-    expect(afterLowTick.stop_loss).toBe(trade.stop_loss);
+    expect(afterLowTick.stop_loss).toBe(Number((trade.entry_price * 1.0005).toFixed(4)));
     expect(afterLowTick.is_breakeven).toBe(0);
 
     // Price at +0.60% -> BE + net buffer triggers and persists is_breakeven = 1 with SL >= +0.35%

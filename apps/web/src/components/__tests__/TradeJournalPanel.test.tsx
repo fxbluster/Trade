@@ -167,8 +167,8 @@ describe('TradeJournalPanel', () => {
 
     const milestoneRows = container.querySelectorAll('[data-testid="strategy-milestone-row"]');
     expect(milestoneRows.length).toBe(1);
-    expect(milestoneRows[0].textContent).toContain('v2.1–v2.11');
-    expect(milestoneRows[0].textContent).toContain('12 sistem dəyişikliyi');
+    expect(milestoneRows[0].textContent).toContain('v2.1–v2.12');
+    expect(milestoneRows[0].textContent).toContain('13 sistem dəyişikliyi');
     expect(milestoneRows[0].textContent).not.toContain('Fee-aware Trailing Stop');
 
     await act(async () => {

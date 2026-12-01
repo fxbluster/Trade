@@ -67,6 +67,9 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
     db.exec('ALTER TABLE trades ADD COLUMN trailing_stop_active INTEGER DEFAULT 0;');
   } catch {}
   try {
+    db.exec('ALTER TABLE trades ADD COLUMN initial_stop_loss REAL;');
+  } catch {}
+  try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS economic_events (
         id TEXT PRIMARY KEY,
@@ -317,14 +320,14 @@ export class TradesRepo {
     const stmt = this.db.prepare(`
       INSERT INTO trades (
         id, symbol, broker_mode, side, status, entry_price, exit_price,
-        quantity, remaining_qty, leverage, margin_usd, stop_loss, tp1, tp2,
+        quantity, remaining_qty, leverage, margin_usd, stop_loss, initial_stop_loss, tp1, tp2,
         be_price, is_breakeven, peak_price, peak_mfe, trailing_stop_active,
         client_order_id, client_sl_id, client_tp1_id,
         client_tp2_id, entry_order_id, sl_algo_id, tp1_algo_id, tp2_algo_id,
         realized_pnl, fees_usd, exit_reason, opened_at, closed_at
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?,
         ?, ?, ?, ?, ?,
@@ -345,6 +348,7 @@ export class TradesRepo {
       trade.leverage,
       trade.margin_usd,
       trade.stop_loss ?? null,
+      trade.initial_stop_loss ?? trade.stop_loss ?? null,
       trade.tp1 ?? null,
       trade.tp2 ?? null,
       trade.be_price ?? null,

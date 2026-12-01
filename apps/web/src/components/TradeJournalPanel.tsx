@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.12',
+    timestampMs: Date.parse('2026-12-01T15:45:00Z'),
+    timeLabel: '19:45',
+    summary: 'LOCAL_PAPER bazar qiyməti ilə şam-daxili dolum, TP1 sonrası entry+0.05% SL qoruması, İlkin SL və canlı giriş şamı markeri',
+  },
+  {
     version: 'v2.11',
     timestampMs: Date.parse('2026-12-01T15:25:00Z'),
     timeLabel: '19:25',

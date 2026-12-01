@@ -90,6 +90,7 @@ export interface TradeRecord {
   leverage: number;
   margin_usd: number;
   stop_loss: number | null;
+  initial_stop_loss?: number | null;
   tp1: number | null;
   tp2: number | null;
   be_price: number | null;

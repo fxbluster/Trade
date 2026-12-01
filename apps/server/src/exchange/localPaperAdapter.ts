@@ -219,7 +219,9 @@ export class LocalPaperAdapter implements BrokerAdapter {
         (ord.side === 'SELL' && price >= ord.price);
       if (crossed) {
         this.openOrders.delete(orderId);
-        const execPrice = ord.price;
+        // Fill at market price if price already crossed past limit, so entry_price stays inside the real candle
+        const execPrice =
+          ord.side === 'BUY' ? Math.min(ord.price, price) : Math.max(ord.price, price);
         const fee = execPrice * ord.quantity * this.MAKER_FEE_RATE;
         const { balance } = this.getBalanceRecord();
         this.updateBalance(balance - fee);

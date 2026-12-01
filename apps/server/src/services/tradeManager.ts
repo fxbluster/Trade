@@ -745,6 +745,7 @@ export class TradeManager {
           leverage: req.leverage,
           margin_usd: effectiveMarginUsd,
           stop_loss: req.stopLoss ?? null,
+          initial_stop_loss: req.stopLoss ?? null,
           tp1: req.tp1 ?? null,
           tp2: req.tp2 ?? null,
           be_price: bePrice,

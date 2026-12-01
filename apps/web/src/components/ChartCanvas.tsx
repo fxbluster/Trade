@@ -596,6 +596,23 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '' }) => {
       });
       priceLinesRef.current.push(entryLine);
 
+      // Initial Stop Loss Line (if SL was moved to BE/trailing)
+      if (
+        activePosition.initial_stop_loss &&
+        activePosition.initial_stop_loss > 0 &&
+        (!activePosition.stop_loss || Math.abs(activePosition.initial_stop_loss - activePosition.stop_loss) > 1e-6)
+      ) {
+        const initSlLine = candleSeries.createPriceLine({
+          price: activePosition.initial_stop_loss,
+          color: '#f6465d',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'İlkin SL',
+        });
+        priceLinesRef.current.push(initSlLine);
+      }
+
       // Stop Loss Line
       if (activePosition.stop_loss && activePosition.stop_loss > 0) {
         const slLine = candleSeries.createPriceLine({
@@ -831,9 +848,36 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '' }) => {
       }
     }
 
-    // Set markers on candle series for Liquidity Sweeps
+    // Set markers on candle series for Liquidity Sweeps & Live Active Entry Candle
     if (typeof (candleSeries as any).setMarkers === 'function') {
       const markers: any[] = [];
+      if (
+        activePosition &&
+        activePosition.status !== 'CLOSED' &&
+        activePosition.symbol.toUpperCase() === symbol.toUpperCase() &&
+        activePosition.opened_at &&
+        klines.length > 0
+      ) {
+        const targetSec = Math.floor(activePosition.opened_at / 1000);
+        let bestTime = klines[0].time;
+        let bestDiff = Math.abs(bestTime - targetSec);
+        for (const c of klines) {
+          const diff = Math.abs(c.time - targetSec);
+          if (diff < bestDiff) {
+            bestTime = c.time;
+            bestDiff = diff;
+          }
+        }
+        const isLong = activePosition.side === 'BUY';
+        const priceDec = activePosition.entry_price < 10 ? 4 : 2;
+        markers.push({
+          time: bestTime as UTCTimestamp,
+          position: isLong ? 'belowBar' : 'aboveBar',
+          color: '#3b82f6',
+          shape: isLong ? 'arrowUp' : 'arrowDown',
+          text: `GİRİŞ $${activePosition.entry_price.toFixed(priceDec)}`,
+        });
+      }
       if (showSmcOverlay && latestSweep && latestSweep.time) {
         const timeSec = latestSweep.time > 1e11 ? Math.floor(latestSweep.time / 1000) : latestSweep.time;
         const isHigh = latestSweep.direction === 'SWEEP_HIGH' || (latestSweep as any).bias === 'BEARISH';
@@ -845,6 +889,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '' }) => {
           text: isHigh ? 'SWEEP HIGH' : 'SWEEP LOW',
         });
       }
+      markers.sort((a, b) => Number(a.time) - Number(b.time));
       (candleSeries as any).setMarkers(markers);
     }
 

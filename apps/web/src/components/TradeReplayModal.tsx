@@ -243,6 +243,20 @@ export const TradeReplayModal: React.FC<TradeReplayModalProps> = ({ trade, onClo
         title: 'Çıxış',
       });
     }
+    if (
+      trade.initial_stop_loss &&
+      trade.initial_stop_loss > 0 &&
+      (!trade.stop_loss || Math.abs(trade.initial_stop_loss - trade.stop_loss) > 1e-6)
+    ) {
+      candleSeries.createPriceLine({
+        price: trade.initial_stop_loss,
+        color: '#f6465d',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: 'İlkin SL',
+      });
+    }
     if (trade.stop_loss && trade.stop_loss > 0) {
       candleSeries.createPriceLine({
         price: trade.stop_loss,
@@ -274,25 +288,36 @@ export const TradeReplayModal: React.FC<TradeReplayModalProps> = ({ trade, onClo
       });
     }
 
-    // Entry & Exit bar markers
+    // Entry & Exit bar markers (prefer a nearby bar whose [low, high] contains the fill price)
     const stepSec = INTERVAL_SEC[interval];
-    const snapTime = (ms?: number | null): number | null => {
+    const snapTime = (ms?: number | null, targetPrice?: number | null): number | null => {
       if (!ms || uniqueCandles.length === 0) return null;
       const target = Math.floor(ms / 1000 / stepSec) * stepSec;
-      let best = uniqueCandles[0].time;
-      let bestDiff = Math.abs(best - target);
-      for (const c of uniqueCandles) {
-        const diff = Math.abs(c.time - target);
+      let bestIdx = 0;
+      let bestDiff = Math.abs(uniqueCandles[0].time - target);
+      for (let i = 1; i < uniqueCandles.length; i++) {
+        const diff = Math.abs(uniqueCandles[i].time - target);
         if (diff < bestDiff) {
-          best = c.time;
+          bestIdx = i;
           bestDiff = diff;
         }
       }
-      return best;
+      if (targetPrice && targetPrice > 0) {
+        const bestCandle = uniqueCandles[bestIdx];
+        if (targetPrice < bestCandle.low || targetPrice > bestCandle.high) {
+          for (const offset of [-1, 1, -2, 2]) {
+            const adj = uniqueCandles[bestIdx + offset];
+            if (adj && targetPrice >= adj.low && targetPrice <= adj.high) {
+              return adj.time;
+            }
+          }
+        }
+      }
+      return uniqueCandles[bestIdx].time;
     };
 
     const markers: any[] = [];
-    const entryBarTime = snapTime(trade.opened_at);
+    const entryBarTime = snapTime(trade.opened_at, trade.entry_price);
     if (entryBarTime !== null) {
       markers.push({
         time: entryBarTime as UTCTimestamp,
@@ -302,7 +327,7 @@ export const TradeReplayModal: React.FC<TradeReplayModalProps> = ({ trade, onClo
         text: `GİRİŞ $${trade.entry_price.toFixed(priceDec)}`,
       });
     }
-    const exitBarTime = snapTime(trade.closed_at);
+    const exitBarTime = snapTime(trade.closed_at, trade.exit_price);
     if (exitBarTime !== null && trade.exit_price) {
       const net = (trade.realized_pnl || 0) - (trade.fees_usd || 0);
       markers.push({
@@ -490,6 +515,13 @@ export const TradeReplayModal: React.FC<TradeReplayModalProps> = ({ trade, onClo
           <div>
             <span className="text-[#7d8590]">SL: </span>
             <span className="text-[#f6465d]">{trade.stop_loss ? `$${trade.stop_loss.toFixed(priceDec)}` : '--'}</span>
+            {trade.initial_stop_loss &&
+              trade.initial_stop_loss > 0 &&
+              (!trade.stop_loss || Math.abs(trade.initial_stop_loss - trade.stop_loss) > 1e-6) && (
+                <span className="text-[#7d8590] ml-1">
+                  (İlkin: ${trade.initial_stop_loss.toFixed(priceDec)})
+                </span>
+              )}
           </div>
           <div>
             <span className="text-[#7d8590]">TP1: </span>

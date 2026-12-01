@@ -1926,6 +1926,28 @@ export class AutoPilotManager {
       }
     }
 
+    // Post-TP1 Protection: Once TP1 has filled 50% (PARTIALLY_CLOSED), move remaining 50% SL
+    // to entry + 0.05% fee buffer (if tighter than current SL) so a TP1 winner never ends in net loss,
+    // while leaving ~0.28% breathing room to let the runner reach TP2.
+    if (trade.status === 'PARTIALLY_CLOSED' && trade.is_breakeven === 0) {
+      const postTp1Sl = Number(
+        (trade.side === 'BUY' ? trade.entry_price * 1.0005 : trade.entry_price * 0.9995).toFixed(4)
+      );
+      const currentSl = trade.stop_loss ?? (trade.side === 'BUY' ? 0 : Infinity);
+      const improves =
+        trade.side === 'BUY'
+          ? postTp1Sl > currentSl && postTp1Sl < markPrice
+          : postTp1Sl < currentSl && postTp1Sl > markPrice;
+      if (improves && typeof this.tradeManager.updateStopLoss === 'function') {
+        try {
+          await this.tradeManager.updateStopLoss(symbol, postTp1Sl, 'POST_TP1_ENTRY_LOCK');
+          trade.stop_loss = postTp1Sl;
+        } catch {
+          // Tolerated if broker rejected or markPrice already crossed
+        }
+      }
+    }
+
     // Case 2b: Dynamic "Giveback-Half" Trailing Stop for Runners & Post-TP1 Positions [CUJ 1]
     let updatedPeak = false;
     let peakPrice = trade.peak_price ?? trade.entry_price;

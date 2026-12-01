@@ -21,7 +21,7 @@ import { LiquidationEngine, type LiquidationCluster } from '../liquidationEngine
 
 const FACTOR_ID = 'LIQ_CLUSTERS';
 const FACTOR_NAME = 'Liquidation Clusters';
-const DEFAULT_WEIGHT = 0.08;
+const DEFAULT_WEIGHT = 0.05;
 const PROXIMITY_ATR_MULTIPLIER = 0.45; // 0.45x ATR proximity threshold
 
 export class LiqClustersFactor implements IAlphaFactor {

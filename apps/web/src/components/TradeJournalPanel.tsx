@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.21',
+    timestampMs: Date.parse('2026-12-01T22:50:00Z'),
+    timeLabel: '02:50',
+    summary: 'DEF-20..22 & ARCH-19: Tək-faktor 100% hijack bloku (2+ faktor + 15m/1h təsdiq), DEGRADED makro vetosu, CVD 19% / LIQ 5% kalibrasiyası',
+  },
+  {
     version: 'v2.20',
     timestampMs: Date.parse('2026-12-01T21:40:00Z'),
     timeLabel: '01:40',

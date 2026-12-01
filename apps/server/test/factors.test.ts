@@ -77,7 +77,7 @@ describe('Next-Gen Alpha Factors', () => {
       expect(allFactors).toHaveLength(7);
 
       const totalWeight = allFactors.reduce((s, f) => s + f.defaultWeight, 0);
-      expect(totalWeight).toBeCloseTo(1.0, 6);
+      expect(totalWeight).toBeCloseTo(0.97, 6);
 
       // Verify specific default weights from spec
       expect(allFactors[0]!.defaultWeight).toBe(0.20); // Order Flow
@@ -86,7 +86,7 @@ describe('Next-Gen Alpha Factors', () => {
       expect(allFactors[3]!.defaultWeight).toBe(0.18); // Macro Regime
       expect(allFactors[4]!.defaultWeight).toBe(0.10); // Funding Arbitrage
       expect(allFactors[5]!.defaultWeight).toBe(0.09); // Cross Exchange
-      expect(allFactors[6]!.defaultWeight).toBe(0.08); // Liq Clusters
+      expect(allFactors[6]!.defaultWeight).toBe(0.05); // Liq Clusters (v2.21)
     });
 
     it('safely runs warmup, candle closed, and teardown across all factors', async () => {

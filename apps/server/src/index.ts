@@ -352,14 +352,14 @@ export async function bootstrapServer(): Promise<{
   const alphaRegistry = defaultQuantCtx.alphaRegistry;
   const confluenceEngine = defaultQuantCtx.confluenceEngine;
 
-  // Strategy Decay Engine & CUSUM drift detection (v2.20 Dual-Horizon 71% core / 29% entry+sentiment)
+  // Strategy Decay Engine & CUSUM drift detection (v2.21 empirical 71% core + 29% CVD/L2/Sentiment)
   const strategyDecayEngine = new StrategyDecayEngine();
   strategyDecayEngine.registerFactor('MACRO_REGIME', 0.25);
   strategyDecayEngine.registerFactor('NATIVE_SMC', 0.22);
+  strategyDecayEngine.registerFactor('CVD_ABSORPTION', 0.19);
   strategyDecayEngine.registerFactor('MOMENTUM_RVOL', 0.14);
-  strategyDecayEngine.registerFactor('LIQ_CLUSTERS', 0.10);
-  strategyDecayEngine.registerFactor('CVD_ABSORPTION', 0.14);
   strategyDecayEngine.registerFactor('ORDER_FLOW_L2', 0.10);
+  strategyDecayEngine.registerFactor('LIQ_CLUSTERS', 0.05);
   strategyDecayEngine.registerFactor('SENTIMENT_MACRO', 0.05);
 
   let autoPilotManagerRef: AutoPilotManager | null = null;

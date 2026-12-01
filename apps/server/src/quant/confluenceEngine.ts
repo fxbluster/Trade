@@ -37,10 +37,10 @@ import type { AlphaRegistry, CompositeFactorEvaluation } from './alphaRegistry.j
 export const CALIBRATED_CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
   MACRO_REGIME: 0.25,
   NATIVE_SMC: 0.22,
+  CVD_ABSORPTION: 0.19,
   MOMENTUM_RVOL: 0.14,
-  LIQ_CLUSTERS: 0.10,
-  CVD_ABSORPTION: 0.14,
   ORDER_FLOW_L2: 0.10,
+  LIQ_CLUSTERS: 0.05,
   SENTIMENT_MACRO: 0.05,
 };
 
@@ -408,10 +408,32 @@ export class ConfluenceEngine {
       isHardLongVeto = macroVetoActive && mathBias === 'BULLISH';
     }
 
+    // [DEF-21] Block entries while 1h macro regime is DEGRADED (e.g. cold boot before 1h candles warm up)
+    const macroDegradedVeto = !gateCheck.blocked && macroRegime === 'DEGRADED';
+
+    // [DEF-20] Prevent a single microstructure factor (e.g. ORDER_FLOW_L2 alone) from normalizing to 100% weight
+    // and hitting Score=100 while all 6 other factors are NEUTRAL. Require >= 2 active directional factors AND
+    // at least 1 confirmed 15m/1h core pillar (MACRO_REGIME, NATIVE_SMC, or MOMENTUM_RVOL) when using 7-factor AlphaRegistry.
+    let insufficientFactorConfluence = false;
+    if (alphaEval && alphaEval.details && alphaEval.details.length >= 5 && mathBias !== 'NEUTRAL') {
+      const activeDirectionalCount = alphaEval.details.filter(
+        (d) => d.bias === mathBias && !d.isCollinear && Math.abs(d.rawAlpha) > 0.1
+      ).length;
+      const hasCoreHorizonConfirmation =
+        (p1Macro.confirmed && p1Macro.bias === mathBias) ||
+        (p2Smc.confirmed && p2Smc.bias === mathBias) ||
+        (p6Momentum.confirmed && p6Momentum.bias === mathBias);
+      if (activeDirectionalCount < 2 || !hasCoreHorizonConfirmation) {
+        insufficientFactorConfluence = true;
+        compositeScore = Math.min(compositeScore, 59);
+        baseRecommendedAction = 'WAIT';
+      }
+    }
+
     // Institutional consensus rule:
     // - Next-Gen % score mode (threshold >= 20, e.g. 60/65/70/75 from Cockpit HUD): compositeScore >= threshold
     // - Legacy pillar-count mode (threshold < 20, e.g. 4/7 pillars): compositeScore >= 75 OR (>= 60 && >= threshold pillars)
-    // - Blocked if pre-trade gates or hard long macro veto are active
+    // - Blocked if pre-trade gates, degraded macro, single-factor hijack, or hard long macro veto are active
     const directionalCount = mathBias === 'BULLISH' ? bullishCount : mathBias === 'BEARISH' ? bearishCount : 0;
     const thresholdMet = isScoreThresholdMode
       ? compositeScore >= this.consensusThreshold
@@ -432,10 +454,18 @@ export class ConfluenceEngine {
       p4OrderFlow.bias !== mathBias;
 
     const effectiveBlockReason: BlockReason | null = blockReason
-      ?? (counterOrderFlowVeto ? 'COUNTER_ORDER_FLOW_VETO' : null);
+      ?? (counterOrderFlowVeto
+        ? 'COUNTER_ORDER_FLOW_VETO'
+        : macroDegradedVeto
+          ? 'BLOCKED_MACRO_DEGRADED'
+          : insufficientFactorConfluence
+            ? 'INSUFFICIENT_FACTOR_CONFLUENCE'
+            : null);
 
     const consensusMet =
       !gateCheck.blocked &&
+      !macroDegradedVeto &&
+      !insufficientFactorConfluence &&
       !isHardLongVeto &&
       !counterOrderFlowVeto &&
       (isScoreThresholdMode

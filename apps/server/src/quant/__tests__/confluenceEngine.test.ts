@@ -457,15 +457,15 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(snapFail.recommendedAction).toBe('WAIT');
     });
 
-    it('[v2.20] recalibrates CALIBRATED_CONFLUENCE_WEIGHTS to sum to 1.0 with 71% 15m/1h core and 29% entry/sentiment', () => {
+    it('[v2.21] recalibrates CALIBRATED_CONFLUENCE_WEIGHTS to sum to 1.0 with CVD 19% and LIQ_CLUSTERS 5%', () => {
       const total = Object.values(CALIBRATED_CONFLUENCE_WEIGHTS).reduce((acc, w) => acc + w, 0);
       expect(total).toBeCloseTo(1.0, 10);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.MACRO_REGIME).toBeCloseTo(0.25, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC).toBeCloseTo(0.22, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.19, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBeCloseTo(0.14, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBeCloseTo(0.10, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.14, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBeCloseTo(0.10, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBeCloseTo(0.05, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBeCloseTo(0.05, 4);
 
       const snap = engine.evaluate({

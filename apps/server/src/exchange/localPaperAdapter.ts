@@ -477,8 +477,13 @@ export class LocalPaperAdapter implements BrokerAdapter {
       }
     }
 
+    const marketRefPrice = this.markPrices.get(symUpper) || req.currentPrice;
     const rawPrice =
-      req.limitPrice || req.currentPrice || this.markPrices.get(symUpper) || 100.0;
+      req.limitPrice && marketRefPrice
+        ? req.side === 'BUY'
+          ? Math.min(req.limitPrice, marketRefPrice)
+          : Math.max(req.limitPrice, marketRefPrice)
+        : req.limitPrice || marketRefPrice || 100.0;
 
     // Apply 3bps slippage: BUY pays +3bps, SELL receives -3bps
     const slippageMultiplier =

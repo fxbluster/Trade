@@ -20,7 +20,7 @@ export interface ChasingEngineOptions {
   maxAmendPerSec?: number;
   /** Tick size for penny-jumping (default 0.01) */
   tickSize?: number;
-  /** Passive offset in ticks behind BBO on GTX Post-Only orders to avoid crossing spread (default 2) */
+  /** Passive offset in ticks behind BBO on GTX Post-Only orders to avoid crossing spread (default 1) */
   passiveOffsetTicks?: number;
 }
 
@@ -102,7 +102,7 @@ export class ChasingExecutionEngine {
     this.maxDeviationPct = options.maxDeviationPct ?? 0.002;
     this.hasExplicitTickSize = options.tickSize !== undefined;
     this.tickSize = options.tickSize ?? 0.01;
-    this.passiveOffsetTicks = Math.max(0, Math.round(options.passiveOffsetTicks ?? 2));
+    this.passiveOffsetTicks = Math.max(0, Math.round(options.passiveOffsetTicks ?? 1));
     const ratePerSec = options.maxAmendPerSec ?? 5;
     this.bucket = new TokenBucket(ratePerSec, ratePerSec);
   }
@@ -163,21 +163,33 @@ export class ChasingExecutionEngine {
   }
 
   /**
+   * Resolves effective passive offset ticks: when spread >= 3 ticks, join BBO at 0 ticks
+   * instead of stepping behind BBO; otherwise use configured passiveOffsetTicks.
+   */
+  private resolveEffectiveOffsetTicks(bestBid: number, bestAsk: number, tickSize: number): number {
+    const spreadTicks = tickSize > 0 ? Math.round((bestAsk - bestBid) / tickSize) : 0;
+    if (spreadTicks >= 3) {
+      return 0;
+    }
+    return this.passiveOffsetTicks;
+  }
+
+  /**
    * Compute passive GTX Post-Only target price for a BUY order, snapped cleanly to tickSize.
-   * Places a 1-2 tick passive offset behind bestBid so orders don't immediately cross the BBO.
+   * Joins BBO (0 ticks) when spread >= 3 ticks, otherwise steps passiveOffsetTicks behind bestBid.
    */
   computeTargetBuy(bestBid: number, bestAsk: number, tickSize: number = this.tickSize): number {
-    const offset = this.passiveOffsetTicks * tickSize;
+    const offset = this.resolveEffectiveOffsetTicks(bestBid, bestAsk, tickSize) * tickSize;
     const raw = Math.max(tickSize, Math.min(bestBid - offset, bestAsk - offset));
     return snapPriceToTick(raw, tickSize);
   }
 
   /**
    * Compute passive GTX Post-Only target price for a SELL order, snapped cleanly to tickSize.
-   * Places a 1-2 tick passive offset behind bestAsk so orders don't immediately cross the BBO.
+   * Joins BBO (0 ticks) when spread >= 3 ticks, otherwise steps passiveOffsetTicks behind bestAsk.
    */
   computeTargetSell(bestBid: number, bestAsk: number, tickSize: number = this.tickSize): number {
-    const offset = this.passiveOffsetTicks * tickSize;
+    const offset = this.resolveEffectiveOffsetTicks(bestBid, bestAsk, tickSize) * tickSize;
     const raw = Math.max(bestAsk + offset, bestBid + offset);
     return snapPriceToTick(raw, tickSize);
   }

@@ -694,5 +694,130 @@ describe('AlphaRegistry', () => {
       expect(active.isCollinear).toBe(false);
       expect(active.posteriorWeight).toBeCloseTo(1.0, 6);
     });
+
+    it('[DEF-08 / ARCH-07] falls back to normalized Bayesian prior defaultWeight (sum=1.0) for active non-dead factors when all IR/posterior weights collapse to zero', () => {
+      const registry = new AlphaRegistry();
+      registry.registerFactor(
+        createMockFactor('ORDER_FLOW_L2', 'Order Flow L2', 0.20, {
+          rawAlpha: 0,
+          bias: 'NEUTRAL',
+          confidence: 0,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('NATIVE_SMC', 'Native SMC', 0.20, {
+          rawAlpha: 0,
+          bias: 'NEUTRAL',
+          confidence: 0,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('MACRO_REGIME', 'Macro Regime', 0.10, {
+          rawAlpha: 0,
+          bias: 'NEUTRAL',
+          confidence: 0,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('FUNDING_ARBITRAGE', 'Funding Arbitrage', 0.50, {
+          rawAlpha: 0,
+          bias: 'NEUTRAL',
+          confidence: 0,
+          metadata: { deadFactor: true },
+        })
+      );
+
+      const res = registry.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 150,
+        candles: [],
+        timestamp: Date.now(),
+      });
+
+      const orderFlow = res.details.find((d) => d.factorId === 'ORDER_FLOW_L2')!;
+      const smc = res.details.find((d) => d.factorId === 'NATIVE_SMC')!;
+      const macro = res.details.find((d) => d.factorId === 'MACRO_REGIME')!;
+      const dead = res.details.find((d) => d.factorId === 'FUNDING_ARBITRAGE')!;
+
+      // Active non-dead priors: 0.20 + 0.20 + 0.10 = 0.50 -> normalized: 0.4, 0.4, 0.2
+      expect(orderFlow.isCollinear).toBe(false);
+      expect(orderFlow.posteriorWeight).toBeCloseTo(0.4, 6);
+      expect(smc.isCollinear).toBe(false);
+      expect(smc.posteriorWeight).toBeCloseTo(0.4, 6);
+      expect(macro.isCollinear).toBe(false);
+      expect(macro.posteriorWeight).toBeCloseTo(0.2, 6);
+
+      // Dead factor remains collinear with 0 weight
+      expect(dead.isCollinear).toBe(true);
+      expect(dead.posteriorWeight).toBe(0);
+
+      const sumWeights = res.details.reduce((s, d) => s + d.posteriorWeight, 0);
+      expect(sumWeights).toBeCloseTo(1.0, 6);
+      expect(res.compositeScore).toBe(50);
+      expect(res.compositeBias).toBe('NEUTRAL');
+    });
+
+    it('[DEF-16] penalizes factors with negative empirical IC (< -0.10) or IR (< -1.0) at 0.1x and zeros IR < -2.0 when sampleSize >= 10', () => {
+      const registry = new AlphaRegistry();
+      registry.registerFactor(
+        createMockFactor('ORDER_FLOW_L2', 'Order Flow L2', 0.34, {
+          rawAlpha: 0.7,
+          bias: 'BULLISH',
+          confidence: 0.85,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('CVD_ABSORPTION', 'CVD Absorption', 0.33, {
+          rawAlpha: 0.7,
+          bias: 'BULLISH',
+          confidence: 0.85,
+        })
+      );
+      registry.registerFactor(
+        createMockFactor('MACRO_REGIME', 'Macro Regime', 0.33, {
+          rawAlpha: 0.7,
+          bias: 'BULLISH',
+          confidence: 0.85,
+        })
+      );
+
+      // CVD_ABSORPTION has negative IC (-0.25) with >= 10 samples -> 0.1x penalty
+      // MACRO_REGIME has severely negative IR (-2.5) with >= 10 samples -> 0 weight
+      registry.setEmpiricalMetrics({
+        ORDER_FLOW_L2: { informationCoefficient: 0.25, informationRatio: 1.5, sampleSize: 20 },
+        CVD_ABSORPTION: { informationCoefficient: -0.25, informationRatio: -1.2, sampleSize: 15 },
+        MACRO_REGIME: { informationCoefficient: -0.40, informationRatio: -2.5, sampleSize: 12 },
+      });
+
+      const res = registry.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 150,
+        candles: [],
+        timestamp: Date.now(),
+      });
+
+      const flow = res.details.find((d) => d.factorId === 'ORDER_FLOW_L2')!;
+      const cvd = res.details.find((d) => d.factorId === 'CVD_ABSORPTION')!;
+      const macro = res.details.find((d) => d.factorId === 'MACRO_REGIME')!;
+
+      expect(macro.posteriorWeight).toBe(0);
+      expect(cvd.posteriorWeight).toBeLessThan(flow.posteriorWeight * 0.15);
+      expect(flow.posteriorWeight).toBeGreaterThan(0.85);
+      expect(flow.posteriorWeight + cvd.posteriorWeight + macro.posteriorWeight).toBeCloseTo(1.0, 6);
+
+      // Below sampleSize < 10, no penalty is applied
+      const weightsNoPenalty = dirichletPosterior(
+        [0.5, 0.5],
+        [0.5, 0.5],
+        [false, false],
+        1.0,
+        [
+          { informationCoefficient: 0.2, informationRatio: 1.0, sampleSize: 5 },
+          { informationCoefficient: -0.5, informationRatio: -3.0, sampleSize: 5 },
+        ]
+      );
+      expect(weightsNoPenalty[0]).toBeCloseTo(0.5, 6);
+      expect(weightsNoPenalty[1]).toBeCloseTo(0.5, 6);
+    });
   });
 });

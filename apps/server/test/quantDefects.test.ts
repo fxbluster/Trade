@@ -230,17 +230,17 @@ describe('DEF-04 & ARCH-04: MacroRegimeFactor 1h preference, Dead Factor Guards,
     expect(sOut.metadata?.deadFactor).toBe(true);
   });
 
-  it('uses 0.65x default MTR multiplier in NoiseBandEngine and supports runtime configuration', () => {
-    expect(DEFAULT_NOISE_BAND_MULTIPLIER).toBe(0.65);
+  it('uses 0.55x default MTR multiplier in NoiseBandEngine and supports runtime configuration', () => {
+    expect(DEFAULT_NOISE_BAND_MULTIPLIER).toBe(0.55);
     const candles = makeLowPriceCandles(30, 0.52, 0.002);
     const nb = new NoiseBandEngine(candles);
-    expect(nb.getMultiplier()).toBe(0.65);
+    expect(nb.getMultiplier()).toBe(0.55);
 
     const hour = new Date(candles[0]!.time * 1000).getUTCHours();
-    const t65 = nb.getThreshold(hour);
-    nb.setMultiplier(0.5);
-    const t50 = nb.getThreshold(hour);
-    expect(nb.getMultiplier()).toBe(0.5);
-    expect(t50).toBeLessThan(t65);
+    const t55 = nb.getThreshold(hour);
+    nb.setMultiplier(0.35);
+    const t35 = nb.getThreshold(hour);
+    expect(nb.getMultiplier()).toBe(0.35);
+    expect(t35).toBeLessThan(t55);
   });
 });

@@ -1453,4 +1453,82 @@ describe('DecisionAuditService', () => {
     expect(estimateTokenCount(clamped)).toBeLessThan(4000);
     expect(clamped.length).toBeLessThanOrEqual(14_000);
   });
+
+  // Test 22: [DEF-16] Normalizes display names to canonical factor IDs and guards n<=1 / std=0 IR explosion
+  it('22. normalizes display-name factor_ids and returns ir=0 when COMPOSITE or factor has n<=1 settled sample', () => {
+    const ftRepo = new FactorTelemetryRecordsRepo(db);
+    const ngService = new DecisionAuditService(db, undefined, {
+      factorTelemetryRecordsRepo: ftRepo,
+      flushIntervalMs: 0,
+    });
+
+    const t0 = 1_700_000_000_000;
+    // 1. Insert event with display-name collinearFactors ("CVD Absorption", "Macro Regime")
+    ftRepo.insertEventBatch({
+      eventId: 'evt-norm-1',
+      timestamp: t0,
+      symbol: 'SOLUSDT',
+      triggerType: 'POSITION_ENTERED',
+      markPrice: 100,
+      compositeScore: 80,
+      convictionArchetype: 'HIGH_CONVICTION_CORE',
+      consensusSide: 'BUY',
+      noiseBandActive: false,
+      macroVetoActive: false,
+      activeFactors: [
+        {
+          factorId: 'ORDER_FLOW_L2',
+          name: 'Order Flow L2',
+          bias: 'BULLISH',
+          rawAlpha: 0.7,
+          orthogonalAlpha: 0.7,
+          effectiveWeight: 1.0,
+          isCollinear: false,
+          confidence: 0.9,
+          summaryText: 'Bid pressure',
+        },
+      ],
+      collinearFactors: ['CVD Absorption', 'Macro Regime'],
+    });
+
+    // 2. Insert a single COMPOSITE fallback event (n=1, std=0)
+    ftRepo.insertEventBatch({
+      eventId: 'evt-comp-1',
+      timestamp: t0 + 1000,
+      symbol: 'SOLUSDT',
+      triggerType: 'SUB_THRESHOLD_IMPULSE',
+      markPrice: 100,
+      compositeScore: 50,
+      convictionArchetype: 'SUB_THRESHOLD',
+      consensusSide: 'NEUTRAL',
+      noiseBandActive: false,
+      macroVetoActive: false,
+      activeFactors: [],
+      collinearFactors: [],
+    });
+
+    // Mark all rows SETTLED with non-zero excursion
+    db.prepare(
+      "UPDATE factor_telemetry_records SET status = 'SETTLED', post_1h_mfe = 0.2, post_1h_mae = -2.0"
+    ).run();
+
+    const summary = ngService.generateSessionSummary(0);
+    const attr = summary.factor_attribution_summary!;
+    const factorIds = attr.map((a) => a.factorId);
+
+    // No display-name duplicates
+    expect(factorIds).toContain('ORDER_FLOW_L2');
+    expect(factorIds).toContain('CVD_ABSORPTION');
+    expect(factorIds).toContain('MACRO_REGIME');
+    expect(factorIds).toContain('COMPOSITE');
+    expect(factorIds).not.toContain('CVD Absorption');
+    expect(factorIds).not.toContain('Macro Regime');
+
+    // Single-sample COMPOSITE must have informationRatio = 0 (not -17720)
+    const compositeAttr = attr.find((a) => a.factorId === 'COMPOSITE')!;
+    expect(compositeAttr.sampleSize).toBe(1);
+    expect(compositeAttr.informationRatio).toBe(0);
+
+    ngService.dispose();
+  });
 });

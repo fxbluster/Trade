@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.10',
+    timestampMs: Date.parse('2026-12-01T15:00:00Z'),
+    timeLabel: '19:00',
+    summary: 'DEF-07..16: >=0.35% BE, >=0.50% SL floor, 68% hədd, 0.55x NoiseBand, IOC>=75, IC/IR çəki cəzası, LOCAL_PAPER PnL',
+  },
+  {
     version: 'v2.9',
     timestampMs: Date.parse('2026-11-27T20:12:48Z'),
     timeLabel: '00:13',

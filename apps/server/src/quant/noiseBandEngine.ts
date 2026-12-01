@@ -11,7 +11,7 @@ const parsedEnvMult = Number(process.env.NOISE_BAND_MULTIPLIER);
 export const DEFAULT_NOISE_BAND_MULTIPLIER =
   Number.isFinite(parsedEnvMult) && parsedEnvMult > 0 && parsedEnvMult <= 2.0
     ? parsedEnvMult
-    : 0.65;
+    : 0.55;
 
 export class NoiseBandEngine {
   private hourlyMtr: Map<number, number> = new Map();
@@ -118,21 +118,35 @@ export class NoiseBandEngine {
    * Breakout bypass: when `effectiveRange >= threshold`, if `atr14 > 0` and
    * `effectiveRange >= 1.5 * atr14`, a sharp directional impulse clears the VWAP
    * proximity check immediately instead of lagging through the first half of a move.
-   * Sub-threshold dead chop (`effectiveRange < threshold`) is NEVER bypassed.
+   * Trend-momentum bypass [DEF-09 / ARCH-06]: when `adx14 >= 22` and
+   * `effectiveRange >= 0.40 * MTR_h`, clean early trend moves are allowed through.
+   * Sub-threshold dead chop without trend momentum is NEVER bypassed.
    */
   public isNoise(
     candle15m: KlineCandle,
     vwap: number,
     markPrice?: number,
     prevClosedCandle15m?: KlineCandle,
-    atr14?: number
+    atr14?: number,
+    adx14?: number
   ): boolean {
     const d = candle15m.time > 1e11 ? new Date(candle15m.time) : new Date(candle15m.time * 1000);
     const hour = d.getUTCHours();
     const threshold = this.getThreshold(hour);
+    const mtr = this.getMeanTrueRange(hour);
     const currentRange = candle15m.high - candle15m.low;
     const prevRange = prevClosedCandle15m ? prevClosedCandle15m.high - prevClosedCandle15m.low : 0;
     const effectiveRange = Math.max(currentRange, prevRange);
+
+    if (
+      adx14 !== undefined &&
+      Number.isFinite(adx14) &&
+      adx14 >= 22 &&
+      mtr > 0 &&
+      effectiveRange >= 0.40 * mtr
+    ) {
+      return false;
+    }
 
     if (effectiveRange < threshold) {
       return true;
@@ -156,7 +170,8 @@ export class NoiseBandEngine {
     vwap: number,
     markPrice?: number,
     prevClosedCandle15m?: KlineCandle,
-    atr14?: number
+    atr14?: number,
+    adx14?: number
   ): NoiseBandSnapshot {
     const d = candle15m.time > 1e11 ? new Date(candle15m.time) : new Date(candle15m.time * 1000);
     const hour = d.getUTCHours();
@@ -164,7 +179,7 @@ export class NoiseBandEngine {
     const currentRange = candle15m.high - candle15m.low;
     const prevRange = prevClosedCandle15m ? prevClosedCandle15m.high - prevClosedCandle15m.low : 0;
     const effectiveRange = Number(Math.max(currentRange, prevRange).toFixed(4));
-    const noise = this.isNoise(candle15m, vwap, markPrice, prevClosedCandle15m, atr14);
+    const noise = this.isNoise(candle15m, vwap, markPrice, prevClosedCandle15m, atr14, adx14);
     const ts = candle15m.time > 1e11 ? candle15m.time : candle15m.time * 1000;
 
     return {

@@ -229,4 +229,125 @@ describe('PnlService', () => {
     expect(requestMock).toHaveBeenCalledTimes(2);
     expect(res.today.realizedPnl).toBe(50);
   });
+
+  it('skips Binance /fapi/v1/income in LOCAL_PAPER mode and aggregates today, threeDays, and weekly from SQLite trades', async () => {
+    const now = Date.now();
+    const paperTrades = [
+      // Today (2h ago): -$199.73 loss, $4.20 fee
+      {
+        broker_mode: 'LOCAL_PAPER',
+        realized_pnl: -199.73,
+        fees_usd: 4.2,
+        opened_at: now - 3 * 3600 * 1000,
+        closed_at: now - 2 * 3600 * 1000,
+      },
+      // 2 days ago: +$60.00 win, $1.50 fee (included in threeDays & weekly, not today)
+      {
+        broker_mode: 'LOCAL_PAPER',
+        realized_pnl: 60.0,
+        fees_usd: 1.5,
+        opened_at: now - 49 * 3600 * 1000,
+        closed_at: now - 48 * 3600 * 1000,
+      },
+      // 5 days ago: -$25.00 loss, $0.80 fee (included in weekly only)
+      {
+        broker_mode: 'LOCAL_PAPER',
+        realized_pnl: -25.0,
+        fees_usd: 0.8,
+        opened_at: now - 121 * 3600 * 1000,
+        closed_at: now - 120 * 3600 * 1000,
+      },
+      // BINANCE_DEMO trade today: must be ignored in LOCAL_PAPER mode
+      {
+        broker_mode: 'BINANCE_DEMO',
+        realized_pnl: 500.0,
+        fees_usd: 2.0,
+        opened_at: now - 3600 * 1000,
+        closed_at: now - 1800 * 1000,
+      },
+    ];
+
+    const mockDb = {
+      prepare: vi.fn((sql: string) => {
+        if (sql.includes('session_started_at')) {
+          return { get: vi.fn(() => undefined) };
+        }
+        return {
+          get: vi.fn((...args: any[]) => {
+            const hasBrokerFilter = sql.includes('broker_mode = ?');
+            const brokerMode = hasBrokerFilter ? args[0] : undefined;
+            const startTime = hasBrokerFilter ? args[1] : args[0];
+
+            const matched = paperTrades.filter((t) => {
+              if (brokerMode && t.broker_mode !== brokerMode) return false;
+              return t.closed_at >= startTime || (t.closed_at === null && t.opened_at >= startTime);
+            });
+
+            return {
+              total: matched.length,
+              wins: matched.filter((t) => t.realized_pnl > 0).length,
+              losses: matched.filter((t) => t.realized_pnl < 0).length,
+              total_pnl: matched.reduce((sum, t) => sum + t.realized_pnl, 0),
+              total_fees: matched.reduce((sum, t) => sum + t.fees_usd, 0),
+            };
+          }),
+        };
+      }),
+    } as any;
+
+    const mockTradesRepo = {
+      getActivePosition: vi.fn(() => undefined),
+    } as any;
+
+    const requestMock = vi.fn(async () => [
+      { incomeType: 'REALIZED_PNL', income: '999.00', time: now },
+    ]);
+    const mockClient = {
+      request: requestMock,
+      isBanned: vi.fn(() => false),
+      getRemainingBanSeconds: vi.fn(() => 0),
+      getRateLimits: vi.fn(() => ({ usedWeight1m: 0, orderCount10s: 0, orderCount1m: 0 })),
+    } as any;
+
+    const service = new PnlService(
+      mockDb,
+      mockTradesRepo,
+      mockClient,
+      vi.fn(() => 150),
+      vi.fn(() => ({
+        mode: 'LOCAL_PAPER' as const,
+        getAccount: vi.fn(async () => ({
+          equity: '4800.27',
+          walletBalance: '4800.27',
+          availableBalance: '4800.27',
+          currency: 'USDT',
+        })),
+      }))
+    );
+
+    const summary = await service.getPnlSummary('SOLUSDT');
+
+    expect(requestMock).not.toHaveBeenCalled();
+
+    // Today: -199.73 realized, -4.20 commission, -203.93 net
+    expect(summary.today.realizedPnl).toBe(-199.73);
+    expect(summary.today.commission).toBe(-4.2);
+    expect(summary.today.netPnl).toBe(-203.93);
+    expect(summary.today.tradeCount).toBe(1);
+    expect(summary.today.lossCount).toBe(1);
+
+    // 3 days: -199.73 + 60.00 = -139.73 realized, -5.70 commission, -145.43 net
+    expect(summary.threeDays.realizedPnl).toBe(-139.73);
+    expect(summary.threeDays.commission).toBe(-5.7);
+    expect(summary.threeDays.netPnl).toBe(-145.43);
+    expect(summary.threeDays.tradeCount).toBe(2);
+    expect(summary.threeDays.winCount).toBe(1);
+    expect(summary.threeDays.lossCount).toBe(1);
+
+    // Weekly: -139.73 - 25.00 = -164.73 realized, -6.50 commission, -171.23 net
+    expect(summary.weekly.realizedPnl).toBe(-164.73);
+    expect(summary.weekly.commission).toBe(-6.5);
+    expect(summary.weekly.netPnl).toBe(-171.23);
+    expect(summary.weekly.tradeCount).toBe(3);
+  });
 });

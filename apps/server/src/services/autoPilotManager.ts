@@ -146,13 +146,13 @@ export class AutoPilotManager {
 
   private config: AutoPilotConfig = {
     enabled: false,
-    consensusThreshold: 4,
+    consensusThreshold: 68,
     marginAllocationPct: 10, // Clamped strictly to <= 10%
     leverage: 10, // Strict 10x
     oppositeExitEnabled: true,
     circuitBreakerConsecutiveLosses: 2,
     circuitBreakerCooldownMs: 60 * 60 * 1000, // 60 minutes
-    maxDailyTrades: 5, // Default 5
+    maxDailyTrades: 8, // Default 8
     dailyDrawdownLimitPct: 2.0, // Default 2.0%
   };
 
@@ -635,7 +635,7 @@ export class AutoPilotManager {
           blockReason: this.blockReason,
           message: this.statusMessage ?? undefined,
           filledToday: this.filledToday,
-          maxDailyTrades: this.config.maxDailyTrades ?? 5,
+          maxDailyTrades: this.config.maxDailyTrades ?? 8,
           chasingOrder: this.latestChasingState ?? undefined,
           sizingBreakdown: this.latestSizingBreakdown ?? undefined,
         },
@@ -773,6 +773,7 @@ export class AutoPilotManager {
         if (this.blockReason !== nextBlockReason || this.statusMessage !== nextMsg) {
           this.blockReason = nextBlockReason;
           this.statusMessage = nextMsg;
+          console.warn(`[AutoPilot PropFirm Guard] Entry vetoed: ${nextBlockReason} — ${nextMsg}`);
           this.broadcastStatus();
         }
         return;
@@ -792,7 +793,7 @@ export class AutoPilotManager {
       : startOfUtcDay;
 
     // 1. Session Trade Cap: Max N filled round-trip trades per calendar day (UTC) across all symbols [CUJ 4 / DEF-12]
-    const maxTrades = this.config.maxDailyTrades ?? 5;
+    const maxTrades = this.config.maxDailyTrades ?? 8;
     this.filledToday = this.getGlobalFilledTradeCountToday(this.broker.mode, tradeCountStartMs);
     if (this.filledToday >= maxTrades) {
       if (this.state !== 'BLOCKED_SESSION_TRADE_CAP') {
@@ -849,7 +850,7 @@ export class AutoPilotManager {
     // [ARCH-09] Tiered 3-Slot Concurrency Gate across distinct symbols
     let slotMarginMultiplier = 1.0;
     const activeCount = activeTrades.length;
-    const baseThreshold = this.config.consensusThreshold ?? 60;
+    const baseThreshold = this.config.consensusThreshold ?? 68;
     const score = snapshot.compositeScore ?? 0;
     if (activeCount === 1) {
       const slot2MinScore = Math.max(baseThreshold + 12, 72);
@@ -1274,7 +1275,27 @@ export class AutoPilotManager {
 
         let filledViaIocFallback = false;
 
-        if (notionalUsd >= 5000 && this.twapExecutionSlicer) {
+        // [DEF-10 / ARCH-05] L2 depth staleness guard: if orderFlowEngine BBO diverges > 0.15% from markPrice,
+        // skip/abort cleanly instead of burning 307ms CANCELED chases.
+        const orderFlowForStaleCheck = this.getConfluenceForSymbol(symbol).orderFlowEngine;
+        const preBids = orderFlowForStaleCheck.getBids();
+        const preAsks = orderFlowForStaleCheck.getAsks();
+        let isL2Stale = false;
+        if (preBids.length > 0 && preAsks.length > 0 && markPrice > 0) {
+          const midBbo = (preBids[0].price + preAsks[0].price) / 2;
+          const bboDivergencePct = Math.abs(midBbo - markPrice) / markPrice;
+          if (bboDivergencePct > 0.0015) {
+            isL2Stale = true;
+            finalStatus = 'ABORTED';
+            executedQty = 0;
+            amendCount = 0;
+            console.warn(
+              `[AutoPilot] L2 depth stale on ${symbol}: BBO mid=${midBbo} diverges ${(bboDivergencePct * 100).toFixed(3)}% from mark=${markPrice} (>0.15%). Aborting chase.`
+            );
+          }
+        }
+
+        if (!isL2Stale && notionalUsd >= 5000 && this.twapExecutionSlicer) {
           const twapResult = await this.twapExecutionSlicer.execute({
             symbol,
             side,
@@ -1294,7 +1315,7 @@ export class AutoPilotManager {
           amendCount = twapResult.slices.length;
           const filledSlice = twapResult.slices.find((s) => s.status === 'FILLED' && s.orderId);
           entryOrderId = filledSlice?.orderId ?? lastPlacedOrderId;
-        } else {
+        } else if (!isL2Stale) {
           const chaseResult = await this.chasingExecutionEngine.chase({
             symbol,
             side,
@@ -1824,6 +1845,12 @@ export class AutoPilotManager {
     const profitPerUnit =
       trade.side === 'BUY' ? markPrice - trade.entry_price : trade.entry_price - markPrice;
 
+    // [DEF-07 / ARCH-05] Minimum SL level that guarantees >= +0.15% net profit after round-trip fees + watchdog slippage (>= 0.35% from entry)
+    const minNetProfitSl =
+      trade.side === 'BUY'
+        ? Number((trade.entry_price * 1.0035).toFixed(4))
+        : Number((trade.entry_price * 0.9965).toFixed(4));
+
     // Case 2a: High-Impact Economic Event Blackout Window Unwind (CUJ 3)
     const eventGuard = this.getConfluenceForSymbol(symbol).economicEventGuard;
     const blackout = eventGuard.isBlackoutActive();
@@ -1832,12 +1859,22 @@ export class AutoPilotManager {
         entryPrice: trade.entry_price,
         markPrice,
         side: trade.side,
-        feeBufferPct: DEFAULT_BE_BUFFER_PCT,
+        feeBufferPct: 0.0035,
       });
 
       if (decision === 'MOVE_TO_BREAKEVEN' && trade.is_breakeven === 0) {
         try {
           await this.tradeManager.moveToBreakeven(symbol);
+          this.tradesRepo.update(trade.id, { is_breakeven: 1 });
+          trade.is_breakeven = 1;
+          if (typeof this.tradeManager.updateStopLoss === 'function') {
+            try {
+              await this.tradeManager.updateStopLoss(symbol, minNetProfitSl, 'BREAKEVEN_NET_BUFFER');
+              trade.stop_loss = minNetProfitSl;
+            } catch {
+              // Tolerated if markPrice is too close to minNetProfitSl
+            }
+          }
         } catch {}
       } else if (decision === 'UNWIND') {
         this.state = 'CLOSING';
@@ -1873,6 +1910,16 @@ export class AutoPilotManager {
         }
         try {
           await this.tradeManager.moveToBreakeven(symbol);
+          this.tradesRepo.update(trade.id, { is_breakeven: 1 });
+          trade.is_breakeven = 1;
+          if (typeof this.tradeManager.updateStopLoss === 'function') {
+            try {
+              await this.tradeManager.updateStopLoss(symbol, minNetProfitSl, 'BREAKEVEN_NET_BUFFER');
+              trade.stop_loss = minNetProfitSl;
+            } catch {
+              // Tolerated if broker rejected or already tighter
+            }
+          }
         } catch {
           // Tolerated if buffer not yet reached or broker rejected
         }
@@ -1962,23 +2009,42 @@ export class AutoPilotManager {
     if (!trailingActive && (trade.status === 'PARTIALLY_CLOSED' || profitPerUnit >= 2.0 * atr)) {
       const trailDist = 1.0 * atr;
       if (trade.side === 'BUY') {
-        const candidateSl = Number((trackedExtreme - trailDist).toFixed(2));
+        const candidateSl = Number((trackedExtreme - trailDist).toFixed(4));
         const currentSl = trade.stop_loss ?? 0;
-        // Trail upward if candidateSl improves current SL by at least 0.1 * atr and is safely below mark price
-        if (candidateSl > currentSl + 0.1 * atr && candidateSl < markPrice - 0.2 * atr) {
+        // [DEF-07 / ARCH-05] Never move trailing SL into a zone that yields negative net PnL after fees+slippage.
+        // Require candidateSl >= minNetProfitSl (>= 0.35% from entry), improving current SL by >= 0.1*ATR.
+        if (
+          candidateSl >= minNetProfitSl &&
+          candidateSl > currentSl + 0.1 * atr &&
+          candidateSl < markPrice - 0.2 * atr
+        ) {
           try {
             await this.tradeManager.updateStopLoss(symbol, candidateSl, 'DYNAMIC_TRAILING_STOP');
+            trade.stop_loss = candidateSl;
+            if (trade.is_breakeven === 0) {
+              this.tradesRepo.update(trade.id, { is_breakeven: 1 });
+              trade.is_breakeven = 1;
+            }
           } catch {
             // Tolerated
           }
         }
       } else {
-        const candidateSl = Number((trackedExtreme + trailDist).toFixed(2));
+        const candidateSl = Number((trackedExtreme + trailDist).toFixed(4));
         const currentSl = trade.stop_loss ?? Infinity;
-        // Trail downward if candidateSl improves current SL by at least 0.1 * atr and is safely above mark price
-        if (candidateSl < currentSl - 0.1 * atr && candidateSl > markPrice + 0.2 * atr) {
+        // [DEF-07 / ARCH-05] Require candidateSl <= minNetProfitSl (>= 0.35% from entry in short favor).
+        if (
+          candidateSl <= minNetProfitSl &&
+          candidateSl < currentSl - 0.1 * atr &&
+          candidateSl > markPrice + 0.2 * atr
+        ) {
           try {
             await this.tradeManager.updateStopLoss(symbol, candidateSl, 'DYNAMIC_TRAILING_STOP');
+            trade.stop_loss = candidateSl;
+            if (trade.is_breakeven === 0) {
+              this.tradesRepo.update(trade.id, { is_breakeven: 1 });
+              trade.is_breakeven = 1;
+            }
           } catch {
             // Tolerated
           }
@@ -2131,19 +2197,22 @@ export class AutoPilotManager {
   ): { stopLoss: number; tp1: number; tp2: number } {
     // [ARCH-01] Dynamic price precision for sub-$10 pairs (e.g. XRPUSDT)
     const priceDecimals = anchorPrice < 10 ? 4 : 2;
-    // [ARCH-02] Dead-SL Armor Clamping with minimum 0.30% SL distance so tiny 1m ATRs don't stop-hunt
+    // [ARCH-02 / DEF-07] Dead-SL Armor Clamping with minimum 0.50% SL floor so 0.07%-0.10% fees
+    // never consume 30% of SL risk; TP1/TP2 scale proportionally via effectiveAtr.
+    const minSlPct = 0.005;
     const estLiq = calculateLiquidationPrice(side, anchorPrice, leverage, 0.005);
-    const minSlDist = Math.max(1.5 * atr, anchorPrice * 0.003);
+    const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / 1.5);
+    const minSlDist = Math.max(1.5 * effectiveAtr, anchorPrice * minSlPct);
     const rawSl = side === 'BUY' ? anchorPrice - minSlDist : anchorPrice + minSlDist;
     const stopLoss = Number(
       (side === 'BUY' ? Math.max(rawSl, estLiq * 1.005) : Math.min(rawSl, estLiq * 0.995)).toFixed(priceDecimals)
     );
 
-    // [DEF-03 / ARCH-02] Calibrate TP1 distance to ATR14 (0.8x-1.2x ATR) so partial profit taking triggers realistically.
-    // Pin to a liquidation cluster only if it lies within [0.8x, 1.2x] ATR and clears round-trip fees (>= 0.30%).
+    // [DEF-03 / ARCH-02] Calibrate TP1 distance to effectiveAtr (0.8x-1.2x) so partial profit taking scales proportionally.
+    // Pin to a liquidation cluster only if it lies within [0.8x, 1.2x] effectiveAtr and clears round-trip fees (>= 0.30%).
     const clusters = this.getConfluenceForSymbol(symbol).liquidationEngine.projectClusters(anchorPrice, 100_000_000);
-    const minTp1Dist = Math.max(0.8 * atr, anchorPrice * 0.003);
-    const maxTp1Dist = Math.max(1.2 * atr, anchorPrice * 0.003);
+    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * 0.003);
+    const maxTp1Dist = Math.max(1.2 * effectiveAtr, anchorPrice * minSlPct);
 
     let clusterTp1: number | null = null;
     if (snapshot?.macroRegime) {
@@ -2178,14 +2247,14 @@ export class AutoPilotManager {
     if (clusterTp1 !== null) {
       tp1 = Number(clusterTp1.toFixed(priceDecimals));
     } else {
-      const atrTp1Reward = Math.max(1.0 * atr, anchorPrice * 0.003);
+      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * 0.003);
       tp1 = Number(
         (side === 'BUY' ? anchorPrice + atrTp1Reward : anchorPrice - atrTp1Reward).toFixed(priceDecimals)
       );
     }
 
-    // Dynamic TP2: +2.5x ATR or 2x TP1 distance
-    const tp2Reward = Math.max(2.5 * atr, Math.abs(tp1 - anchorPrice) * 2);
+    // Dynamic TP2: +2.5x effectiveAtr or 2x TP1 distance
+    const tp2Reward = Math.max(2.5 * effectiveAtr, Math.abs(tp1 - anchorPrice) * 2);
     const tp2 = Number(
       (side === 'BUY' ? anchorPrice + tp2Reward : anchorPrice - tp2Reward).toFixed(priceDecimals)
     );

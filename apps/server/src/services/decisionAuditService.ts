@@ -95,6 +95,19 @@ const FACTOR_DISPLAY_NAMES: Record<string, string> = {
 
 const STANDARD_FACTOR_IDS = Object.keys(FACTOR_DISPLAY_NAMES);
 
+const FACTOR_NAME_TO_ID: Record<string, string> = {
+  ...Object.fromEntries(
+    Object.entries(FACTOR_DISPLAY_NAMES).map(([id, name]) => [name.toLowerCase(), id])
+  ),
+  'liq clusters': 'LIQ_CLUSTERS',
+};
+
+function normalizeCanonicalFactorId(rawId: string, nameToId?: Map<string, string>): string {
+  const trimmed = rawId.trim();
+  const lower = trimmed.toLowerCase();
+  return nameToId?.get(lower) ?? FACTOR_NAME_TO_ID[lower] ?? trimmed;
+}
+
 const HARD_MARKDOWN_CHAR_CAP = 14_000;
 const CHARS_PER_TOKEN = 3.5;
 
@@ -1021,16 +1034,18 @@ export class DecisionAuditService {
     if (!this.factorTelemetryRecordsRepo) return [];
 
     const factorNameMap = new Map<string, string>(Object.entries(FACTOR_DISPLAY_NAMES));
+    const dynamicNameToId = new Map<string, string>();
     for (const ev of recentEvents) {
       for (const f of ev.activeFactors ?? []) {
         if (f.factorId && f.name) {
           factorNameMap.set(f.factorId, f.name);
+          dynamicNameToId.set(f.name.toLowerCase(), f.factorId);
         }
       }
     }
 
     const db = this.getDb();
-    let factorIds: string[];
+    let rawFactorIds: string[];
     if (db) {
       try {
         const rows = db
@@ -1038,21 +1053,36 @@ export class DecisionAuditService {
             "SELECT DISTINCT factor_id FROM factor_telemetry_records WHERE status = 'SETTLED' ORDER BY factor_id ASC"
           )
           .all() as Array<{ factor_id: string }>;
-        factorIds = rows.map((r) => r.factor_id);
+        rawFactorIds = rows.map((r) => r.factor_id);
       } catch {
-        factorIds = [...STANDARD_FACTOR_IDS];
+        rawFactorIds = [...STANDARD_FACTOR_IDS];
       }
     } else {
       const seen = new Set<string>(STANDARD_FACTOR_IDS);
       for (const id of factorNameMap.keys()) seen.add(id);
-      factorIds = Array.from(seen);
+      rawFactorIds = Array.from(seen);
+    }
+
+    // [DEF-16] Group raw factor_ids (including legacy display-name rows) by canonical factorId
+    const canonicalGroups = new Map<string, string[]>();
+    for (const rawId of rawFactorIds) {
+      const canonicalId = normalizeCanonicalFactorId(rawId, dynamicNameToId);
+      const group = canonicalGroups.get(canonicalId) ?? [];
+      if (!group.includes(rawId)) {
+        group.push(rawId);
+      }
+      canonicalGroups.set(canonicalId, group);
     }
 
     const items: FactorAttributionSummaryItem[] = [];
 
-    for (const factorId of factorIds) {
-      const settled = this.factorTelemetryRecordsRepo.getSettledByFactor(factorId, 60);
-      if (settled.length === 0) continue;
+    for (const [factorId, groupRawIds] of canonicalGroups.entries()) {
+      const mergedSettled = groupRawIds
+        .flatMap((id) => this.factorTelemetryRecordsRepo!.getSettledByFactor(id, 60))
+        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
+        .slice(0, 60);
+      if (mergedSettled.length === 0) continue;
+      const settled = mergedSettled;
 
       const predictions: number[] = [];
       const outcomes: number[] = [];
@@ -1105,7 +1135,7 @@ export class DecisionAuditService {
           ? returns.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (n - 1)
           : 0;
       const std = Math.sqrt(variance);
-      const ir = mean / (std + 1e-7);
+      const ir = n <= 1 || std <= 1e-9 ? 0 : mean / (std + 1e-7);
 
       items.push({
         factorId,

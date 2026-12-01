@@ -264,6 +264,7 @@ export class ConfluenceEngine {
 
     // Pre-consensus gates: Economic Event Blackout & Noise Band Filter
     // Use 15m ATR(14) from mtfManager when available so 1m ATR never falsely triggers 15m breakout bypass.
+    const adx14ForNoiseBand = indicators?.adx14?.adx;
     const gateCheck = this.checkPreTradeGates(
       symbol,
       currentPrice,
@@ -271,7 +272,8 @@ export class ConfluenceEngine {
       data.vwap,
       now,
       data.prevCandle15m,
-      atr14ForNoiseBand
+      atr14ForNoiseBand,
+      adx14ForNoiseBand
     );
 
     const blockReason: BlockReason | null = gateCheck.blocked ? (gateCheck.reason ?? null) : null;
@@ -493,7 +495,8 @@ export class ConfluenceEngine {
     vwap?: number,
     timestamp?: number,
     prevCandle15m?: KlineCandle,
-    atr14?: number
+    atr14?: number,
+    adx14?: number
   ): { blocked: boolean; reason?: BlockReason; details?: string } {
     const now = timestamp ?? Date.now();
 
@@ -509,7 +512,14 @@ export class ConfluenceEngine {
 
     // 2. Volatility Noise Band Filter Gate
     if (candle15m && vwap !== undefined) {
-      const isNoise = this.noiseBandEngine.isNoise(candle15m, vwap, currentPrice, prevCandle15m, atr14);
+      const isNoise = this.noiseBandEngine.isNoise(
+        candle15m,
+        vwap,
+        currentPrice,
+        prevCandle15m,
+        atr14,
+        adx14
+      );
       if (isNoise) {
         return {
           blocked: true,

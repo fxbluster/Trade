@@ -145,7 +145,7 @@ describe('TradeJournalPanel', () => {
   it('collapses consecutive strategy milestones into 1 expandable row and shows details on click', async () => {
     const summary: JournalSummary = {
       trades: [
-        makeTrade({ id: 't-new', opened_at: Date.parse('2026-11-27T21:00:00Z'), closed_at: Date.parse('2026-11-27T21:05:00Z') }),
+        makeTrade({ id: 't-new', opened_at: Date.parse('2026-12-01T16:00:00Z'), closed_at: Date.parse('2026-12-01T16:05:00Z') }),
         makeTrade({ id: 't-old', opened_at: Date.parse('2026-11-26T20:00:00Z'), closed_at: Date.parse('2026-11-26T20:05:00Z') }),
       ],
       totalTrades: 2,
@@ -167,8 +167,8 @@ describe('TradeJournalPanel', () => {
 
     const milestoneRows = container.querySelectorAll('[data-testid="strategy-milestone-row"]');
     expect(milestoneRows.length).toBe(1);
-    expect(milestoneRows[0].textContent).toContain('v2.1–v2.9');
-    expect(milestoneRows[0].textContent).toContain('10 sistem dəyişikliyi');
+    expect(milestoneRows[0].textContent).toContain('v2.1–v2.10');
+    expect(milestoneRows[0].textContent).toContain('11 sistem dəyişikliyi');
     expect(milestoneRows[0].textContent).not.toContain('Fee-aware Trailing Stop');
 
     await act(async () => {
@@ -180,6 +180,7 @@ describe('TradeJournalPanel', () => {
     expect(milestoneRows[0].textContent).toContain('ARCH-13..15');
     expect(milestoneRows[0].textContent).toContain('ARCH-16..18');
     expect(milestoneRows[0].textContent).toContain('DEF-01..06');
+    expect(milestoneRows[0].textContent).toContain('DEF-07..16');
   });
 
   it('opens TradeReplayModal with historical candles when clicking trade-replay-btn', async () => {

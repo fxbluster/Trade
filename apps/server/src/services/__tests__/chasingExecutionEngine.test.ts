@@ -50,7 +50,7 @@ describe('ChasingExecutionEngine symbol tickSize & precision [DEF-01 / ARCH-13]'
     });
 
     expect(result.status).toBe('FILLED');
-    expect(placedPrices).toEqual([61578.6]);
+    expect(placedPrices).toEqual([61578.8]);
   });
 
   it('snaps SOLUSDT modifyOrder price and quantity to symbol rules during amendment', async () => {
@@ -88,7 +88,7 @@ describe('ChasingExecutionEngine symbol tickSize & precision [DEF-01 / ARCH-13]'
     });
 
     expect(result.status).toBe('FILLED');
-    expect(modifyCalls[0]).toEqual({ price: 142.3, qty: 1.23 });
+    expect(modifyCalls[0]).toEqual({ price: 142.32, qty: 1.23 });
   });
 
   it('handles -5022 backoff on BTCUSDT using 0.1 tickSize cleanly', async () => {
@@ -114,8 +114,20 @@ describe('ChasingExecutionEngine symbol tickSize & precision [DEF-01 / ARCH-13]'
       },
     });
 
-    expect(placedPrices).toEqual([61578.6, 61578.4]);
+    expect(placedPrices).toEqual([61578.8, 61578.6]);
     expect(result.status).toBe('FILLED');
+  });
+
+  it('defaults passiveOffsetTicks to 1 when spread < 3 ticks and joins BBO at 0 ticks when spread >= 3 ticks [DEF-10]', () => {
+    const defaultEngine = new ChasingExecutionEngine(createMockBroker(), {
+      tickSize: 0.01,
+    });
+    // Spread = 1 tick (< 3): 1-tick passive offset
+    expect(defaultEngine.computeTargetBuy(100.0, 100.01, 0.01)).toBe(99.99);
+    expect(defaultEngine.computeTargetSell(100.0, 100.01, 0.01)).toBe(100.02);
+    // Spread = 3 ticks (>= 3): join BBO at 0 ticks
+    expect(defaultEngine.computeTargetBuy(100.0, 100.03, 0.01)).toBe(100.0);
+    expect(defaultEngine.computeTargetSell(100.0, 100.03, 0.01)).toBe(100.03);
   });
 
   it('applies 1-2 tick passive offset on GTX Post-Only orders so BUY/SELL never cross BBO', () => {

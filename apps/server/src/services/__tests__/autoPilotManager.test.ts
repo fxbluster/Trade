@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import { initializeDatabase, TradesRepo, SettingsRepo, PropFirmRepo } from '../../db/sqlite.js';
 import { PropFirmRiskGuard } from '../../quant/propFirmRiskGuard.js';
@@ -290,6 +290,58 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     const updated = tradesRepo.getById(tradeId)!;
     expect(updated.is_breakeven).toBe(1);
     expect(updated.be_price).toBeCloseTo(trade.entry_price * 1.0025, 2);
+    expect(updated.stop_loss).toBeGreaterThanOrEqual(Number((trade.entry_price * 1.0035).toFixed(4)));
+  });
+
+  it('never moves trailing SL into negative net PnL zone (< 0.35% from entry) and persists is_breakeven = 1 [DEF-07]', async () => {
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      pillars: [],
+      bullishCount: 4,
+      bearishCount: 0,
+      neutralCount: 3,
+      consensusBias: 'BULLISH',
+      consensusMet: true,
+      threshold: 4,
+      compositeScore: 72,
+      recommendedAction: 'BUY',
+    });
+    await autoPilot.onTick('SOLUSDT', 100);
+
+    const tradeId = autoPilot.getOpenTradeId()!;
+    const tradesRepo = new TradesRepo(db);
+    const trade = tradesRepo.getById(tradeId)!;
+
+    // Simulate PARTIALLY_CLOSED with small ATR (0.15) where trackedExtreme - 1*ATR = +0.20% (< 0.35% floor)
+    const smallAtrAutoPilot = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine,
+      getMarkPrice: () => markPrice,
+      getAtr: () => 0.15,
+      config: {
+        enabled: true,
+        consensusThreshold: 4,
+        marginAllocationPct: 10,
+        leverage: 10,
+      },
+    });
+    tradesRepo.update(tradeId, { status: 'PARTIALLY_CLOSED', remaining_qty: trade.quantity * 0.5 });
+
+    // Price at +0.35% -> candidateSl = 100.35 - 0.15 = 100.20 (< 100.35 floor), must NOT move SL
+    markPrice = trade.entry_price * 1.0035;
+    await smallAtrAutoPilot.onTick('SOLUSDT', markPrice);
+    const afterLowTick = tradesRepo.getById(tradeId)!;
+    expect(afterLowTick.stop_loss).toBe(trade.stop_loss);
+    expect(afterLowTick.is_breakeven).toBe(0);
+
+    // Price at +0.60% -> BE + net buffer triggers and persists is_breakeven = 1 with SL >= +0.35%
+    markPrice = trade.entry_price * 1.006;
+    await smallAtrAutoPilot.onTick('SOLUSDT', markPrice);
+    const afterHighTick = tradesRepo.getById(tradeId)!;
+    expect(afterHighTick.is_breakeven).toBe(1);
+    expect(afterHighTick.stop_loss).toBeGreaterThanOrEqual(Number((trade.entry_price * 1.0035).toFixed(4)));
   });
 
   // --------------------------------------------------------------------------
@@ -1046,5 +1098,129 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(mockBroker.openOrderCalls[0].orderType).toBe('LIMIT');
     expect(mockBroker.openOrderCalls[0].timeInForce).toBe('IOC');
     expect(chaseAutoPilot.getState()).toBe('POSITION_OPEN');
+  });
+
+  it('enforces >= 0.50% minimum SL floor and scales TP1/TP2 proportionally on tiny ATR', async () => {
+    const tinyAtrAutoPilot = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine,
+      getMarkPrice: () => 100,
+      getAtr: () => 0.1, // 1.5 * 0.1 = 0.15% (< 0.50% floor)
+      config: {
+        enabled: true,
+        consensusThreshold: 4,
+        marginAllocationPct: 10,
+        leverage: 10,
+      },
+    });
+
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 4,
+      consensusMet: true,
+      compositeScore: 75,
+      recommendedAction: 'BUY',
+    });
+
+    await tinyAtrAutoPilot.onTick('SOLUSDT', 100);
+    expect(mockBroker.openOrderCalls).toHaveLength(1);
+    const req = mockBroker.openOrderCalls[0];
+    // SL floored at 0.50% -> 100 - 0.50 = 99.50
+    expect(req.stopLoss).toBe(99.5);
+    // TP1/TP2 scaled proportionally: effectiveAtr = 0.50 / 1.5 = 0.3333 -> TP1 = 100.33, TP2 = 100.83
+    expect(req.tp1).toBeGreaterThanOrEqual(100.33);
+    expect(req.tp2).toBeGreaterThanOrEqual(100.83);
+  });
+
+  it('aborts chase cleanly when orderFlowEngine BBO diverges > 0.15% from markPrice', async () => {
+    const chaseSpy = vi.fn(async () => ({
+      orderId: 'gtx_should_not_run',
+      status: 'FILLED' as const,
+      amendCount: 0,
+      fillQty: 1,
+      fillPrice: 100,
+    }));
+    const mockChaser = {
+      setOnStateUpdate: () => {},
+      setBroker: () => {},
+      getTickSize: () => 0.01,
+      chase: chaseSpy,
+    };
+
+    // Mock stale L2 depth: BBO mid = 100.25 vs markPrice = 100.00 (+0.25% > 0.15%)
+    (confluenceEngine.orderFlowEngine as any).getBids = () => [{ price: 100.24, qty: 10 }];
+    (confluenceEngine.orderFlowEngine as any).getAsks = () => [{ price: 100.26, qty: 10 }];
+
+    const dispatched: any[] = [];
+    const staleAutoPilot = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine,
+      chasingExecutionEngine: mockChaser as any,
+      getMarkPrice: () => 100,
+      getAtr: () => 1.5,
+      onOrderDispatched: (ev) => dispatched.push(ev),
+      config: {
+        enabled: true,
+        consensusThreshold: 4,
+        marginAllocationPct: 10,
+        leverage: 10,
+      },
+    });
+
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 4,
+      consensusMet: true,
+      compositeScore: 80,
+      recommendedAction: 'BUY',
+    });
+
+    await staleAutoPilot.onTick('SOLUSDT', 100);
+    expect(chaseSpy).not.toHaveBeenCalled();
+    expect(dispatched[0]?.action).toBe('FAILED');
+    expect(staleAutoPilot.getState()).toBe('IDLE');
+  });
+
+  it('defaults consensusThreshold=68, maxDailyTrades=8, and propagates UPCOMERS_TRAILING_HALT blockReason', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'autopilot_config'").run();
+    const freshAutoPilot = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine,
+      getMarkPrice: () => 100,
+      getAtr: () => 1.5,
+    });
+    expect(freshAutoPilot.getConfig().consensusThreshold).toBe(68);
+    expect(freshAutoPilot.getConfig().maxDailyTrades).toBe(8);
+
+    const trailingGuard = {
+      canOpenTrade: () => ({
+        allowed: false,
+        reason: 'UPCOMERS_TRAILING_HALT' as const,
+        details: 'Trailing drawdown limit reached',
+      }),
+      evaluateLiveEquity: () => ({ emergencyExitReason: null }),
+      getCurrentRealizedCyclePnl: () => 0,
+      recordTradeClosed: () => {},
+    } as any;
+
+    const guardedAutoPilot = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine,
+      getMarkPrice: () => 100,
+      getAtr: () => 1.5,
+      propFirmRiskGuard: trailingGuard,
+      config: { enabled: true },
+    });
+
+    await guardedAutoPilot.onTick('SOLUSDT', 100);
+    expect(guardedAutoPilot.getStatusPayload().blockReason).toBe('UPCOMERS_TRAILING_HALT');
   });
 });

@@ -1640,14 +1640,41 @@ function deriveConvictionArchetype(compositeScore: number): QuantConvictionArche
   return 'SUB_THRESHOLD';
 }
 
+const FACTOR_NAME_TO_CANONICAL_ID: Record<string, string> = {
+  'order flow l2': 'ORDER_FLOW_L2',
+  'native smc': 'NATIVE_SMC',
+  'cvd absorption': 'CVD_ABSORPTION',
+  'macro regime': 'MACRO_REGIME',
+  'funding arbitrage': 'FUNDING_ARBITRAGE',
+  'cross-exchange sweep': 'CROSS_EXCHANGE_SWEEP',
+  'liquidity clusters': 'LIQ_CLUSTERS',
+  'liq clusters': 'LIQ_CLUSTERS',
+  'composite signal': 'COMPOSITE',
+};
+
+function normalizeFactorId(idOrName: string, activeFactors?: FactorStateDetail[]): string {
+  const trimmed = idOrName.trim();
+  const matchedActive = activeFactors?.find(
+    (f) => f.factorId === trimmed || f.name === trimmed
+  );
+  if (matchedActive?.factorId) {
+    return matchedActive.factorId;
+  }
+  const mapped = FACTOR_NAME_TO_CANONICAL_ID[trimmed.toLowerCase()];
+  return mapped ?? trimmed;
+}
+
 function buildFactorRows(event: FactorTelemetryEvent): PendingFactorDbRow[] {
   const rows: PendingFactorDbRow[] = [];
   const activeFactors = event.activeFactors ?? [];
   const collinearFactors = event.collinearFactors ?? [];
+  const seenFactorIds = new Set<string>();
 
   for (const factor of activeFactors) {
+    const canonicalId = normalizeFactorId(factor.factorId);
+    seenFactorIds.add(canonicalId);
     rows.push({
-      factorId: factor.factorId,
+      factorId: canonicalId,
       rawAlpha: factor.rawAlpha,
       orthogonalAlpha: factor.orthogonalAlpha,
       effectiveWeight: factor.effectiveWeight,
@@ -1658,12 +1685,11 @@ function buildFactorRows(event: FactorTelemetryEvent): PendingFactorDbRow[] {
   }
 
   for (const collinearEntry of collinearFactors) {
-    const alreadyInActive = activeFactors.some(
-      (f) => f.isCollinear && (f.factorId === collinearEntry || f.name === collinearEntry)
-    );
-    if (!alreadyInActive) {
+    const canonicalId = normalizeFactorId(collinearEntry, activeFactors);
+    if (!seenFactorIds.has(canonicalId)) {
+      seenFactorIds.add(canonicalId);
       rows.push({
-        factorId: collinearEntry,
+        factorId: canonicalId,
         rawAlpha: 0,
         orthogonalAlpha: 0,
         effectiveWeight: 0,

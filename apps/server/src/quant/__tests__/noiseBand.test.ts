@@ -321,4 +321,65 @@ describe('NoiseBandEngine — 20-Day 15m Volatility Noise Band Filter', () => {
     expect(snapBypass.noiseBandActive).toBe(false);
     expect(snapBypass.blockReason).not.toBe('BLOCKED_NOISE_BAND');
   });
+
+  it('[DEF-09 / ARCH-06] allows controlled trend-momentum bypass when adx14 >= 22 and range >= 0.40 * MTR', () => {
+    const candles = generateMockCandles(96, 100, 4.0); // MTR = 4.0, default 0.55x threshold = 2.20
+    const engine = new NoiseBandEngine(candles);
+    expect(engine.getMultiplier()).toBe(0.55);
+
+    // Range = 1.80 (>= 0.40 * 4.0 = 1.60, but < 0.55 * 4.0 = 2.20)
+    const earlyTrendCandle: KlineCandle = {
+      time: 1795132800,
+      open: 100,
+      high: 101.8,
+      low: 100.0,
+      close: 101.5,
+      volume: 3000,
+    };
+
+    // Without ADX or with ADX < 22 -> blocked (below 0.55x threshold)
+    expect(engine.isNoise(earlyTrendCandle, 95.0, 101.5)).toBe(true);
+    expect(engine.isNoise(earlyTrendCandle, 95.0, 101.5, undefined, undefined, 21.9)).toBe(true);
+
+    // With ADX >= 22 and range >= 0.40 * MTR -> bypassed
+    expect(engine.isNoise(earlyTrendCandle, 95.0, 101.5, undefined, undefined, 22)).toBe(false);
+    expect(engine.getSnapshot(earlyTrendCandle, 95.0, 101.5, undefined, undefined, 25).isNoise).toBe(false);
+
+    // Dead chop below 0.40 * MTR (range = 1.2 < 1.60) is NEVER bypassed even with high ADX
+    const deadChopCandle: KlineCandle = {
+      time: 1795132800,
+      open: 100,
+      high: 101.2,
+      low: 100.0,
+      close: 100.4,
+      volume: 500,
+    };
+    expect(engine.isNoise(deadChopCandle, 95.0, 100.4, undefined, undefined, 35)).toBe(true);
+
+    // ConfluenceEngine passes indicators.adx14.adx to NoiseBandEngine
+    const confluence = new ConfluenceEngine({ noiseBandEngine: engine });
+    const confSnap = confluence.evaluate({
+      symbol: 'SOLUSDT',
+      currentPrice: 101.2,
+      indicators: {
+        ema9: 101,
+        ema21: 100,
+        ema50: 99,
+        ema200: 95,
+        rsi14: 60,
+        atr14: 2.0,
+        macd: { macd: 0.5, signal: 0.2, histogram: 0.3 },
+        bollingerBands: { upper: 103, middle: 100, lower: 97 },
+        adx14: { adx: 24, pdi: 26, mdi: 12 },
+        support: 98,
+        resistance: 103,
+        volumeSma20: 1000,
+      },
+      cvd: null,
+      candle15m: earlyTrendCandle,
+      vwap: 101.0,
+    });
+    expect(confSnap.noiseBandActive).toBe(false);
+    expect(confSnap.blockReason).not.toBe('BLOCKED_NOISE_BAND');
+  });
 });

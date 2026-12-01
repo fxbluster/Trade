@@ -42,6 +42,12 @@ export interface CompositeFactorEvaluation {
   evaluatedAt: number;
 }
 
+export interface FactorEmpiricalMetric {
+  informationCoefficient?: number;
+  informationRatio?: number;
+  sampleSize?: number;
+}
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -65,6 +71,7 @@ export class AlphaRegistry {
   private readonly factors: IAlphaFactor[] = [];
   private readonly windowStates: Map<string, FactorWindowState> = new Map();
   private readonly calibratedWeights: Map<string, number> = new Map();
+  private readonly empiricalMetrics: Map<string, FactorEmpiricalMetric> = new Map();
   private db: DatabaseSync | null = null;
 
   /**
@@ -145,6 +152,22 @@ export class AlphaRegistry {
   }
 
   /**
+   * Store empirical attribution metrics (Spearman IC, realized IR, sampleSize) for a factor.
+   */
+  public setEmpiricalMetrics(metrics: Record<string, FactorEmpiricalMetric>): void {
+    for (const [factorId, metric] of Object.entries(metrics)) {
+      this.empiricalMetrics.set(factorId, { ...metric });
+    }
+  }
+
+  /**
+   * Get stored empirical metrics for a factor.
+   */
+  public getEmpiricalMetric(factorId: string): FactorEmpiricalMetric | undefined {
+    return this.empiricalMetrics.get(factorId);
+  }
+
+  /**
    * Tear down all registered factors.
    */
   public async teardown(): Promise<void> {
@@ -154,6 +177,7 @@ export class AlphaRegistry {
     this.factors.length = 0;
     this.windowStates.clear();
     this.calibratedWeights.clear();
+    this.empiricalMetrics.clear();
     this.db = null;
   }
 
@@ -292,12 +316,54 @@ export class AlphaRegistry {
     const priorWeights = factorEntries.map((e) =>
       this.getCalibratedWeight(e.factor.id)
     );
-    const posteriorWeights = dirichletPosterior(
+    const factorMetrics = factorEntries.map((e) =>
+      this.empiricalMetrics.get(e.factor.id)
+    );
+    let posteriorWeights = dirichletPosterior(
       priorWeights,
       orthogonalAlphas,
       isCollinear,
-      DIRICHLET_ALPHA
+      DIRICHLET_ALPHA,
+      factorMetrics
     );
+
+    // [DEF-08 / ARCH-07] If posterior weights collapse to zero across all factors
+    // (e.g. initial ticks or neutral market where active factors emit rawAlpha=0 / IR=0),
+    // fall back to normalized Bayesian prior weights across active non-dead factors (summing to 1.0).
+    const totalPosteriorWeight = posteriorWeights.reduce((s, w) => s + w, 0);
+    if (totalPosteriorWeight < MGS_EPSILON) {
+      const activeIndices: number[] = [];
+      for (let k = 0; k < factorEntries.length; k++) {
+        const isDead = factorEntries[k]!.output.metadata?.deadFactor === true;
+        const metric = factorMetrics[k];
+        const severelyNegativeIr =
+          metric !== undefined &&
+          (metric.sampleSize ?? 0) >= 10 &&
+          metric.informationRatio !== undefined &&
+          metric.informationRatio < -2.0;
+        if (!isDead && !severelyNegativeIr) {
+          activeIndices.push(k);
+        }
+      }
+
+      if (activeIndices.length > 0) {
+        const rawFallbackWeights = activeIndices.map((k) => {
+          const pw = priorWeights[k] ?? 0;
+          const dw = factorEntries[k]!.factor.defaultWeight;
+          return pw > 0 ? pw : dw > 0 ? dw : 0;
+        });
+        const sumFallback = rawFallbackWeights.reduce((s, w) => s + w, 0);
+        posteriorWeights = new Array(factorEntries.length).fill(0);
+        for (let idx = 0; idx < activeIndices.length; idx++) {
+          const k = activeIndices[idx]!;
+          isCollinear[k] = false;
+          posteriorWeights[k] =
+            sumFallback > 0
+              ? rawFallbackWeights[idx]! / sumFallback
+              : 1 / activeIndices.length;
+        }
+      }
+    }
 
     // 6. Synthesize composite conviction
     let rawConviction = 0;
@@ -504,12 +570,15 @@ export function mgsOrthogonalize(
 
 /**
  * Bayesian Dirichlet-regularized posterior weight synthesis.
+ * [DEF-16] Penalizes factors with negative empirical IC (< -0.10) or IR (< -1.0)
+ * when sampleSize >= 10 (0.1x cap, or 0 when empirical IR < -2.0).
  */
 export function dirichletPosterior(
   defaultWeights: number[],
   orthogonalAlphas: number[],
   isCollinear: boolean[],
-  concentration: number = DIRICHLET_ALPHA
+  concentration: number = DIRICHLET_ALPHA,
+  empiricalMetrics?: Array<FactorEmpiricalMetric | undefined>
 ): number[] {
   const M = defaultWeights.length;
   if (M === 0) return [];
@@ -519,7 +588,19 @@ export function dirichletPosterior(
 
   const posterior = prior.map((p, k) => {
     if (isCollinear[k]) return 0;
-    return p + Math.abs(orthogonalAlphas[k] ?? 0);
+    let weight = p + Math.abs(orthogonalAlphas[k] ?? 0);
+    const metric = empiricalMetrics?.[k];
+    if (metric && (metric.sampleSize ?? 0) >= 10) {
+      const ir = metric.informationRatio;
+      const ic = metric.informationCoefficient;
+      if (ir !== undefined && ir < -2.0) {
+        return 0;
+      }
+      if ((ic !== undefined && ic < -0.10) || (ir !== undefined && ir < -1.0)) {
+        weight *= 0.1;
+      }
+    }
+    return weight;
   });
 
   const sumPosterior = posterior.reduce((s, v) => s + v, 0);

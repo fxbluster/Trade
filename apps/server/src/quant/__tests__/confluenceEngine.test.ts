@@ -619,5 +619,52 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(bearishLong.recommendedAction).toBe('WAIT');
       expect(bearishLong.consensusMet).toBe(false);
     });
+
+    it('[DEF-08 / ARCH-07] preserves non-zero effectiveWeight summing to 1.0 in telemetryEvent when all MGS factors are neutral/IR=0', async () => {
+      const { AlphaRegistry } = await import('../alphaRegistry.js');
+      const registry = new AlphaRegistry();
+      const makeNeutralFactor = (id: string, name: string, defaultWeight: number, dead = false) => ({
+        id,
+        name,
+        defaultWeight,
+        initialize: vi.fn().mockResolvedValue(undefined),
+        warmup: vi.fn(),
+        computeFactor: vi.fn().mockReturnValue({
+          factorId: id,
+          bias: 'NEUTRAL' as const,
+          rawAlpha: 0,
+          confidence: 0,
+          uncertainty: 1,
+          halfLifeMs: 60_000,
+          metadata: dead ? { deadFactor: true } : {},
+        }),
+        onCandleClosed: vi.fn(),
+        teardown: vi.fn().mockResolvedValue(undefined),
+      });
+
+      registry.registerFactor(makeNeutralFactor('ORDER_FLOW_L2', 'Order Flow L2', 0.25));
+      registry.registerFactor(makeNeutralFactor('NATIVE_SMC', 'Native SMC', 0.25));
+      registry.registerFactor(makeNeutralFactor('FUNDING_ARBITRAGE', 'Funding Arbitrage', 0.50, true));
+
+      const isolatedEngine = new ConfluenceEngine({
+        economicEventGuard: new EconomicEventGuard(),
+        noiseBandEngine: new NoiseBandEngine(),
+        alphaRegistry: registry,
+      });
+
+      const snap = isolatedEngine.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 100,
+        indicators: createMockIndicators(),
+        cvd: null,
+      });
+
+      const activeFactors = snap.telemetryEvent?.activeFactors ?? [];
+      expect(activeFactors.length).toBe(2);
+      expect(activeFactors.every((f) => f.effectiveWeight > 0)).toBe(true);
+      const sumWeights = activeFactors.reduce((s, f) => s + f.effectiveWeight, 0);
+      expect(sumWeights).toBeCloseTo(1.0, 6);
+      expect(snap.telemetryEvent?.collinearFactors).toContain('Funding Arbitrage');
+    });
   });
 });

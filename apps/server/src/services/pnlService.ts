@@ -99,7 +99,7 @@ export class PnlService {
   /**
    * Calculates trade count, win count, loss count and win rate from SQLite trades table.
    */
-  private getDbTradeStats(startTime: number) {
+  private getDbTradeStats(startTime: number, brokerMode?: BrokerMode) {
     try {
       const stmt = this.db.prepare(`
         SELECT 
@@ -109,9 +109,13 @@ export class PnlService {
           SUM(realized_pnl) as total_pnl,
           SUM(fees_usd) as total_fees
         FROM trades
-        WHERE (closed_at >= ? OR (closed_at IS NULL AND opened_at >= ?))
+        WHERE ${brokerMode ? 'broker_mode = ? AND ' : ''}(closed_at >= ? OR (closed_at IS NULL AND opened_at >= ?))
       `);
-      const row = stmt.get(startTime, startTime) as any;
+      const row = (
+        brokerMode
+          ? stmt.get(brokerMode, startTime, startTime)
+          : stmt.get(startTime, startTime)
+      ) as any;
       const total = Number(row?.total || 0);
       const wins = Number(row?.wins || 0);
       const losses = Number(row?.losses || 0);
@@ -210,11 +214,12 @@ export class PnlService {
     const threeDaysAgo = Math.max(now - 3 * 24 * 3600 * 1000, sessionEpochMs);
     const sevenDaysAgo = Math.max(now - 7 * 24 * 3600 * 1000, sessionEpochMs);
 
-    // 4. Fetch income from exchange (with DB fallback)
-    const incomeRecords = await this.getBinanceIncome();
+    // 4. Fetch income from exchange (skip in LOCAL_PAPER mode; Binance does not track local paper trades)
+    const isLocalPaper = broker?.mode === 'LOCAL_PAPER';
+    const incomeRecords = isLocalPaper ? [] : await this.getBinanceIncome();
 
     const buildHorizonStats = (startTime: number, includeUnrealized: boolean): PnlHorizonStats => {
-      const dbStats = this.getDbTradeStats(startTime);
+      const dbStats = this.getDbTradeStats(startTime, broker?.mode);
 
       if (incomeRecords.length > 0) {
         const filtered = incomeRecords.filter((i) => i.time >= startTime);

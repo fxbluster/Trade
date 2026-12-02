@@ -10,14 +10,15 @@ describe('TradeOS v2 — Confluence Math Engine (@tradeos/shared)', () => {
     const totalWeight = Object.values(CONFLUENCE_WEIGHTS).reduce((a, b) => a + b, 0);
     expect(totalWeight).toBeCloseTo(1.0, 5);
 
-    // Explicit check on each pillar's weight per Bayesian 7-pillar spec
-    expect(CONFLUENCE_WEIGHTS.MACRO_REGIME).toBe(0.25);
-    expect(CONFLUENCE_WEIGHTS.NATIVE_SMC).toBe(0.25);
-    expect(CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBe(0.20);
-    expect(CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBe(0.15);
-    expect(CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBe(0.075);
-    expect(CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBe(0.05);
-    expect(CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBe(0.025);
+    // Explicit check on each pillar's weight per Bayesian 8-pillar spec
+    expect(CONFLUENCE_WEIGHTS.MACRO_REGIME).toBe(0.24);
+    expect(CONFLUENCE_WEIGHTS.NATIVE_SMC).toBe(0.21);
+    expect(CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBe(0.18);
+    expect(CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBe(0.13);
+    expect(CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBe(0.10);
+    expect(CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBe(0.05);
+    expect(CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBe(0.05);
+    expect(CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBe(0.04);
   });
 
   function createPillar(
@@ -44,6 +45,7 @@ describe('TradeOS v2 — Confluence Math Engine (@tradeos/shared)', () => {
     'ORDER_FLOW_L2',
     'LIQ_CLUSTERS',
     'MOMENTUM_RVOL',
+    'FUNDING_ARBITRAGE',
     'SENTIMENT_MACRO',
   ];
 
@@ -110,17 +112,18 @@ describe('TradeOS v2 — Confluence Math Engine (@tradeos/shared)', () => {
       expect(resLow.recommendedAction).toBe('WAIT');
     });
 
-    it('handles structural 4-pillar consensus with neutral tactical pillars', () => {
-      // 4 Tier 1/2 pillars Bullish at 80: 0.25*80 + 0.25*80 + 0.20*80 + 0.15*80 = 68
-      // 3 Tier 3 tactical pillars Neutral (0.075 + 0.05 + 0.025 = 0.15 * 50 = 7.5 baseline)
-      // Total = 75.5 -> 76 (STRONG_BUY)
+    it('handles structural 5-pillar consensus with neutral tactical pillars', () => {
+      // 5 pillars Bullish at 80: (0.24 + 0.21 + 0.18 + 0.13 + 0.10) * 80 = 68.8
+      // 3 Tier 3 tactical pillars Neutral ((0.05 + 0.05 + 0.04) = 0.14 * 50 = 7.0 baseline)
+      // Total = 75.8 -> 76 (STRONG_BUY)
       const mixedPillars: PillarEvaluation[] = [
         createPillar('MACRO_REGIME', 'BULLISH', 80),
         createPillar('NATIVE_SMC', 'BULLISH', 80),
         createPillar('CVD_ABSORPTION', 'BULLISH', 80),
+        createPillar('MOMENTUM_RVOL', 'BULLISH', 80),
         createPillar('ORDER_FLOW_L2', 'BULLISH', 80),
         createPillar('LIQ_CLUSTERS', 'NEUTRAL', 0),
-        createPillar('MOMENTUM_RVOL', 'NEUTRAL', 0),
+        createPillar('FUNDING_ARBITRAGE', 'NEUTRAL', 0),
         createPillar('SENTIMENT_MACRO', 'NEUTRAL', 0),
       ];
 
@@ -150,16 +153,17 @@ describe('TradeOS v2 — Confluence Math Engine (@tradeos/shared)', () => {
 
     it('clamps out-of-range scores and safely handles NaN / Infinity', () => {
       const edgePillars: PillarEvaluation[] = [
-        createPillar('MACRO_REGIME', 'BULLISH', 150), // should clamp to 100 -> 25
+        createPillar('MACRO_REGIME', 'BULLISH', 150), // should clamp to 100 -> 24
         createPillar('NATIVE_SMC', 'BULLISH', -20),   // should clamp to 0 -> 0
         createPillar('CVD_ABSORPTION', 'BULLISH', NaN),// should treat as 0 -> 0
-        createPillar('ORDER_FLOW_L2', 'BULLISH', 100), // 15
-        // remaining 3 pillars neutral -> 0.15 * 50 = 7.5
-        createPillar('LIQ_CLUSTERS', 'NEUTRAL', 0),
+        createPillar('ORDER_FLOW_L2', 'BULLISH', 100), // 10
+        // remaining 4 pillars neutral -> (0.13 + 0.05 + 0.05 + 0.04) * 50 = 13.5
         createPillar('MOMENTUM_RVOL', 'NEUTRAL', 0),
+        createPillar('LIQ_CLUSTERS', 'NEUTRAL', 0),
+        createPillar('FUNDING_ARBITRAGE', 'NEUTRAL', 0),
         createPillar('SENTIMENT_MACRO', 'NEUTRAL', 0),
       ];
-      // Bullish = 25 + 0 + 0 + 15 + 7.5 = 47.5 -> 48
+      // Bullish = 24 + 0 + 0 + 10 + 13.5 = 47.5 -> 48
       const res = calculateCompositeConfluenceScore(edgePillars);
       expect(res.bias).toBe('BULLISH');
       expect(res.compositeScore).toBe(48);
@@ -168,12 +172,13 @@ describe('TradeOS v2 — Confluence Math Engine (@tradeos/shared)', () => {
 
     it('returns NEUTRAL and WAIT when Bullish and Bearish scores are tied', () => {
       const tiedPillars: PillarEvaluation[] = [
-        createPillar('MACRO_REGIME', 'BULLISH', 100),  // 25
-        createPillar('NATIVE_SMC', 'BEARISH', 100),    // 25
+        createPillar('MACRO_REGIME', 'NEUTRAL', 0),
+        createPillar('NATIVE_SMC', 'NEUTRAL', 0),
         createPillar('CVD_ABSORPTION', 'NEUTRAL', 0),
         createPillar('ORDER_FLOW_L2', 'NEUTRAL', 0),
-        createPillar('LIQ_CLUSTERS', 'NEUTRAL', 0),
         createPillar('MOMENTUM_RVOL', 'NEUTRAL', 0),
+        createPillar('LIQ_CLUSTERS', 'BULLISH', 100),     // 5
+        createPillar('FUNDING_ARBITRAGE', 'BEARISH', 100), // 5
         createPillar('SENTIMENT_MACRO', 'NEUTRAL', 0),
       ];
       const res = calculateCompositeConfluenceScore(tiedPillars);

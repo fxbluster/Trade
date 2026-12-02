@@ -457,16 +457,17 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(snapFail.recommendedAction).toBe('WAIT');
     });
 
-    it('[v2.21] recalibrates CALIBRATED_CONFLUENCE_WEIGHTS to sum to 1.0 with CVD 19% and LIQ_CLUSTERS 5%', () => {
+    it('[v2.23] recalibrates CALIBRATED_CONFLUENCE_WEIGHTS to sum to 1.0 across 8 pillars including FUNDING_ARBITRAGE', () => {
       const total = Object.values(CALIBRATED_CONFLUENCE_WEIGHTS).reduce((acc, w) => acc + w, 0);
       expect(total).toBeCloseTo(1.0, 10);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MACRO_REGIME).toBeCloseTo(0.25, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC).toBeCloseTo(0.22, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.19, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBeCloseTo(0.14, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MACRO_REGIME).toBeCloseTo(0.24, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC).toBeCloseTo(0.21, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.18, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBeCloseTo(0.13, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBeCloseTo(0.10, 4);
       expect(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBeCloseTo(0.05, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBeCloseTo(0.05, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBeCloseTo(0.05, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBeCloseTo(0.04, 4);
 
       const snap = engine.evaluate({
         symbol: 'SOLUSDT',
@@ -478,10 +479,11 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       const smcFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'NATIVE_SMC');
       const liqFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'LIQ_CLUSTERS');
       const momFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'MOMENTUM_RVOL');
-      expect(cvdFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION, 4);
-      expect(smcFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC, 4);
-      expect(liqFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS, 4);
-      expect(momFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL, 4);
+      const normFactor = 1 - CALIBRATED_CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE;
+      expect(cvdFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION / normFactor, 4);
+      expect(smcFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC / normFactor, 4);
+      expect(liqFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS / normFactor, 4);
+      expect(momFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL / normFactor, 4);
     });
 
     it('[v2.22] suppresses RSI [42..58] neutral deadband in MomentumRvolFactor and caps dirichletPosterior at 40%', async () => {
@@ -753,6 +755,77 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(snap.blockReason).toBe('COUNTER_ORDER_FLOW_VETO');
       expect(snap.recommendedAction).toBe('WAIT');
       expect(snap.consensusMet).toBe(false);
+    });
+
+    it('[v2.23] blocks entry with BLOCKED_TOXIC_FLOW when VPIN > 0.75 and book is thin', () => {
+      const isolatedEngine = new ConfluenceEngine({
+        economicEventGuard: new EconomicEventGuard(),
+        noiseBandEngine: new NoiseBandEngine(),
+      });
+      isolatedEngine.setConsensusThreshold(65);
+
+      vi.spyOn(isolatedEngine.orderFlowEngine, 'getMicrostructureMetrics').mockReturnValue({
+        vpin: 0.85,
+        vpinWarm: true,
+        deltaOfi: 0,
+        kylesLambda: 0,
+        kylesLambdaP90: 0,
+        isThinBook: true,
+      });
+
+      isolatedEngine.setAlphaRegistry({
+        evaluate: vi.fn().mockReturnValue({
+          compositeBias: 'BULLISH',
+          compositeScore: 80,
+          rawConviction: 0.6,
+          details: [
+            {
+              factorId: 'MACRO_REGIME',
+              name: 'Macro Regime',
+              rawAlpha: 0.8,
+              orthogonalAlpha: 0.8,
+              posteriorWeight: 1,
+              bias: 'BULLISH',
+              confidence: 0.9,
+              isCollinear: false,
+              informationRatio: 1.5,
+            },
+          ],
+          evaluatedAt: Date.now(),
+        }),
+      } as any);
+
+      const snap = isolatedEngine.evaluate({
+        symbol: 'SOLUSDT',
+        currentPrice: 100,
+        indicators: createMockIndicators(),
+        cvd: createMockCvd(),
+      });
+
+      expect(snap.blockReason).toBe('BLOCKED_TOXIC_FLOW');
+      expect(snap.recommendedAction).toBe('WAIT');
+      expect(snap.consensusMet).toBe(false);
+    });
+
+    it('[v2.23] registers FundingArbitrageFactor in SymbolQuantRegistry by default and respects ENABLE_FUNDING_ARBITRAGE=false', async () => {
+      const { SymbolQuantRegistry } = await import('../symbolQuantRegistry.js');
+      const regDefault = new SymbolQuantRegistry();
+      const ctxDefault = regDefault.getOrCreate('SOLUSDT');
+      expect(ctxDefault.alphaRegistry.getFactor('FUNDING_ARBITRAGE')).toBeDefined();
+
+      const prevFlag = process.env.ENABLE_FUNDING_ARBITRAGE;
+      process.env.ENABLE_FUNDING_ARBITRAGE = 'false';
+      try {
+        const regDisabled = new SymbolQuantRegistry();
+        const ctxDisabled = regDisabled.getOrCreate('BTCUSDT');
+        expect(ctxDisabled.alphaRegistry.getFactor('FUNDING_ARBITRAGE')).toBeUndefined();
+      } finally {
+        if (prevFlag === undefined) {
+          delete process.env.ENABLE_FUNDING_ARBITRAGE;
+        } else {
+          process.env.ENABLE_FUNDING_ARBITRAGE = prevFlag;
+        }
+      }
     });
   });
 });

@@ -8,6 +8,7 @@ import {
   NativeSmcFactor,
   CvdAbsorptionFactor,
   MacroRegimeFactor,
+  FundingArbitrageFactor,
   LiqClustersFactor,
   MomentumRvolFactor,
   SentimentMacroFactor,
@@ -103,6 +104,9 @@ export class SymbolQuantRegistry {
     alphaRegistry.registerFactor(new LiqClustersFactor());
     alphaRegistry.registerFactor(new MomentumRvolFactor());
     alphaRegistry.registerFactor(new SentimentMacroFactor());
+    if (process.env.ENABLE_FUNDING_ARBITRAGE !== 'false') {
+      alphaRegistry.registerFactor(new FundingArbitrageFactor());
+    }
 
     if (this.calibratedWeights) {
       alphaRegistry.applyCalibratedWeights(this.calibratedWeights);

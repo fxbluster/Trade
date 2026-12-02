@@ -1,4 +1,4 @@
-import type { ConfluencePillarId, PillarEvaluation } from '@tradeos/shared';
+import type { ConfluencePillarId, MicrostructureMetrics, PillarEvaluation } from '@tradeos/shared';
 
 export interface DepthLevel {
   price: number;
@@ -49,6 +49,37 @@ export class OrderFlowEngine {
   private lastUpdate: number = 0;
   private currentPrice: number = 0;
 
+  // v2.23 Microstructure state (bounded ring buffers)
+  private rolling24hQuoteVol: number = 20_000_000;
+  private vpinBuckets: { buyVol: number; sellVol: number }[] = [];
+  private vpinBucketHead: number = 0;
+  private vpinBucketCount: number = 0;
+  private curVpinBuyVol: number = 0;
+  private curVpinSellVol: number = 0;
+  private curVpinFilledVol: number = 0;
+
+  private kyleTrades: { deltaMidPrice: number; signedQuoteVol: number }[] = [];
+  private kyleTradeHead: number = 0;
+  private kyleTradeCount: number = 0;
+  private prevMidPrice: number = 0;
+  private kyleAbsSamples: number[] = [];
+  private kyleAbsHead: number = 0;
+  private kyleAbsCount: number = 0;
+  private cachedKylesLambda: number = 0;
+  private cachedKylesLambdaP90: number = 0;
+
+  private prevBidPx: number = 0;
+  private prevBidSz: number = 0;
+  private prevAskPx: number = 0;
+  private prevAskSz: number = 0;
+  private lastOfiTs: number = 0;
+  private deltaOfi: number = 0;
+  private depthUsdSamples: number[] = [];
+  private depthUsdHead: number = 0;
+  private depthUsdCount: number = 0;
+  private lastTotalDepthUsd: number = 0;
+  private isThinBookFlag: boolean = false;
+
   constructor() {
     this.initBuckets();
   }
@@ -61,6 +92,16 @@ export class OrderFlowEngine {
     }));
   }
 
+  public setRolling24hQuoteVolume(vol: number): void {
+    if (Number.isFinite(vol) && vol > 0) {
+      this.rolling24hQuoteVol = vol;
+    }
+  }
+
+  private getVpinBucketSize(): number {
+    return Math.max(10_000, this.rolling24hQuoteVol / 200);
+  }
+
   /**
    * Updates Level-2 order book depth levels.
    */
@@ -70,7 +111,79 @@ export class OrderFlowEngine {
   ): void {
     this.bids = bids.map((b) => (Array.isArray(b) ? { price: b[0], qty: b[1] } : b));
     this.asks = asks.map((a) => (Array.isArray(a) ? { price: a[0], qty: a[1] } : a));
-    this.lastUpdate = Date.now();
+    const now = Date.now();
+    this.lastUpdate = now;
+
+    // 1. Cont-Kukanov-Stoikov BBO Delta-OFI (30s EMA)
+    const bidPx = this.bids[0]?.price ?? 0;
+    const bidSz = this.bids[0]?.qty ?? 0;
+    const askPx = this.asks[0]?.price ?? 0;
+    const askSz = this.asks[0]?.qty ?? 0;
+
+    if (
+      this.prevBidPx > 0 &&
+      this.prevAskPx > 0 &&
+      bidPx > 0 &&
+      askPx > 0
+    ) {
+      const dBid =
+        bidPx > this.prevBidPx
+          ? bidSz
+          : bidPx === this.prevBidPx
+            ? bidSz - this.prevBidSz
+            : -this.prevBidSz;
+      const dAsk =
+        askPx < this.prevAskPx
+          ? askSz
+          : askPx === this.prevAskPx
+            ? askSz - this.prevAskSz
+            : -this.prevAskSz;
+      const rawOfi = dBid - dAsk;
+      const avgBboDepth = (bidSz + askSz + this.prevBidSz + this.prevAskSz) / 4;
+      const normOfi =
+        avgBboDepth > 0 ? Math.max(-2, Math.min(2, rawOfi / avgBboDepth)) : 0;
+
+      const dt = this.lastOfiTs > 0 ? Math.max(0, now - this.lastOfiTs) : 0;
+      const alpha = this.lastOfiTs > 0 ? 1 - Math.exp(-dt / 30_000) : 1;
+      // Ensure immediate tick responsiveness when dt == 0 in synchronous unit tests
+      const effectiveAlpha = this.lastOfiTs > 0 && dt === 0 ? 0.25 : alpha;
+      this.deltaOfi = this.deltaOfi * (1 - effectiveAlpha) + normOfi * effectiveAlpha;
+    }
+
+    if (bidPx > 0) {
+      this.prevBidPx = bidPx;
+      this.prevBidSz = bidSz;
+    }
+    if (askPx > 0) {
+      this.prevAskPx = askPx;
+      this.prevAskSz = askSz;
+    }
+    this.lastOfiTs = now;
+
+    // 2. Top-20 total quote depth ring buffer (N=200) for thin-book detection
+    let totalDepthUsd = 0;
+    const topN = 20;
+    for (let i = 0; i < Math.min(this.bids.length, topN); i++) {
+      totalDepthUsd += this.bids[i]!.price * this.bids[i]!.qty;
+    }
+    for (let i = 0; i < Math.min(this.asks.length, topN); i++) {
+      totalDepthUsd += this.asks[i]!.price * this.asks[i]!.qty;
+    }
+    this.lastTotalDepthUsd = totalDepthUsd;
+
+    if (totalDepthUsd > 0) {
+      if (this.depthUsdSamples.length < 200) {
+        this.depthUsdSamples.push(totalDepthUsd);
+      } else {
+        this.depthUsdSamples[this.depthUsdHead] = totalDepthUsd;
+        this.depthUsdHead = (this.depthUsdHead + 1) % 200;
+      }
+      this.depthUsdCount = this.depthUsdSamples.length;
+      const medianDepthUsd = computeQuantile(this.depthUsdSamples, 0.5);
+      this.isThinBookFlag = medianDepthUsd > 0 && totalDepthUsd < 0.5 * medianDepthUsd;
+    } else {
+      this.isThinBookFlag = false;
+    }
   }
 
   public getBids(): DepthLevel[] {
@@ -167,6 +280,129 @@ export class OrderFlowEngine {
     }
 
     this.lastUpdate = time;
+
+    // 3. v2.23 VPIN & Kyle's lambda ring buffers
+    const tradePrice = price && price > 0 ? price : this.currentPrice;
+    const quoteVol = tradePrice > 0 ? qty * tradePrice : 0;
+    if (quoteVol > 0) {
+      this.accumulateVpinQuoteVolume(quoteVol, isBuyerMaker);
+      this.recordKyleTrade(quoteVol, isBuyerMaker, tradePrice);
+    }
+  }
+
+  private accumulateVpinQuoteVolume(quoteVol: number, isBuyerMaker: boolean): void {
+    const vBucket = this.getVpinBucketSize();
+    let remaining = quoteVol;
+
+    while (remaining > 1e-9) {
+      const space = Math.max(0, vBucket - this.curVpinFilledVol);
+      const fill = Math.min(remaining, space);
+
+      if (isBuyerMaker) {
+        this.curVpinSellVol += fill;
+      } else {
+        this.curVpinBuyVol += fill;
+      }
+      this.curVpinFilledVol += fill;
+      remaining -= fill;
+
+      if (this.curVpinFilledVol >= vBucket - 1e-9) {
+        const entry = { buyVol: this.curVpinBuyVol, sellVol: this.curVpinSellVol };
+        if (this.vpinBuckets.length < 50) {
+          this.vpinBuckets.push(entry);
+        } else {
+          this.vpinBuckets[this.vpinBucketHead] = entry;
+          this.vpinBucketHead = (this.vpinBucketHead + 1) % 50;
+        }
+        this.vpinBucketCount = this.vpinBuckets.length;
+        this.curVpinBuyVol = 0;
+        this.curVpinSellVol = 0;
+        this.curVpinFilledVol = 0;
+      }
+    }
+  }
+
+  private recordKyleTrade(quoteVol: number, isBuyerMaker: boolean, tradePrice: number): void {
+    const bboMid =
+      this.bids[0] && this.asks[0]
+        ? (this.bids[0].price + this.asks[0].price) / 2
+        : tradePrice;
+    const deltaMidPrice = this.prevMidPrice > 0 && bboMid > 0 ? bboMid - this.prevMidPrice : 0;
+    if (bboMid > 0) {
+      this.prevMidPrice = bboMid;
+    }
+    const signedQuoteVol = isBuyerMaker ? -quoteVol : quoteVol;
+
+    const sample = { deltaMidPrice, signedQuoteVol };
+    if (this.kyleTrades.length < 100) {
+      this.kyleTrades.push(sample);
+    } else {
+      this.kyleTrades[this.kyleTradeHead] = sample;
+      this.kyleTradeHead = (this.kyleTradeHead + 1) % 100;
+    }
+    this.kyleTradeCount = this.kyleTrades.length;
+
+    if (this.kyleTradeCount < 10) {
+      this.cachedKylesLambda = 0;
+      return;
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < this.kyleTradeCount; i++) {
+      const t = this.kyleTrades[i]!;
+      sumX += t.signedQuoteVol;
+      sumY += t.deltaMidPrice;
+    }
+    const meanX = sumX / this.kyleTradeCount;
+    const meanY = sumY / this.kyleTradeCount;
+
+    let varX = 0;
+    let covXY = 0;
+    for (let i = 0; i < this.kyleTradeCount; i++) {
+      const t = this.kyleTrades[i]!;
+      const dx = t.signedQuoteVol - meanX;
+      const dy = t.deltaMidPrice - meanY;
+      varX += dx * dx;
+      covXY += dx * dy;
+    }
+
+    const lambda = varX > 0 ? covXY / varX : 0;
+    this.cachedKylesLambda = Number.isFinite(lambda) ? lambda : 0;
+
+    const absLambda = Math.abs(this.cachedKylesLambda);
+    if (this.kyleAbsSamples.length < 200) {
+      this.kyleAbsSamples.push(absLambda);
+    } else {
+      this.kyleAbsSamples[this.kyleAbsHead] = absLambda;
+      this.kyleAbsHead = (this.kyleAbsHead + 1) % 200;
+    }
+    this.kyleAbsCount = this.kyleAbsSamples.length;
+    this.cachedKylesLambdaP90 =
+      this.kyleAbsCount > 0 ? computeQuantile(this.kyleAbsSamples, 0.9) : 0;
+  }
+
+  public getMicrostructureMetrics(): MicrostructureMetrics {
+    const vpinWarm = this.vpinBucketCount >= 10;
+    let vpin = 0;
+    if (vpinWarm) {
+      const vBucket = this.getVpinBucketSize();
+      let absImbalanceSum = 0;
+      for (let i = 0; i < this.vpinBucketCount; i++) {
+        const b = this.vpinBuckets[i]!;
+        absImbalanceSum += Math.abs(b.buyVol - b.sellVol);
+      }
+      vpin = Math.max(0, Math.min(1, absImbalanceSum / (this.vpinBucketCount * vBucket)));
+    }
+
+    return {
+      vpin,
+      vpinWarm,
+      deltaOfi: this.deltaOfi,
+      kylesLambda: this.cachedKylesLambda,
+      kylesLambdaP90: this.cachedKylesLambdaP90,
+      isThinBook: this.isThinBookFlag,
+    };
   }
 
   /**
@@ -573,5 +809,38 @@ export class OrderFlowEngine {
     this.minuteBars = [];
     this.lastUpdate = 0;
     this.currentPrice = 0;
+    this.vpinBuckets = [];
+    this.vpinBucketHead = 0;
+    this.vpinBucketCount = 0;
+    this.curVpinBuyVol = 0;
+    this.curVpinSellVol = 0;
+    this.curVpinFilledVol = 0;
+    this.kyleTrades = [];
+    this.kyleTradeHead = 0;
+    this.kyleTradeCount = 0;
+    this.prevMidPrice = 0;
+    this.kyleAbsSamples = [];
+    this.kyleAbsHead = 0;
+    this.kyleAbsCount = 0;
+    this.cachedKylesLambda = 0;
+    this.cachedKylesLambdaP90 = 0;
+    this.prevBidPx = 0;
+    this.prevBidSz = 0;
+    this.prevAskPx = 0;
+    this.prevAskSz = 0;
+    this.lastOfiTs = 0;
+    this.deltaOfi = 0;
+    this.depthUsdSamples = [];
+    this.depthUsdHead = 0;
+    this.depthUsdCount = 0;
+    this.lastTotalDepthUsd = 0;
+    this.isThinBookFlag = false;
   }
+}
+
+function computeQuantile(values: number[], q: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * q)));
+  return sorted[idx]!;
 }

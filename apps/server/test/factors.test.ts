@@ -461,6 +461,47 @@ describe('Next-Gen Alpha Factors', () => {
       expect(out.rawAlpha).toBeGreaterThan(0.2);
       expect(out.bias).toBe('BULLISH');
     });
+
+    it('emits HIGH_VOL_TREND or LOW_VOL_RANGE volatilityRegime metadata based on 168-bar YZ percentile & ADX', () => {
+      const factor = new MacroRegimeFactor();
+      const highVolCandles: KlineCandle[] = Array.from({ length: 30 }, (_, idx) => ({
+        time: 1_000_000 + idx * 3600,
+        open: 100,
+        high: 103 + (idx % 3) * 0.5,
+        low: 97 - (idx % 3) * 0.5,
+        close: 100 + (idx % 2 === 0 ? 1 : -1),
+        volume: 1000,
+      }));
+      for (let i = 0; i < 180; i++) {
+        factor.computeFactor({
+          symbol: 'BTCUSDT',
+          currentPrice: 100,
+          candles: highVolCandles,
+          timestamp: (1_000_000 + i * 3600) * 1000,
+        });
+      }
+
+      const flatCandles: KlineCandle[] = Array.from({ length: 30 }, (_, i) => ({
+        time: 2_000_000 + i * 3600,
+        open: 100,
+        high: 100.05,
+        low: 99.95,
+        close: 100.01,
+        volume: 100,
+      }));
+      const out = factor.computeFactor({
+        symbol: 'BTCUSDT',
+        currentPrice: 100.01,
+        candles: flatCandles,
+        indicators: {
+          ema200: 100,
+          ema50: 100,
+          adx14: { adx: 15, pdi: 15, mdi: 15 },
+        } as any,
+        timestamp: Date.now(),
+      });
+      expect(out.metadata?.volatilityRegime).toBe('LOW_VOL_RANGE');
+    });
   });
 
   // -------------------------------------------------------------------------

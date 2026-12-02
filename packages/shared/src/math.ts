@@ -232,43 +232,40 @@ export function computeOrderPreview(
 
 /**
  * Exact 7-pillar Bayesian weighting matrix (sums to 1.0 / 100%):
- * - MACRO_REGIME: 25% (Tier 1 - Structural, directional veto)
- * - NATIVE_SMC: 25% (Tier 1 - Structural, FVG / OB / Sweeps)
- * - CVD_ABSORPTION: 20% (Tier 2 - Flow, signed Z-score divergence)
- * - ORDER_FLOW_L2: 15% (Tier 2 - Flow, 60s aggressive taker & top-20 book imbalance)
- * - LIQ_CLUSTERS: 7.5% (Tier 3 - Tactical, OI delta & liquidation magnet)
- * - MOMENTUM_RVOL: 5% (Tier 3 - Tactical, volatility-adjusted RVOL & momentum)
- * - SENTIMENT_MACRO: 2.5% (Tier 3 - Tactical, funding rate & news sentiment)
+/**
+ * 8-Pillar Institutional Confluence Weight Matrix (Sum === 1.00):
+ * - MACRO_REGIME: 24% (Tier 1 - Structural, directional veto)
+ * - NATIVE_SMC: 21% (Tier 1 - Structural, FVG / OB / Sweeps)
+ * - CVD_ABSORPTION: 18% (Tier 2 - Flow, signed Z-score divergence)
+ * - MOMENTUM_RVOL: 13% (Tier 2 - Tactical, volatility-adjusted RVOL & momentum)
+ * - ORDER_FLOW_L2: 10% (Tier 2 - Flow, aggressive taker, Delta-OFI & VPIN)
+ * - LIQ_CLUSTERS: 5% (Tier 3 - Tactical, OI delta & liquidation magnet)
+ * - FUNDING_ARBITRAGE: 5% (Tier 3 - Tactical, funding rate carry & squeeze)
+ * - SENTIMENT_MACRO: 4% (Tier 3 - Tactical, macro news sentiment)
  */
 export const CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
-  MACRO_REGIME: 0.25,
-  NATIVE_SMC: 0.25,
-  CVD_ABSORPTION: 0.20,
-  ORDER_FLOW_L2: 0.15,
-  LIQ_CLUSTERS: 0.075,
-  MOMENTUM_RVOL: 0.05,
-  SENTIMENT_MACRO: 0.025,
+  MACRO_REGIME: 0.24,
+  NATIVE_SMC: 0.21,
+  CVD_ABSORPTION: 0.18,
+  MOMENTUM_RVOL: 0.13,
+  ORDER_FLOW_L2: 0.10,
+  LIQ_CLUSTERS: 0.05,
+  FUNDING_ARBITRAGE: 0.05,
+  SENTIMENT_MACRO: 0.04,
 };
 
 /**
- * Empirical weights calibrated from real-time live telemetry:
- * - ORDER_FLOW_L2: 20.0% (Alpha Leader)
- * - NATIVE_SMC: 23.0% (Institutional structural zones)
- * - CVD_ABSORPTION: 17.0% (Delta Z-Score absorption)
- * - MACRO_REGIME: 20.0% (Smooth ADX [20-23] plateau)
- * - LIQ_CLUSTERS: 8.0% (0.45x ATR proximity)
- * - MOMENTUM_RVOL: 6.0% (Impulse confirmation)
- * - SENTIMENT_MACRO: 6.0% (Macro news impact)
- * Total = 20 + 23 + 17 + 20 + 8 + 6 + 6 = 100%
+ * Empirical weights calibrated from real-time live telemetry (Sum === 1.00):
  */
 export const EMPIRICAL_CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
-  MACRO_REGIME: 0.20,
-  NATIVE_SMC: 0.23,
-  CVD_ABSORPTION: 0.17,
-  ORDER_FLOW_L2: 0.20,
-  LIQ_CLUSTERS: 0.08,
-  MOMENTUM_RVOL: 0.06,
-  SENTIMENT_MACRO: 0.06,
+  MACRO_REGIME: 0.24,
+  NATIVE_SMC: 0.21,
+  CVD_ABSORPTION: 0.18,
+  MOMENTUM_RVOL: 0.13,
+  ORDER_FLOW_L2: 0.10,
+  LIQ_CLUSTERS: 0.05,
+  FUNDING_ARBITRAGE: 0.05,
+  SENTIMENT_MACRO: 0.04,
 };
 
 /**

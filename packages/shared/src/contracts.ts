@@ -58,6 +58,7 @@ export type ConfluencePillarId =
   | 'ORDER_FLOW_L2'
   | 'LIQ_CLUSTERS'
   | 'MOMENTUM_RVOL'
+  | 'FUNDING_ARBITRAGE'
   | 'SENTIMENT_MACRO';
 
 export type ConfluenceAction = 'STRONG_BUY' | 'BUY' | 'WAIT' | 'SELL' | 'STRONG_SELL' | 'GÖZLƏ';
@@ -185,6 +186,13 @@ export interface SetBrokerModeRequest {
   mode: BrokerMode;
 }
 
+export interface RestLatencyStats {
+  sampleCount: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+}
+
 export interface HealthResponse {
   ok: boolean;
   uptimeSec: number;
@@ -192,6 +200,7 @@ export interface HealthResponse {
   exchangeHealth: ExchangeHealth;
   wsConnected: boolean;
   brokerMode: BrokerMode;
+  restLatency?: RestLatencyStats;
 }
 
 export interface AuthSessionResponse {
@@ -698,11 +707,21 @@ export interface FactorDetail {
   informationRatio: number;
 }
 
+export interface MicrostructureMetrics {
+  vpin: number;
+  vpinWarm: boolean;
+  deltaOfi: number;
+  kylesLambda: number;
+  kylesLambdaP90: number;
+  isThinBook: boolean;
+}
+
 export interface FactorEvaluationContext {
   symbol: string;
   currentPrice: number;
   depth?: { bids: DepthLevel[]; asks: DepthLevel[] };
   cvd?: CvdSnapshot;
+  microstructure?: MicrostructureMetrics;
   candles: KlineCandle[];
   indicators?: TechnicalSummary;
   indicators15m?: TechnicalSummary | null;

@@ -7,6 +7,7 @@ import {
   computeOrderPreview,
   calculateCompositeConfluenceScore,
   CONFLUENCE_WEIGHTS,
+  EMPIRICAL_CONFLUENCE_WEIGHTS,
 } from '../math.js';
 import type { ConfluencePillarId, OpenOrderRequest, PillarEvaluation } from '../contracts.js';
 
@@ -427,21 +428,31 @@ describe('TradeOS v2 — Math Engine (@tradeos/shared/math)', () => {
       'ORDER_FLOW_L2',
       'LIQ_CLUSTERS',
       'MOMENTUM_RVOL',
+      'FUNDING_ARBITRAGE',
       'SENTIMENT_MACRO',
     ];
 
-    it('verifies 100% total weight normalization across all 7 pillars', () => {
+    it('verifies 100% total weight normalization across all 8 pillars', () => {
       const sum = Object.values(CONFLUENCE_WEIGHTS).reduce((a, b) => a + b, 0);
       expect(sum).toBeCloseTo(1.0, 5);
 
       // Verify exact individual weights
-      expect(CONFLUENCE_WEIGHTS.MACRO_REGIME).toBe(0.25);
-      expect(CONFLUENCE_WEIGHTS.NATIVE_SMC).toBe(0.25);
-      expect(CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBe(0.20);
-      expect(CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBe(0.15);
-      expect(CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBe(0.075);
-      expect(CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBe(0.05);
-      expect(CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBe(0.025);
+      expect(CONFLUENCE_WEIGHTS.MACRO_REGIME).toBe(0.24);
+      expect(CONFLUENCE_WEIGHTS.NATIVE_SMC).toBe(0.21);
+      expect(CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBe(0.18);
+      expect(CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBe(0.13);
+      expect(CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBe(0.10);
+      expect(CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBe(0.05);
+      expect(CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBe(0.05);
+      expect(CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBe(0.04);
+    });
+
+    it('conserves 8-pillar weights summing to 1.0 including FUNDING_ARBITRAGE', () => {
+      const sumC = Object.values(CONFLUENCE_WEIGHTS).reduce((a, b) => a + b, 0);
+      const sumE = Object.values(EMPIRICAL_CONFLUENCE_WEIGHTS).reduce((a, b) => a + b, 0);
+      expect(CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBeCloseTo(0.05, 4);
+      expect(sumC).toBeCloseTo(1.0, 6);
+      expect(sumE).toBeCloseTo(1.0, 6);
     });
 
     it('verifies neutral 50 baseline score preventing consensus starvation', () => {
@@ -453,16 +464,16 @@ describe('TradeOS v2 — Math Engine (@tradeos/shared/math)', () => {
       expect(neutralRes.recommendedAction).toBe('WAIT');
 
       // 2. Consensus starvation prevention:
-      // 4 Tier 1/2 pillars Bullish at 80 (sum = 20 + 20 + 16 + 12 = 68)
-      // 3 Tier 3 tactical pillars Neutral (0.15 weight * 50 = 7.5 baseline)
-      // Total = 68 + 7.5 = 75.5 -> 76 (STRONG_BUY)
+      // 5 pillars Bullish at 80 (0.86 * 80 = 68.8) + 3 tactical pillars Neutral (0.14 * 50 = 7.0)
+      // Total = 68.8 + 7.0 = 75.8 -> 76 (STRONG_BUY)
       const mixedPillars: PillarEvaluation[] = [
         makePillar('MACRO_REGIME', 'BULLISH', 80),
         makePillar('NATIVE_SMC', 'BULLISH', 80),
         makePillar('CVD_ABSORPTION', 'BULLISH', 80),
+        makePillar('MOMENTUM_RVOL', 'BULLISH', 80),
         makePillar('ORDER_FLOW_L2', 'BULLISH', 80),
         makePillar('LIQ_CLUSTERS', 'NEUTRAL', 0),
-        makePillar('MOMENTUM_RVOL', 'NEUTRAL', 0),
+        makePillar('FUNDING_ARBITRAGE', 'NEUTRAL', 0),
         makePillar('SENTIMENT_MACRO', 'NEUTRAL', 0),
       ];
       const mixedRes = calculateCompositeConfluenceScore(mixedPillars);

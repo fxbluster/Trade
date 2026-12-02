@@ -9,7 +9,7 @@ import type {
 } from '@tradeos/shared';
 import { BinanceClient, ExchangeDegradedError, ExchangeBannedError } from './binanceClient.js';
 import { BinanceDemoAdapter } from './binanceDemoAdapter.js';
-import { LocalPaperAdapter } from './localPaperAdapter.js';
+import { LocalPaperAdapter, type PaperDepthSnapshot } from './localPaperAdapter.js';
 
 export { ExchangeDegradedError, ExchangeBannedError };
 
@@ -77,6 +77,8 @@ export interface BrokerFactoryOptions {
   db?: DatabaseSync;
   initialPaperBalance?: number;
   forceNew?: boolean;
+  getDepthForSymbol?: (symbol: string) => PaperDepthSnapshot | null | undefined;
+  getFundingRateForSymbol?: (symbol: string) => number | null | undefined;
 }
 
 /**
@@ -112,6 +114,8 @@ export class BrokerFactory {
         this.paperAdapterInstance = new LocalPaperAdapter({
           db: options.db,
           initialBalance: options.initialPaperBalance,
+          getDepthForSymbol: options.getDepthForSymbol,
+          getFundingRateForSymbol: options.getFundingRateForSymbol,
         });
       }
       return this.paperAdapterInstance;

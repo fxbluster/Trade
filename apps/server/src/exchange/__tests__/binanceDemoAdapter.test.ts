@@ -8,7 +8,7 @@ import {
   BinanceApiError,
 } from '../binanceClient.js';
 import { BinanceDemoAdapter } from '../binanceDemoAdapter.js';
-import { LocalPaperAdapter } from '../localPaperAdapter.js';
+import { LocalPaperAdapter, computeDepthWalkedFillPrice } from '../localPaperAdapter.js';
 import { BrokerFactory } from '../broker.js';
 import { initializeDatabase, SettingsRepo } from '../../db/sqlite.js';
 
@@ -493,10 +493,10 @@ describe('BinanceClient & Broker Adapters Integration', () => {
       expect(record?.currency).toBe('USDT');
     });
 
-    it('applies 3bps slippage and 0.05% fee, deducting fee from SQLite balance', async () => {
+    it('applies 15bps missing-depth slippage and 0.05% fee, deducting fee from SQLite balance', async () => {
       const adapter = new LocalPaperAdapter({ db, initialBalance: 10000.0 });
 
-      // Open a LONG order on SOLUSDT at base price 100
+      // Open a LONG order on SOLUSDT at base price 100 (missing depth -> conservative 15 bps fallback)
       const order = await adapter.openOrder({
         symbol: 'SOLUSDT',
         side: 'BUY',
@@ -506,8 +506,8 @@ describe('BinanceClient & Broker Adapters Integration', () => {
         currentPrice: 100.0,
       });
 
-      // BUY with 3bps slippage: 100 * (1 + 0.0003) = 100.03
-      expect(order.avgPrice).toBe(100.03);
+      // BUY with 15bps missing-depth fallback: 100 * (1 + 0.0015) = 100.15
+      expect(order.avgPrice).toBe(100.15);
 
       // Fee: notional (100.03 * qty) * 0.0005
       const acc = await adapter.getAccount();
@@ -791,6 +791,142 @@ describe('BinanceClient & Broker Adapters Integration', () => {
 
       await streams.stop();
       vi.useRealTimers();
+    });
+  });
+
+  describe('9. v2.23 Depth-Walked VWAP Fills, 8h Funding Accrual & REST RTT Telemetry', () => {
+    it('walks asks/bids VWAP, applies 15 bps stale/missing fallback, and 25 bps tail penalty on book exhaustion', () => {
+      const now = 1_700_000_000_000;
+      const depth = {
+        asks: [
+          { price: 100.0, qty: 2 },
+          { price: 100.5, qty: 3 },
+        ],
+        bids: [
+          { price: 99.8, qty: 4 },
+          { price: 99.4, qty: 6 },
+        ],
+        updatedAt: now - 1000,
+      };
+
+      // Exact VWAP within book: (2*100.0 + 2*100.5) / 4 = 100.25
+      const buyVwap = computeDepthWalkedFillPrice({
+        side: 'BUY',
+        qty: 4,
+        refPrice: 100,
+        depth,
+        nowMs: now,
+      });
+      expect(buyVwap).toBeCloseTo(100.25, 4);
+
+      // Book exhaustion: qty=10 (>5 asks), remaining 5 at lastAsk * 1.0025 = 100.5 * 1.0025 = 100.75125
+      // (2*100 + 3*100.5 + 5*100.75125) / 10 = 100.525625 -> 100.5256
+      const exhaustedBuy = computeDepthWalkedFillPrice({
+        side: 'BUY',
+        qty: 10,
+        refPrice: 100,
+        depth,
+        nowMs: now,
+      });
+      expect(exhaustedBuy).toBeCloseTo(100.5256, 4);
+
+      // Stale depth (>5000ms) -> 15 bps penalty: BUY = 100 * 1.0015 = 100.15, SELL = 100 * 0.9985 = 99.85
+      const staleBuy = computeDepthWalkedFillPrice({
+        side: 'BUY',
+        qty: 2,
+        refPrice: 100,
+        depth: { ...depth, updatedAt: now - 6000 },
+        nowMs: now,
+      });
+      expect(staleBuy).toBeCloseTo(100.15, 4);
+
+      const missingSell = computeDepthWalkedFillPrice({
+        side: 'SELL',
+        qty: 2,
+        refPrice: 100,
+        depth: null,
+        nowMs: now,
+      });
+      expect(missingSell).toBeCloseTo(99.85, 4);
+    });
+
+    it('accrues 8h UTC funding once per (symbol, fundingEpoch) and respects ENABLE_DEPTH_PAPER_FILL=false', async () => {
+      const db = initializeDatabase(':memory:');
+      const adapter = new LocalPaperAdapter({
+        db,
+        initialBalance: 1000,
+        getFundingRateForSymbol: () => 0.001, // 0.10%
+      });
+
+      const epochMs = 8 * 60 * 60 * 1000;
+      const beforeEpoch = epochMs * 100 + epochMs - 60_000;
+      vi.spyOn(Date, 'now').mockReturnValue(beforeEpoch);
+
+      await adapter.openOrder({
+        symbol: 'SOLUSDT',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: 10,
+        leverage: 10,
+        marginUsd: 100,
+        currentPrice: 100,
+      });
+
+      const accAfterOpen = await adapter.getAccount();
+      const balAfterOpen = accAfterOpen.walletBalance;
+
+      // Tick across next 8h boundary -> Long pays 10 * 100 * 0.001 = 1.00 USDT
+      adapter.onMarkPriceTick('SOLUSDT', 100, epochMs * 101 + 1000);
+      const accAfterFunding = await adapter.getAccount();
+      expect(accAfterFunding.walletBalance).toBeCloseTo(balAfterOpen - 1.0, 4);
+
+      // Second tick in same epoch must be deduplicated
+      adapter.onMarkPriceTick('SOLUSDT', 100, epochMs * 101 + 5000);
+      const accSameEpoch = await adapter.getAccount();
+      expect(accSameEpoch.walletBalance).toBeCloseTo(balAfterOpen - 1.0, 4);
+
+      // ENABLE_DEPTH_PAPER_FILL=false reverts to 3 bps static slippage
+      process.env.ENABLE_DEPTH_PAPER_FILL = 'false';
+      try {
+        const res = await adapter.openOrder({
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          orderType: 'MARKET',
+          quantity: 1,
+          leverage: 10,
+          marginUsd: 100,
+          currentPrice: 2000,
+        });
+        expect(res.avgPrice).toBeCloseTo(2000 * 1.0003, 4);
+      } finally {
+        delete process.env.ENABLE_DEPTH_PAPER_FILL;
+      }
+    });
+
+    it('records N=500 REST RTT ring buffer stats (p50Ms, p95Ms, p99Ms) on BinanceClient', async () => {
+      const client = new BinanceClient({ apiKey: 'key', apiSecret: 'secret' });
+      expect(client.getLatencyStats()).toEqual({
+        sampleCount: 0,
+        p50Ms: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+      });
+
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ ok: true }),
+      });
+
+      for (let i = 0; i < 5; i++) {
+        await client.request('/fapi/v1/ping');
+      }
+      const stats = client.getLatencyStats();
+      expect(stats.sampleCount).toBe(5);
+      expect(stats.p50Ms).toBeGreaterThanOrEqual(0);
+      expect(stats.p95Ms).toBeGreaterThanOrEqual(stats.p50Ms);
+      expect(stats.p99Ms).toBeGreaterThanOrEqual(stats.p95Ms);
     });
   });
 });

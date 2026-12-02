@@ -18,9 +18,109 @@ import type {
   AlgoOrderResult,
 } from './broker.js';
 
+export interface PaperDepthLevel {
+  price: number;
+  qty: number;
+}
+
+export interface PaperDepthSnapshot {
+  bids: Array<PaperDepthLevel | [number | string, number | string]>;
+  asks: Array<PaperDepthLevel | [number | string, number | string]>;
+  updatedAt?: number;
+}
+
+const EIGHT_HOURS_MS = 8 * 60 * 60 * 1000;
+
+function parseDepthLevels(
+  raw: Array<PaperDepthLevel | [number | string, number | string]> | undefined,
+  ascending: boolean
+): PaperDepthLevel[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const parsed: PaperDepthLevel[] = [];
+  for (const item of raw) {
+    const price = Array.isArray(item) ? Number(item[0]) : Number(item.price);
+    const qty = Array.isArray(item) ? Number(item[1]) : Number(item.qty);
+    if (Number.isFinite(price) && price > 0 && Number.isFinite(qty) && qty > 0) {
+      parsed.push({ price, qty });
+    }
+  }
+  parsed.sort((a, b) => (ascending ? a.price - b.price : b.price - a.price));
+  return parsed;
+}
+
+/**
+ * Walks top-of-book L2 depth to compute realistic VWAP fill price.
+ * - Stale (> 5,000ms) or missing depth applies conservative 15 bps (0.0015) fallback penalty.
+ * - Orders larger than available top-20 depth apply 25 bps (0.0025) tail penalty on remaining qty.
+ */
+export function computeDepthWalkedFillPrice(params: {
+  side: 'BUY' | 'SELL';
+  qty: number;
+  refPrice: number;
+  depth?: PaperDepthSnapshot | null;
+  nowMs?: number;
+  staleMs?: number;
+  staleFallbackBps?: number;
+  tailPenaltyBps?: number;
+}): number {
+  const {
+    side,
+    qty,
+    refPrice,
+    depth,
+    nowMs = Date.now(),
+    staleMs = 5_000,
+    staleFallbackBps = 0.0015,
+    tailPenaltyBps = 0.0025,
+  } = params;
+
+  if (!Number.isFinite(refPrice) || refPrice <= 0) return 0;
+  if (!Number.isFinite(qty) || qty <= 0) return Number(refPrice.toFixed(4));
+
+  const isStale =
+    !depth ||
+    (depth.updatedAt !== undefined && nowMs - depth.updatedAt > staleMs);
+
+  const levels = isStale
+    ? []
+    : parseDepthLevels(side === 'BUY' ? depth.asks : depth.bids, side === 'BUY');
+
+  if (isStale || levels.length === 0) {
+    const fallbackMultiplier =
+      side === 'BUY' ? 1 + staleFallbackBps : 1 - staleFallbackBps;
+    return Number((refPrice * fallbackMultiplier).toFixed(4));
+  }
+
+  let remaining = qty;
+  let totalNotional = 0;
+  const lastLevelPrice = levels[levels.length - 1].price;
+
+  for (const level of levels) {
+    const fillAtLevel = Math.min(remaining, level.qty);
+    totalNotional += fillAtLevel * level.price;
+    remaining -= fillAtLevel;
+    if (remaining <= 1e-12) {
+      remaining = 0;
+      break;
+    }
+  }
+
+  if (remaining > 1e-12) {
+    const tailPrice =
+      side === 'BUY'
+        ? lastLevelPrice * (1 + tailPenaltyBps)
+        : lastLevelPrice * (1 - tailPenaltyBps);
+    totalNotional += remaining * tailPrice;
+  }
+
+  return Number((totalNotional / qty).toFixed(4));
+}
+
 export interface LocalPaperAdapterOptions {
   db: DatabaseSync;
   initialBalance?: number;
+  getDepthForSymbol?: (symbol: string) => PaperDepthSnapshot | null | undefined;
+  getFundingRateForSymbol?: (symbol: string) => number | null | undefined;
 }
 
 export interface PaperAlgoTriggerEvent {
@@ -81,12 +181,29 @@ export class LocalPaperAdapter implements BrokerAdapter {
   private ordersById: Map<string, OrderExecutionResult> = new Map();
   private userTrades: FillRecord[] = [];
   private markPrices: Map<string, number> = new Map();
+  private lastFundingEpochBySymbol: Map<string, number> = new Map();
+  private getDepthForSymbol?: (symbol: string) => PaperDepthSnapshot | null | undefined;
+  private getFundingRateForSymbol?: (symbol: string) => number | null | undefined;
 
   constructor(options: LocalPaperAdapterOptions) {
     this.settingsRepo = new SettingsRepo(options.db);
     this.defaultBalance = options.initialBalance ?? 5000.0;
+    this.getDepthForSymbol = options.getDepthForSymbol;
+    this.getFundingRateForSymbol = options.getFundingRateForSymbol;
     this.ensureInitialized();
     this.rehydrateFromDb(options.db);
+  }
+
+  setMarketDataProviders(providers: {
+    getDepthForSymbol?: (symbol: string) => PaperDepthSnapshot | null | undefined;
+    getFundingRateForSymbol?: (symbol: string) => number | null | undefined;
+  }): void {
+    if (providers.getDepthForSymbol) {
+      this.getDepthForSymbol = providers.getDepthForSymbol;
+    }
+    if (providers.getFundingRateForSymbol) {
+      this.getFundingRateForSymbol = providers.getFundingRateForSymbol;
+    }
   }
 
   /**
@@ -230,12 +347,14 @@ export class LocalPaperAdapter implements BrokerAdapter {
       marginUsd,
       openedAt,
     });
+    this.lastFundingEpochBySymbol.set(symUpper, Math.floor(openedAt / EIGHT_HOURS_MS));
   }
 
   /**
-   * Attaches live mark price tick from Mainnet streams to evaluate paper LIMIT & SL/TP orders.
+   * Attaches live mark price tick from Mainnet streams to evaluate paper LIMIT & SL/TP orders
+   * and accrue 8h UTC funding payments deduplicated per (symbol, fundingEpoch).
    */
-  onMarkPriceTick(symbol: string, price: number): void {
+  onMarkPriceTick(symbol: string, price: number, nowMs: number = Date.now()): void {
     const symUpper = symbol.toUpperCase();
     this.markPrices.set(symUpper, price);
 
@@ -286,6 +405,21 @@ export class LocalPaperAdapter implements BrokerAdapter {
 
     const pos = this.positions.get(symUpper);
     if (!pos) return;
+
+    // 8h UTC funding accrual deduplicated per (symbol, fundingEpoch)
+    const fundingEpoch = Math.floor(nowMs / EIGHT_HOURS_MS);
+    const lastEpoch =
+      this.lastFundingEpochBySymbol.get(symUpper) ?? Math.floor(pos.openedAt / EIGHT_HOURS_MS);
+    if (fundingEpoch > lastEpoch) {
+      this.lastFundingEpochBySymbol.set(symUpper, fundingEpoch);
+      const rate = this.getFundingRateForSymbol?.(symUpper);
+      if (rate !== undefined && rate !== null && Number.isFinite(rate) && rate !== 0) {
+        const notional = pos.quantity * price;
+        const fundingPnl = pos.side === 'BUY' ? -(notional * rate) : notional * rate;
+        const { balance } = this.getBalanceRecord();
+        this.updateBalance(balance + fundingPnl);
+      }
+    }
 
     // Check open algo orders for SL / TP breaches
     for (const [orderId, order] of this.openOrders.entries()) {
@@ -485,10 +619,26 @@ export class LocalPaperAdapter implements BrokerAdapter {
           : Math.max(req.limitPrice, marketRefPrice)
         : req.limitPrice || marketRefPrice || 100.0;
 
-    // Apply 3bps slippage: BUY pays +3bps, SELL receives -3bps
-    const slippageMultiplier =
-      req.side === 'BUY' ? 1 + this.SLIPPAGE_BPS : 1 - this.SLIPPAGE_BPS;
-    const execPrice = Number((rawPrice * slippageMultiplier).toFixed(4));
+    const prelimQty =
+      req.quantity ??
+      (req.marginUsd && req.leverage
+        ? Number(((req.marginUsd * req.leverage) / rawPrice).toFixed(4))
+        : 1);
+
+    const execPrice =
+      process.env.ENABLE_DEPTH_PAPER_FILL !== 'false'
+        ? computeDepthWalkedFillPrice({
+            side: req.side,
+            qty: prelimQty,
+            refPrice: rawPrice,
+            depth: this.getDepthForSymbol?.(symUpper),
+          })
+        : Number(
+            (
+              rawPrice *
+              (req.side === 'BUY' ? 1 + this.SLIPPAGE_BPS : 1 - this.SLIPPAGE_BPS)
+            ).toFixed(4)
+          );
 
     const qty =
       req.quantity ??
@@ -582,10 +732,21 @@ export class LocalPaperAdapter implements BrokerAdapter {
     const closeQty = qty ? Math.min(qty, pos.quantity) : pos.quantity;
     const rawPrice = this.markPrices.get(symUpper) || pos.entryPrice;
 
-    // Apply 3bps slippage: Closing BUY sells (-3bps), Closing SELL buys (+3bps)
-    const slippageMultiplier =
-      pos.side === 'BUY' ? 1 - this.SLIPPAGE_BPS : 1 + this.SLIPPAGE_BPS;
-    const exitPrice = Number((rawPrice * slippageMultiplier).toFixed(4));
+    const closeSide: 'BUY' | 'SELL' = pos.side === 'BUY' ? 'SELL' : 'BUY';
+    const exitPrice =
+      process.env.ENABLE_DEPTH_PAPER_FILL !== 'false'
+        ? computeDepthWalkedFillPrice({
+            side: closeSide,
+            qty: closeQty,
+            refPrice: rawPrice,
+            depth: this.getDepthForSymbol?.(symUpper),
+          })
+        : Number(
+            (
+              rawPrice *
+              (pos.side === 'BUY' ? 1 - this.SLIPPAGE_BPS : 1 + this.SLIPPAGE_BPS)
+            ).toFixed(4)
+          );
 
     // Calculate exit fee (0.05%)
     const exitFee = exitPrice * closeQty * this.FEE_RATE;
@@ -604,6 +765,7 @@ export class LocalPaperAdapter implements BrokerAdapter {
     // Update remaining position
     if (closeQty >= pos.quantity) {
       this.positions.delete(symUpper);
+      this.lastFundingEpochBySymbol.delete(symUpper);
       // Cancel associated pending algo orders
       for (const [id, ord] of this.openOrders.entries()) {
         if (ord.symbol === symUpper) {

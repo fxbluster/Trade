@@ -37,7 +37,7 @@ import { PillarAttributionService } from './services/pillarAttributionService.js
 import { BinanceClient } from './exchange/binanceClient.js';
 import { BinanceStreamsManager } from './exchange/binanceStreams.js';
 import { BrokerFactory, type BrokerAdapter } from './exchange/broker.js';
-import { LocalPaperAdapter, type PaperAlgoTriggerEvent } from './exchange/localPaperAdapter.js';
+import { LocalPaperAdapter, type PaperAlgoTriggerEvent, type PaperDepthSnapshot } from './exchange/localPaperAdapter.js';
 import { CvdEngine } from './quant/cvd.js';
 import { calculateIndicators } from './quant/indicators.js';
 import { generateMentorBrief } from './quant/sokratMentor.js';
@@ -170,7 +170,12 @@ export async function bootstrapServer(): Promise<{
       ? 'LOCAL_PAPER'
       : 'BINANCE_DEMO';
 
-  const broker = BrokerFactory.getAdapter(initialBrokerMode, { client, db });
+  const latestDepthMap = new Map<string, PaperDepthSnapshot>();
+  const broker = BrokerFactory.getAdapter(initialBrokerMode, {
+    client,
+    db,
+    getDepthForSymbol: (sym) => latestDepthMap.get(sym.toUpperCase()),
+  });
   let activeBroker = broker;
 
   // Remove legacy 2026-11-26 orphan backfill rows if present so clean-slate resets stay clean
@@ -543,6 +548,13 @@ export async function bootstrapServer(): Promise<{
       return;
     }
 
+    if (typeof (adapter as LocalPaperAdapter).setMarketDataProviders === 'function') {
+      (adapter as LocalPaperAdapter).setMarketDataProviders({
+        getDepthForSymbol: (sym) => latestDepthMap.get(sym.toUpperCase()),
+        getFundingRateForSymbol: (sym) => fundingRateMap.get(sym.toUpperCase())?.rate ?? null,
+      });
+    }
+
     (adapter as LocalPaperAdapter).setOnAlgoTrigger(async (ev: PaperAlgoTriggerEvent) => {
       const activeTrade = tradesRepo.getActivePositionCached('LOCAL_PAPER', ev.symbol);
       let leg: 'sl' | 'tp1' | 'tp2' = 'sl';
@@ -883,6 +895,11 @@ export async function bootstrapServer(): Promise<{
   streamsManager.onDepth((event) => {
     const sym = event.symbol ? event.symbol.toUpperCase() : activeSymbol;
     if (!watchlistSet.has(sym) && sym !== activeSymbol) return;
+    latestDepthMap.set(sym, {
+      bids: event.bids,
+      asks: event.asks,
+      updatedAt: Date.now(),
+    });
     symbolQuantRegistry.getOrCreate(sym).confluenceEngine.orderFlowEngine.updateDepth(
       event.bids,
       event.asks
@@ -1158,6 +1175,11 @@ export async function bootstrapServer(): Promise<{
       });
       if (depthResp.ok) {
         const depthData = (await depthResp.json()) as any;
+        latestDepthMap.set(sym.toUpperCase(), {
+          bids: depthData.bids,
+          asks: depthData.asks,
+          updatedAt: Date.now(),
+        });
         ctx.confluenceEngine.orderFlowEngine.updateDepth(depthData.bids, depthData.asks);
         console.log(`[BOOT] Preloaded initial L2 depth for ${sym}.`);
       }

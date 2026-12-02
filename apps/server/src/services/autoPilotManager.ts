@@ -19,10 +19,10 @@ import type {
   MacroRegime,
 } from '@tradeos/shared';
 import {
-  calculateLiquidationPrice,
   computeBreakevenPrice,
   DEFAULT_BE_BUFFER_PCT,
 } from '@tradeos/shared';
+import { computeSlTpLevels } from '../quant/slTpGeometry.js';
 import { TradesRepo, SettingsRepo, ExecutionChaseLogsRepo } from '../db/sqlite.js';
 import { TradeManager } from './tradeManager.js';
 import {
@@ -1349,6 +1349,11 @@ export class AutoPilotManager {
           const filledSlice = twapResult.slices.find((s) => s.status === 'FILLED' && s.orderId);
           entryOrderId = filledSlice?.orderId ?? lastPlacedOrderId;
         } else if (!isL2Stale) {
+          const micro = (
+            this.getConfluenceForSymbol(symbol).orderFlowEngine as
+              | { getMicrostructureMetrics?: () => { kylesLambda: number; kylesLambdaP90: number } }
+              | undefined
+          )?.getMicrostructureMetrics?.();
           const chaseResult = await this.chasingExecutionEngine.chase({
             symbol,
             side,
@@ -1357,6 +1362,8 @@ export class AutoPilotManager {
             getDepth,
             checkFill,
             placeOrder: (price) => placeOrder(price, targetQty),
+            kylesLambda: micro?.kylesLambda,
+            kylesLambdaP90: micro?.kylesLambdaP90,
           });
           finalStatus = chaseResult.status;
           amendCount = chaseResult.amendCount;
@@ -1728,13 +1735,28 @@ export class AutoPilotManager {
         );
         const marketSerializedSizing = JSON.stringify(marketSizingTelemetry);
 
+        const marketChasingTelemetry: ChasingTelemetrySnapshot = {
+          orderId: trade.entry_order_id ?? trade.id,
+          status: 'FILLED',
+          anchorMarkPrice: markPrice,
+          currentLimitPrice: fillEntryPrice,
+          spreadPennyJumps: 0,
+          amendmentCount: 0,
+          durationMs: 0,
+          realizedFeeUsd: Number((marginUsd * leverage * 0.0005).toFixed(4)),
+          feeSavedVsTakerUsd: 0,
+        };
+
         const enteredEvent = this.buildTelemetryEvent(
           'POSITION_ENTERED',
           symbol,
           fillEntryPrice,
           side,
           snapshot,
-          { sizingTelemetry: marketSizingTelemetry }
+          {
+            chasingTelemetry: marketChasingTelemetry,
+            sizingTelemetry: marketSizingTelemetry,
+          }
         );
         this.emitTelemetry(enteredEvent);
 
@@ -1752,7 +1774,7 @@ export class AutoPilotManager {
           macroRegime: snapshot?.macroRegime,
           macroVetoActive: snapshot?.macroVetoActive,
           factorTelemetryJson: serializedFactorTelemetry,
-          executionChaseJson: null,
+          executionChaseJson: JSON.stringify(marketChasingTelemetry),
           sizingBreakdownJson: marketSerializedSizing,
           noiseBandState,
         });
@@ -1766,6 +1788,16 @@ export class AutoPilotManager {
 
       const errorMessage = err instanceof Error ? err.message : String(err);
       const snap = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
+      const abortedChaseTelemetry: ChasingTelemetrySnapshot = {
+        status: 'ABORTED',
+        anchorMarkPrice: markPrice,
+        currentLimitPrice: markPrice,
+        spreadPennyJumps: 0,
+        amendmentCount: 0,
+        durationMs: 0,
+        realizedFeeUsd: 0,
+        feeSavedVsTakerUsd: 0,
+      };
       this.onOrderDispatched?.({
         symbol,
         side,
@@ -1782,6 +1814,7 @@ export class AutoPilotManager {
         factorTelemetryJson: snap?.telemetryEvent?.activeFactors
           ? JSON.stringify(snap.telemetryEvent.activeFactors)
           : null,
+        executionChaseJson: JSON.stringify(abortedChaseTelemetry),
         sizingBreakdownJson: this.latestSizingBreakdown
           ? JSON.stringify(this.buildSizingTelemetry(this.latestSizingBreakdown, marginUsd, marginAllocationPct))
           : null,
@@ -2325,72 +2358,14 @@ export class AutoPilotManager {
     symbol: string,
     snapshot?: ConfluenceSnapshot | null
   ): { stopLoss: number; tp1: number; tp2: number } {
-    // [ARCH-01] Dynamic price precision for sub-$10 pairs (e.g. XRPUSDT)
-    const priceDecimals = anchorPrice < 10 ? 4 : 2;
-    // [v2.20] Dual-Horizon 15m ATR SL/TP Geometry: 1.00% min SL floor, >= 1.00% TP1 (>= 1:1 R:R), >= 2.20% TP2
-    const minSlPct = 0.01;
-    const estLiq = calculateLiquidationPrice(side, anchorPrice, leverage, 0.005);
-    const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / 1.5);
-    const minSlDist = Math.max(1.5 * effectiveAtr, anchorPrice * minSlPct);
-    const rawSl = side === 'BUY' ? anchorPrice - minSlDist : anchorPrice + minSlDist;
-    const stopLoss = Number(
-      (side === 'BUY' ? Math.max(rawSl, estLiq * 1.005) : Math.min(rawSl, estLiq * 0.995)).toFixed(priceDecimals)
-    );
-
-    // [DEF-03 / ARCH-02 / ARCH-22] Calibrate TP1 distance to effectiveAtr (0.8x-1.2x) and adapt TP1 floor
-    // to 0.75% in low-volatility regimes (ATR < 0.60% of price) so trades can reach TP1 before 40m TIME_DECAY_EXIT
-    // while keeping expectedFeeToTp1Pct < 10%.
     const clusters = this.getConfluenceForSymbol(symbol).liquidationEngine.projectClusters(anchorPrice, 100_000_000);
-    const isLowVolRegime = anchorPrice > 0 && atr > 0 && atr / anchorPrice < 0.006;
-    const minTp1FloorPct = isLowVolRegime ? 0.0075 : 0.01;
-    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * minTp1FloorPct);
-    const maxTp1Dist = Math.max(1.2 * effectiveAtr, anchorPrice * minSlPct);
-
-    let clusterTp1: number | null = null;
-    if (snapshot?.macroRegime) {
-      if (side === 'BUY') {
-        const shortClusters = clusters
-          .filter((c) => c.side === 'SHORT_LIQ' && c.price > anchorPrice)
-          .sort((a, b) => a.price - b.price);
-
-        for (const sc of shortClusters) {
-          const reward = sc.price - anchorPrice;
-          if (reward >= minTp1Dist && reward <= maxTp1Dist) {
-            clusterTp1 = sc.price;
-            break;
-          }
-        }
-      } else {
-        const longClusters = clusters
-          .filter((c) => c.side === 'LONG_LIQ' && c.price < anchorPrice)
-          .sort((a, b) => b.price - a.price);
-
-        for (const lc of longClusters) {
-          const reward = anchorPrice - lc.price;
-          if (reward >= minTp1Dist && reward <= maxTp1Dist) {
-            clusterTp1 = lc.price;
-            break;
-          }
-        }
-      }
-    }
-
-    let tp1: number;
-    if (clusterTp1 !== null) {
-      tp1 = Number(clusterTp1.toFixed(priceDecimals));
-    } else {
-      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * minTp1FloorPct);
-      tp1 = Number(
-        (side === 'BUY' ? anchorPrice + atrTp1Reward : anchorPrice - atrTp1Reward).toFixed(priceDecimals)
-      );
-    }
-
-    // Dynamic TP2: +2.5x effectiveAtr, 2x TP1 distance, or >= 2.20% floor
-    const tp2Reward = Math.max(2.5 * effectiveAtr, Math.abs(tp1 - anchorPrice) * 2, anchorPrice * 0.022);
-    const tp2 = Number(
-      (side === 'BUY' ? anchorPrice + tp2Reward : anchorPrice - tp2Reward).toFixed(priceDecimals)
-    );
-
-    return { stopLoss, tp1, tp2 };
+    return computeSlTpLevels({
+      anchorPrice,
+      side,
+      atr,
+      leverage,
+      clusters,
+      useClusterTp1: Boolean(snapshot?.macroRegime),
+    });
   }
 }

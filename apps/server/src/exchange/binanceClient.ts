@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { ExchangeHealth, TradeSide, OrderType } from '@tradeos/shared';
+import type { ExchangeHealth, TradeSide, OrderType, RestLatencyStats } from '@tradeos/shared';
 
 export class ExchangeDegradedError extends Error {
   constructor(message: string, public readonly originalError?: unknown) {
@@ -151,6 +151,9 @@ export class BinanceClient {
   private exchangeHealth: ExchangeHealth = 'HEALTHY';
   private exchangeInfoCache: { timestamp: number; data: unknown } | null = null;
   private symbolRulesCache: Map<string, SymbolFilterRules> = new Map();
+  private readonly rttBuffer = new Float64Array(500);
+  private rttWriteIdx = 0;
+  private rttCount = 0;
   public onIpBan?: (retryAfterSec: number, statusCode: number) => void;
 
   constructor(options: BinanceClientOptions = {}) {
@@ -210,6 +213,35 @@ export class BinanceClient {
       usedWeight1m: this.usedWeight1m,
       orderCount10s: this.orderCount10s,
       orderCount1m: this.orderCount1m,
+    };
+  }
+
+  private recordRttSample(rttMs: number): void {
+    if (!Number.isFinite(rttMs) || rttMs < 0) return;
+    this.rttBuffer[this.rttWriteIdx] = rttMs;
+    this.rttWriteIdx = (this.rttWriteIdx + 1) % this.rttBuffer.length;
+    if (this.rttCount < this.rttBuffer.length) {
+      this.rttCount += 1;
+    }
+  }
+
+  /**
+   * Returns p50/p95/p99 REST round-trip latency percentiles over the trailing N=500 requests.
+   */
+  getLatencyStats(): RestLatencyStats {
+    if (this.rttCount === 0) {
+      return { sampleCount: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 };
+    }
+    const sorted = Array.from(this.rttBuffer.subarray(0, this.rttCount)).sort((a, b) => a - b);
+    const pick = (q: number): number => {
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
+      return Number(sorted[idx].toFixed(2));
+    };
+    return {
+      sampleCount: this.rttCount,
+      p50Ms: pick(0.5),
+      p95Ms: pick(0.95),
+      p99Ms: pick(0.99),
     };
   }
 
@@ -316,6 +348,7 @@ export class BinanceClient {
       }
     }
 
+    const reqStartMs = performance.now();
     try {
       const res = await fetch(url, {
         method,
@@ -323,6 +356,7 @@ export class BinanceClient {
         body,
         signal: AbortSignal.timeout(timeoutMs),
       });
+      this.recordRttSample(performance.now() - reqStartMs);
 
       // Update rate limit tracking headers
       const weightHeader = res.headers.get('x-mbx-used-weight-1m');

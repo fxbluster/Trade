@@ -4,6 +4,8 @@ import { initializeDatabase, TradesRepo, SettingsRepo, PropFirmRepo } from '../.
 import { PropFirmRiskGuard } from '../../quant/propFirmRiskGuard.js';
 import { TradeManager } from '../tradeManager.js';
 import { AutoPilotManager } from '../autoPilotManager.js';
+import { ChasingExecutionEngine } from '../chasingExecutionEngine.js';
+import { computeSlTpLevels } from '../../quant/slTpGeometry.js';
 import { ConfluenceEngine } from '../../quant/confluenceEngine.js';
 import type {
   BrokerAdapter,
@@ -1222,5 +1224,78 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
 
     await guardedAutoPilot.onTick('SOLUSDT', 100);
     expect(guardedAutoPilot.getStatusPayload().blockReason).toBe('UPCOMERS_TRAILING_HALT');
+  });
+
+  it('computes SL/TP1/TP2 geometry from slTpGeometry.ts and doubles ChasingExecutionEngine debounceMs when |kylesLambda| > kylesLambdaP90', () => {
+    const levels = computeSlTpLevels({
+      anchorPrice: 100,
+      side: 'BUY',
+      atr: 1.5,
+      leverage: 10,
+      clusters: [],
+      useClusterTp1: false,
+    });
+    // 1.5 * 1.5 = 2.25 -> SL = 97.75; TP1 = 100 + 1.5 = 101.5; TP2 = 100 + max(3.75, 3.0, 2.2) = 103.75
+    expect(levels.stopLoss).toBe(97.75);
+    expect(levels.tp1).toBe(101.5);
+    expect(levels.tp2).toBe(103.75);
+
+    const engine = new ChasingExecutionEngine(mockBroker, { debouncMs: 250 });
+    expect(engine.getEffectiveDebounceMs(0.001, 0.002)).toBe(250);
+    expect(engine.getEffectiveDebounceMs(-0.003, 0.002)).toBe(500);
+  });
+
+  it('always emits non-empty executionChaseJson / ChasingTelemetrySnapshot even on MARKET fallback', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'autopilot_config'").run();
+    const dispatched: any[] = [];
+    const emitted: any[] = [];
+    const snap = {
+      symbol: 'SOLUSDT',
+      pillars: [
+        { id: 'MACRO_REGIME', name: 'Macro', score: 85, weight: 0.24, bias: 'BULLISH', active: true, summary: 'Bull' },
+        { id: 'NATIVE_SMC', name: 'SMC', score: 85, weight: 0.21, bias: 'BULLISH', active: true, summary: 'Bull' },
+      ],
+      bullishCount: 6,
+      bearishCount: 1,
+      neutralCount: 1,
+      consensusBias: 'BULLISH',
+      consensusMet: true,
+      threshold: 68,
+      compositeScore: 80,
+      recommendedAction: 'BUY',
+      macroVetoActive: false,
+      macroRegime: 'MACRO_BULLISH',
+      activeFvgs: [],
+      activeOrderBlocks: [],
+      latestSweep: null,
+    } as any;
+
+    const eng = new ConfluenceEngine();
+    eng.getSnapshot = () => snap;
+    eng.getLatestSnapshot = () => snap;
+    eng.evaluate = () => snap;
+
+    const ap = new AutoPilotManager({
+      db,
+      tradeManager,
+      broker: mockBroker,
+      confluenceEngine: eng,
+      getMarkPrice: () => 100,
+      getAtr: () => 1.5,
+      config: { enabled: true, consensusThreshold: 68, marginAllocationPct: 10, leverage: 10, maxDailyTrades: 20 },
+      onOrderDispatched: (ev) => dispatched.push(ev),
+      onTelemetryEvent: (ev) => emitted.push(ev),
+    });
+
+    await ap.onTick('SOLUSDT', 100);
+    const execDispatch = dispatched.find((d) => d.action === 'EXECUTED');
+    expect(execDispatch).toBeDefined();
+    expect(execDispatch.executionChaseJson).toBeTruthy();
+    const parsed = JSON.parse(execDispatch.executionChaseJson);
+    expect(parsed.status).toBe('FILLED');
+
+    const enteredTelemetry = emitted.find((e) => e.triggerType === 'POSITION_ENTERED');
+    expect(enteredTelemetry?.chasingTelemetry).toBeDefined();
+    expect(enteredTelemetry?.chasingTelemetry?.status).toBe('FILLED');
   });
 });

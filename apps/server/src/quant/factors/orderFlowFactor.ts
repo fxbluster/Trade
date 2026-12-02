@@ -100,6 +100,20 @@ export class OrderFlowFactor implements IAlphaFactor {
       rawAlpha = Math.max(-1.0, Math.min(1.0, depthSignal * 0.6 + flowSignal * 0.4));
     }
 
+    // [v2.23] Blend Delta-OFI & apply VPIN + thin-book toxic-flow dampening
+    const micro = context.microstructure;
+    let toxicFlow = false;
+    if (micro) {
+      const clampedOfi = Math.max(-1.0, Math.min(1.0, micro.deltaOfi));
+      const baseSignal = hasFlow ? flowSignal : rawAlpha;
+      rawAlpha = Math.max(-1.0, Math.min(1.0, 0.65 * baseSignal + 0.35 * clampedOfi));
+
+      if (micro.vpinWarm && micro.vpin > 0.75 && micro.isThinBook) {
+        rawAlpha *= 0.5;
+        toxicFlow = true;
+      }
+    }
+
     const bias = rawAlpha > 0.1 ? 'BULLISH' : rawAlpha < -0.1 ? 'BEARISH' : 'NEUTRAL';
     const confidence = Math.abs(rawAlpha);
 
@@ -117,6 +131,8 @@ export class OrderFlowFactor implements IAlphaFactor {
         flowSignal,
         takerRatio,
         topLevelsUsed: hasDepth ? Math.min(TOP_N_LEVELS, depth!.bids.length) : 0,
+        toxicFlow,
+        ...(micro ? { vpin: micro.vpin, deltaOfi: micro.deltaOfi, isThinBook: micro.isThinBook } : {}),
       },
     };
   }

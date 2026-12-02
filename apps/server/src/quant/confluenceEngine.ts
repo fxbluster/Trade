@@ -30,18 +30,18 @@ import { EconomicEventGuard, economicEventGuard } from './economicEventGuard.js'
 import type { AlphaRegistry, CompositeFactorEvaluation } from './alphaRegistry.js';
 
 /**
- * [ARCH-15] Recalibrated 7-pillar Bayesian weights (strictly summing to 1.0):
- * - Reduces NATIVE_SMC from 25% to 17.5%
- * - Redistributes +7.5% across MOMENTUM_RVOL (5% -> 9%) and LIQ_CLUSTERS (7.5% -> 11%)
+ * [v2.23] Recalibrated 8-pillar Bayesian weights (strictly summing to 1.0):
+ * - Includes FUNDING_ARBITRAGE (5%)
  */
 export const CALIBRATED_CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
-  MACRO_REGIME: 0.25,
-  NATIVE_SMC: 0.22,
-  CVD_ABSORPTION: 0.19,
-  MOMENTUM_RVOL: 0.14,
+  MACRO_REGIME: 0.24,
+  NATIVE_SMC: 0.21,
+  CVD_ABSORPTION: 0.18,
+  MOMENTUM_RVOL: 0.13,
   ORDER_FLOW_L2: 0.10,
   LIQ_CLUSTERS: 0.05,
-  SENTIMENT_MACRO: 0.05,
+  FUNDING_ARBITRAGE: 0.05,
+  SENTIMENT_MACRO: 0.04,
 };
 
 export interface ConfluenceMarketData {
@@ -308,6 +308,16 @@ export class ConfluenceEngine {
           }
         : undefined;
 
+    // [v2.23] Microstructure metrics & 2-state volatility regime dampening
+    const microstructure = this.orderFlowEngine.getMicrostructureMetrics();
+    const macroFactor = this.alphaRegistry?.getFactor?.('MACRO_REGIME') as
+      | { getVolatilityRegime?: () => 'LOW_VOL_RANGE' | 'HIGH_VOL_TREND' }
+      | undefined;
+    if (macroFactor?.getVolatilityRegime?.() === 'LOW_VOL_RANGE') {
+      p4OrderFlow.score = Math.round(50 + (p4OrderFlow.score - 50) * 0.75);
+      p6Momentum.score = Math.round(50 + (p6Momentum.score - 50) * 0.75);
+    }
+
     // Quantitative factor evaluation via AlphaRegistry (invoked if pre-trade gates pass)
     let alphaEval: CompositeFactorEvaluation | null = null;
     if (!eventBlackoutActive && this.alphaRegistry) {
@@ -324,6 +334,7 @@ export class ConfluenceEngine {
         currentPrice,
         depth,
         cvd: cvd ?? undefined,
+        microstructure,
         candles,
         candles1h,
         pillars,
@@ -457,17 +468,29 @@ export class ConfluenceEngine {
       mathBias !== 'NEUTRAL' &&
       p4OrderFlow.bias !== mathBias;
 
+    // [v2.23] VPIN Toxic-Flow Veto (ENABLE_VPIN_GATE !== 'false')
+    const macroBiasDir = p1Macro.bias;
+    const toxicFlowVeto =
+      !gateCheck.blocked &&
+      process.env.ENABLE_VPIN_GATE !== 'false' &&
+      microstructure.vpinWarm &&
+      microstructure.vpin > 0.75 &&
+      (microstructure.isThinBook || (macroBiasDir !== 'NEUTRAL' && mathBias !== macroBiasDir));
+
     const effectiveBlockReason: BlockReason | null = blockReason
-      ?? (counterOrderFlowVeto
-        ? 'COUNTER_ORDER_FLOW_VETO'
-        : macroDegradedVeto
-          ? 'BLOCKED_MACRO_DEGRADED'
-          : insufficientFactorConfluence
-            ? 'INSUFFICIENT_FACTOR_CONFLUENCE'
-            : null);
+      ?? (toxicFlowVeto
+        ? 'BLOCKED_TOXIC_FLOW'
+        : counterOrderFlowVeto
+          ? 'COUNTER_ORDER_FLOW_VETO'
+          : macroDegradedVeto
+            ? 'BLOCKED_MACRO_DEGRADED'
+            : insufficientFactorConfluence
+              ? 'INSUFFICIENT_FACTOR_CONFLUENCE'
+              : null);
 
     const consensusMet =
       !gateCheck.blocked &&
+      !toxicFlowVeto &&
       !macroDegradedVeto &&
       !insufficientFactorConfluence &&
       !isHardLongVeto &&
@@ -477,7 +500,7 @@ export class ConfluenceEngine {
         : compositeScore >= 75 || (compositeScore >= 60 && thresholdMet && isActionable));
     const consensusBias = consensusMet ? mathBias : 'NEUTRAL';
     const finalRecommendedAction =
-      gateCheck.blocked || counterOrderFlowVeto ? 'WAIT' : baseRecommendedAction;
+      gateCheck.blocked || toxicFlowVeto || counterOrderFlowVeto ? 'WAIT' : baseRecommendedAction;
 
     const factorDetails: FactorDetail[] | undefined = alphaEval?.details;
     const factorOutputs: FactorOutput[] | undefined = alphaEval?.details?.map((d) => ({

@@ -31,6 +31,13 @@ export class MacroRegimeFactor implements IAlphaFactor {
   readonly defaultWeight = DEFAULT_WEIGHT;
 
   private candles: KlineCandle[] = [];
+  private yzRingBuffer: number[] = [];
+  private yzHead: number = 0;
+  private volatilityRegime: 'LOW_VOL_RANGE' | 'HIGH_VOL_TREND' = 'HIGH_VOL_TREND';
+
+  public getVolatilityRegime(): 'LOW_VOL_RANGE' | 'HIGH_VOL_TREND' {
+    return this.volatilityRegime;
+  }
 
   async initialize(_db: DatabaseSync): Promise<void> {}
 
@@ -80,8 +87,20 @@ export class MacroRegimeFactor implements IAlphaFactor {
               calculateEMA(closePrices, shortFallbackPeriod))
            : null));
 
-    // 2. Yang-Zhang Volatility Estimator
+    // 2. Yang-Zhang Volatility Estimator (30-bar window ranked against 168-bar ring buffer)
     const yzVol = computeYangZhangVolatility(candles.slice(-MIN_CANDLES_FOR_YZ * 3));
+    if (yzVol > 0) {
+      if (this.yzRingBuffer.length < 168) {
+        this.yzRingBuffer.push(yzVol);
+      } else {
+        this.yzRingBuffer[this.yzHead] = yzVol;
+        this.yzHead = (this.yzHead + 1) % 168;
+      }
+    }
+    const yzPercentile =
+      this.yzRingBuffer.length >= 2
+        ? this.yzRingBuffer.filter((v) => v <= yzVol).length / this.yzRingBuffer.length
+        : 0.5;
 
     // 3. ADX Modulation (prefer 1h ADX when 1h candles are provided)
     let adxMultiplier = 1.0;
@@ -134,6 +153,9 @@ export class MacroRegimeFactor implements IAlphaFactor {
 
     const confidence = Math.min(1.0, Math.abs(rawAlpha) * 0.8 + (yzVol > 0 ? 0.2 : 0));
     const bias = rawAlpha > 0.1 ? 'BULLISH' : rawAlpha < -0.1 ? 'BEARISH' : 'NEUTRAL';
+    const volatilityRegime: 'LOW_VOL_RANGE' | 'HIGH_VOL_TREND' =
+      yzPercentile < 0.35 && (adx ?? 25) < 23 ? 'LOW_VOL_RANGE' : 'HIGH_VOL_TREND';
+    this.volatilityRegime = volatilityRegime;
 
     return {
       factorId: FACTOR_ID,
@@ -147,6 +169,8 @@ export class MacroRegimeFactor implements IAlphaFactor {
         ema50,
         trendScore,
         yangZhangVolatility: yzVol,
+        yzPercentile,
+        volatilityRegime,
         adx: adx ?? null,
       },
     };
@@ -161,6 +185,9 @@ export class MacroRegimeFactor implements IAlphaFactor {
 
   async teardown(): Promise<void> {
     this.candles = [];
+    this.yzRingBuffer = [];
+    this.yzHead = 0;
+    this.volatilityRegime = 'HIGH_VOL_TREND';
   }
 }
 

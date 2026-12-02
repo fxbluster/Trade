@@ -10,6 +10,7 @@ import {
 import {
   DecisionAuditService,
   computeSpearmanIC,
+  computeRealizedSlippageBps,
   estimateTokenCount,
   clampMarkdownToTokenBudget,
 } from '../decisionAuditService.js';
@@ -1530,5 +1531,57 @@ describe('DecisionAuditService', () => {
     expect(compositeAttr.informationRatio).toBe(0);
 
     ngService.dispose();
+  });
+
+  it('21. computes realizedSlippageBps and includes Maker-vs-Taker + slippage in Markdown attribution report', () => {
+    // BUY: fill above anchor is positive adverse slippage (+10 bps); fill below anchor is price improvement (-10 bps)
+    expect(computeRealizedSlippageBps('BUY', 100, 100.1)).toBeCloseTo(10, 4);
+    expect(computeRealizedSlippageBps('BUY', 100, 99.9)).toBeCloseTo(-10, 4);
+    // SELL: fill below anchor is positive adverse slippage (+10 bps)
+    expect(computeRealizedSlippageBps('SELL', 100, 99.9)).toBeCloseTo(10, 4);
+
+    const t0 = Date.now();
+    repo.insert({
+      id: 'dec-slip-1',
+      timestamp: t0,
+      symbol: 'SOLUSDT',
+      side: 'BUY',
+      action: 'EXECUTED',
+      composite_score: 80,
+      pillars_json: '[]',
+      macro_regime: 'MACRO_BULLISH',
+      macro_veto_active: 0,
+      veto_reasons_json: '[]',
+      execution_price: 100,
+      margin_usd: 100,
+      leverage: 10,
+      atr: 1.5,
+      trade_id: null,
+      shadow_status: null,
+      shadow_sl: null,
+      shadow_tp: null,
+      shadow_pnl_usd: null,
+      expires_at: null,
+      shadow_closed_at: null,
+      error_message: null,
+      created_at: t0,
+      execution_chase_json: JSON.stringify({
+        orderId: 'ord-1',
+        status: 'FILLED',
+        anchorMarkPrice: 100,
+        currentLimitPrice: 99.95,
+        spreadPennyJumps: 5,
+        amendmentCount: 1,
+        durationMs: 400,
+        realizedFeeUsd: 0.2,
+        feeSavedVsTakerUsd: 0.3,
+      }),
+    });
+
+    const summaryResp = service.generateSessionSummary(0);
+    const md = service.formatMarkdownReport(summaryResp);
+    expect(md).toContain('Avg Realized Slippage (bps)');
+    expect(md).toContain('Maker vs Taker Fills');
+    expect(md).toContain('-5.00');
   });
 });

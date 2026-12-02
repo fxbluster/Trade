@@ -219,6 +219,23 @@ export class ChasingExecutionEngine {
   }
 
   /**
+   * Doubles debounceMs when |kylesLambda| exceeds kylesLambdaP90 (high price-impact regime).
+   */
+  getEffectiveDebounceMs(kylesLambda?: number, kylesLambdaP90?: number): number {
+    if (
+      kylesLambda !== undefined &&
+      kylesLambdaP90 !== undefined &&
+      Number.isFinite(kylesLambda) &&
+      Number.isFinite(kylesLambdaP90) &&
+      kylesLambdaP90 > 0 &&
+      Math.abs(kylesLambda) > kylesLambdaP90
+    ) {
+      return this.debouncMs * 2;
+    }
+    return this.debouncMs;
+  }
+
+  /**
    * Chase an order. Accepts a factory for fetching the current order book depth
    * and a factory for checking if the order has been filled (returns fill price/qty or null).
    *
@@ -238,8 +255,14 @@ export class ChasingExecutionEngine {
     getDepth: () => Promise<DepthSnapshot>;
     checkFill: (orderId: string) => Promise<CheckFillResult>;
     placeOrder: (price: number) => Promise<string>;
+    kylesLambda?: number;
+    kylesLambdaP90?: number;
   }): Promise<ChasingResult> {
     const { symbol, side, quantity, anchorPrice } = params;
+    const effectiveDebounceMs = this.getEffectiveDebounceMs(
+      params.kylesLambda,
+      params.kylesLambdaP90
+    );
     const startTime = Date.now();
     const tickSize = this.resolveTickSize(symbol);
     const stepSize = this.resolveStepSize(symbol);
@@ -343,7 +366,7 @@ export class ChasingExecutionEngine {
       }
 
       // 3. Debounce gate
-      if (now - lastAmendTime < this.debouncMs) {
+      if (now - lastAmendTime < effectiveDebounceMs) {
         continue;
       }
 

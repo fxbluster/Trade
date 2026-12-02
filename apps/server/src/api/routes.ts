@@ -261,7 +261,8 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       bootTimeMs,
       exchangeHealth,
       wsConnected,
-      brokerMode: ctx.broker.mode
+      brokerMode: ctx.broker.mode,
+      restLatency: ctx.binanceClient?.getLatencyStats?.(),
     });
   });
 

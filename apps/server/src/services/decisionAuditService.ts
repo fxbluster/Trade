@@ -141,6 +141,26 @@ function computeAverageRanks(values: number[]): number[] {
  * Computes tie-aware Spearman rank correlation coefficient (rho in [-1, 1]).
  * Returns 0 when n < 2 or either series has zero variance.
  */
+export function computeRealizedSlippageBps(
+  side: TradeSide,
+  anchorPrice: number,
+  fillPrice: number
+): number {
+  if (
+    !Number.isFinite(anchorPrice) ||
+    anchorPrice <= 0 ||
+    !Number.isFinite(fillPrice) ||
+    fillPrice <= 0
+  ) {
+    return 0;
+  }
+  const bps =
+    side === 'BUY'
+      ? ((fillPrice - anchorPrice) / anchorPrice) * 10_000
+      : ((anchorPrice - fillPrice) / anchorPrice) * 10_000;
+  return Number(bps.toFixed(4));
+}
+
 export function computeSpearmanIC(predictions: number[], outcomes: number[]): number {
   const rawLen = Math.min(predictions.length, outcomes.length);
   const xs: number[] = [];
@@ -1436,20 +1456,44 @@ export class DecisionAuditService {
 
     let totalAmends = 0;
     let chaseParsedCount = 0;
+    let slippageSumBps = 0;
+    let slippageCount = 0;
+    let makerCount = 0;
+    let takerCount = 0;
     for (const r of records) {
       const chase = parseJsonSafe<ChasingTelemetrySnapshot>(r.execution_chase_json);
       if (chase) {
         totalAmends += Number(chase.amendmentCount ?? 0);
         chaseParsedCount += 1;
+        if (chase.status === 'FILLED') {
+          if (Number(chase.feeSavedVsTakerUsd ?? 0) > 0) {
+            makerCount += 1;
+          } else {
+            takerCount += 1;
+          }
+          if (chase.anchorMarkPrice > 0 && chase.currentLimitPrice > 0) {
+            const side: TradeSide = r.side === 'SELL' ? 'SELL' : 'BUY';
+            slippageSumBps += computeRealizedSlippageBps(
+              side,
+              chase.anchorMarkPrice,
+              chase.currentLimitPrice
+            );
+            slippageCount += 1;
+          }
+        }
       }
     }
     const avgAmends =
       chaseParsedCount > 0 ? (totalAmends / chaseParsedCount).toFixed(1) : '0.0';
+    const avgSlippageBps =
+      slippageCount > 0 ? (slippageSumBps / slippageCount).toFixed(2) : '0.00';
 
     md += `| Metric | Value |\n`;
     md += `| :--- | :--- |\n`;
     md += `| Total Maker Chases | ${chaseSummary.totalChases} |\n`;
     md += `| Successful Maker Fills | ${chaseSummary.successfulChases} (${fillRatePct}%) |\n`;
+    md += `| Maker vs Taker Fills | ${makerCount} / ${takerCount} |\n`;
+    md += `| Avg Realized Slippage (bps) | ${avgSlippageBps} |\n`;
     md += `| Avg Amendments / Order | ${avgAmends} |\n`;
     md += `| Maker Fee Savings | $${chaseSummary.totalFeeSavedUsd.toFixed(2)} |\n\n`;
 

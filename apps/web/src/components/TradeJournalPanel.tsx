@@ -373,7 +373,7 @@ export const TradeJournalPanel: React.FC = () => {
                   const isNetWin = netPnl >= 0;
                   const priceDecimals = t.entry_price < 10 ? 4 : 2;
                   const dateStr = t.closed_at
-                    ? new Date(t.closed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                    ? new Date(t.closed_at).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
                     : '--';
 
                   rows.push(

@@ -314,7 +314,7 @@ export const AgentTelemetryPanel: React.FC<AgentTelemetryPanelProps> = ({ isDock
           filteredEvents.map((ev, idx) => {
             const rowKey = getEventRowKey(ev, idx);
             const isExpanded = expandedRowKey === rowKey;
-            const timeStr = new Date(ev.timestamp).toLocaleTimeString();
+            const timeStr = new Date(ev.timestamp).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
             const isSell = ev.consensusSide === 'SELL';
             const isBuy = ev.consensusSide === 'BUY';
             const archetypeLabel = formatConvictionArchetype(ev.convictionArchetype);

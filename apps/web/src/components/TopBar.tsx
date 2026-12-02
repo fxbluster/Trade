@@ -119,7 +119,7 @@ export const TopBar: React.FC = () => {
   const minutes = Math.floor((totalUptimeSec % 3600) / 60);
   const seconds = totalUptimeSec % 60;
   const formattedUptime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  const startTimeStr = bootTimeMs ? new Date(bootTimeMs).toLocaleTimeString() : 'N/A';
+  const startTimeStr = bootTimeMs ? new Date(bootTimeMs).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : 'N/A';
 
   const handleBrokerToggle = async () => {
     const nextMode: BrokerMode = brokerMode === 'BINANCE_DEMO' ? 'LOCAL_PAPER' : 'BINANCE_DEMO';

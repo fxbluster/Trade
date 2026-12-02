@@ -86,7 +86,7 @@ export const PillarScorecardModal: React.FC = () => {
         }));
 
   const sampleSize = data?.sampleSize ?? 0;
-  const generatedAtStr = data?.generatedAt ? new Date(data.generatedAt).toLocaleTimeString() : 'Realtime';
+  const generatedAtStr = data?.generatedAt ? new Date(data.generatedAt).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : 'Realtime';
 
   return (
     <div

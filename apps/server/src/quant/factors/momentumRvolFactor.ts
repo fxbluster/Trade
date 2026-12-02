@@ -53,13 +53,13 @@ export class MomentumRvolFactor implements IAlphaFactor {
     let rawAlpha = 0;
     let bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
 
-    if (rsi >= 50 && hist > 0) {
+    if (rsi > 58 && hist > 0) {
       bias = 'BULLISH';
-      const rsiStrength = Math.min(1, Math.max(0.2, (rsi - 50) / 25));
+      const rsiStrength = Math.min(1, Math.max(0.2, (rsi - 58) / 20));
       rawAlpha = Number(Math.min(1, 0.4 + 0.6 * rsiStrength).toFixed(4));
-    } else if (rsi <= 50 && hist < 0) {
+    } else if (rsi < 42 && hist < 0) {
       bias = 'BEARISH';
-      const rsiStrength = Math.min(1, Math.max(0.2, (50 - rsi) / 25));
+      const rsiStrength = Math.min(1, Math.max(0.2, (42 - rsi) / 20));
       rawAlpha = Number((-Math.min(1, 0.4 + 0.6 * rsiStrength)).toFixed(4));
     }
 

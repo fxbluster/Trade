@@ -2337,10 +2337,13 @@ export class AutoPilotManager {
       (side === 'BUY' ? Math.max(rawSl, estLiq * 1.005) : Math.min(rawSl, estLiq * 0.995)).toFixed(priceDecimals)
     );
 
-    // [DEF-03 / ARCH-02] Calibrate TP1 distance to effectiveAtr (0.8x-1.2x) so partial profit taking scales proportionally.
-    // Pin to a liquidation cluster only if it lies within [0.8x, 1.2x] effectiveAtr and clears round-trip fees (>= 0.30%).
+    // [DEF-03 / ARCH-02 / ARCH-22] Calibrate TP1 distance to effectiveAtr (0.8x-1.2x) and adapt TP1 floor
+    // to 0.75% in low-volatility regimes (ATR < 0.60% of price) so trades can reach TP1 before 40m TIME_DECAY_EXIT
+    // while keeping expectedFeeToTp1Pct < 10%.
     const clusters = this.getConfluenceForSymbol(symbol).liquidationEngine.projectClusters(anchorPrice, 100_000_000);
-    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * 0.01);
+    const isLowVolRegime = anchorPrice > 0 && atr > 0 && atr / anchorPrice < 0.006;
+    const minTp1FloorPct = isLowVolRegime ? 0.0075 : 0.01;
+    const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * minTp1FloorPct);
     const maxTp1Dist = Math.max(1.2 * effectiveAtr, anchorPrice * minSlPct);
 
     let clusterTp1: number | null = null;
@@ -2376,7 +2379,7 @@ export class AutoPilotManager {
     if (clusterTp1 !== null) {
       tp1 = Number(clusterTp1.toFixed(priceDecimals));
     } else {
-      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * 0.01);
+      const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * minTp1FloorPct);
       tp1 = Number(
         (side === 'BUY' ? anchorPrice + atrTp1Reward : anchorPrice - atrTp1Reward).toFixed(priceDecimals)
       );

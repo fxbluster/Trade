@@ -411,13 +411,17 @@ export class ConfluenceEngine {
     // [DEF-21] Block entries while 1h macro regime is DEGRADED (e.g. cold boot before 1h candles warm up)
     const macroDegradedVeto = !gateCheck.blocked && macroRegime === 'DEGRADED';
 
-    // [DEF-20] Prevent a single microstructure factor (e.g. ORDER_FLOW_L2 alone) from normalizing to 100% weight
-    // and hitting Score=100 while all 6 other factors are NEUTRAL. Require >= 2 active directional factors AND
-    // at least 1 confirmed 15m/1h core pillar (MACRO_REGIME, NATIVE_SMC, or MOMENTUM_RVOL) when using 7-factor AlphaRegistry.
+    // [DEF-20 / DEF-23] Prevent a single microstructure factor or slow SENTIMENT_MACRO + 1 factor from
+    // opening low-conviction chop trades. Exclude SENTIMENT_MACRO from the active directional trigger
+    // count and require >= 2 active directional factors AND >= 1 confirmed 15m/1h core pillar.
     let insufficientFactorConfluence = false;
     if (alphaEval && alphaEval.details && alphaEval.details.length >= 5 && mathBias !== 'NEUTRAL') {
       const activeDirectionalCount = alphaEval.details.filter(
-        (d) => d.bias === mathBias && !d.isCollinear && Math.abs(d.rawAlpha) > 0.1
+        (d) =>
+          d.factorId !== 'SENTIMENT_MACRO' &&
+          d.bias === mathBias &&
+          !d.isCollinear &&
+          Math.abs(d.rawAlpha) > 0.1
       ).length;
       const hasCoreHorizonConfirmation =
         (p1Macro.confirmed && p1Macro.bias === mathBias) ||
@@ -763,9 +767,10 @@ export function synthesizeTelemetryEvent(params: {
       .filter((d) => !d.isCollinear)
       .map((d) => {
         const matchedPillar = pillars.find((p) => p.id === d.factorId);
+        const clampedIr = Math.max(-99.9, Math.min(99.9, d.informationRatio));
         const summaryText = matchedPillar?.valueText
-          ? `${matchedPillar.valueText} (IR ${d.informationRatio.toFixed(2)})`
-          : `${d.bias} α=${d.orthogonalAlpha.toFixed(2)} (IR ${d.informationRatio.toFixed(2)})`;
+          ? `${matchedPillar.valueText} (IR ${clampedIr.toFixed(2)})`
+          : `${d.bias} α=${d.orthogonalAlpha.toFixed(2)} (IR ${clampedIr.toFixed(2)})`;
         return {
           factorId: d.factorId,
           name: d.name,

@@ -484,6 +484,39 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(momFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL, 4);
     });
 
+    it('[v2.22] suppresses RSI [42..58] neutral deadband in MomentumRvolFactor and caps dirichletPosterior at 40%', async () => {
+      const { MomentumRvolFactor } = await import('../factors/momentumRvolFactor.js');
+      const { dirichletPosterior } = await import('../alphaRegistry.js');
+      const mom = new MomentumRvolFactor();
+      const neutralOut = mom.computeFactor({
+        symbol: 'BTCUSDT',
+        currentPrice: 60000,
+        candles: [],
+        indicators: { rsi14: 51.3, macd: { macd: 1, signal: 0.5, histogram: 0.5 } } as any,
+        timestamp: Date.now(),
+      });
+      expect(neutralOut.bias).toBe('NEUTRAL');
+      expect(neutralOut.rawAlpha).toBe(0);
+
+      const bullOut = mom.computeFactor({
+        symbol: 'BTCUSDT',
+        currentPrice: 60000,
+        candles: [],
+        indicators: { rsi14: 64, macd: { macd: 2, signal: 1, histogram: 1 } } as any,
+        timestamp: Date.now(),
+      });
+      expect(bullOut.bias).toBe('BULLISH');
+      expect(bullOut.rawAlpha).toBeGreaterThan(0.4);
+
+      const weights = dirichletPosterior(
+        [0.25, 0.10, 0.05],
+        [0.10, 0.99, 0.10],
+        [false, false, false]
+      );
+      expect(Math.max(...weights)).toBeLessThanOrEqual(0.4001);
+      expect(weights.reduce((s: number, w: number) => s + w, 0)).toBeCloseTo(1.0, 6);
+    });
+
     it('passes full MTF candles and market context to AlphaRegistry instead of a 1-candle array', () => {
       const isolatedEngine = new ConfluenceEngine({
         economicEventGuard: new EconomicEventGuard(),

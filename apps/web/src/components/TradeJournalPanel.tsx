@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.22',
+    timestampMs: Date.parse('2026-12-02T14:20:00Z'),
+    timeLabel: '18:20',
+    summary: 'DEF-23..27 & ARCH-20..23: RSI [42..58] ölü zona, SENTIMENT_MACRO giriş sayğacından çıxarılması, 40% MGS çəki limiti, SOL >= 75% və aşağı-ATR 0.75% TP1',
+  },
+  {
     version: 'v2.21',
     timestampMs: Date.parse('2026-12-01T22:50:00Z'),
     timeLabel: '02:50',

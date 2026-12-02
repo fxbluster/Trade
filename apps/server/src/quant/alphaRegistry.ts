@@ -639,5 +639,36 @@ export function dirichletPosterior(
     return posterior.map((_, k) => (isCollinear[k] ? 0 : 1 / nonCollinearCount));
   }
 
-  return posterior.map((v) => v / sumPosterior);
+  const normalized = posterior.map((v) => v / sumPosterior);
+
+  // [DEF-25 / ARCH-21] Cap any single factor's effective weight at 40% when >= 3 active factors exist
+  // so ORDER_FLOW_L2 or SENTIMENT_MACRO cannot hijack 68–71% of the composite score.
+  const MAX_SINGLE_FACTOR_WEIGHT = 0.40;
+  const activeIndices = normalized
+    .map((w, idx) => (w > 0 ? idx : -1))
+    .filter((idx) => idx >= 0);
+  if (activeIndices.length >= 3) {
+    const capped = normalized.slice();
+    for (let iter = 0; iter < activeIndices.length; iter++) {
+      let excess = 0;
+      const uncapped: number[] = [];
+      for (const idx of activeIndices) {
+        if (capped[idx]! > MAX_SINGLE_FACTOR_WEIGHT) {
+          excess += capped[idx]! - MAX_SINGLE_FACTOR_WEIGHT;
+          capped[idx] = MAX_SINGLE_FACTOR_WEIGHT;
+        } else if (capped[idx]! < MAX_SINGLE_FACTOR_WEIGHT - MGS_EPSILON) {
+          uncapped.push(idx);
+        }
+      }
+      if (excess <= MGS_EPSILON || uncapped.length === 0) break;
+      const uncappedSum = uncapped.reduce((s, idx) => s + capped[idx]!, 0);
+      if (uncappedSum <= MGS_EPSILON) break;
+      for (const idx of uncapped) {
+        capped[idx] = capped[idx]! + excess * (capped[idx]! / uncappedSum);
+      }
+    }
+    return capped;
+  }
+
+  return normalized;
 }

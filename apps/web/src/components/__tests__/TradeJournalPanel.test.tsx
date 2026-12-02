@@ -145,7 +145,7 @@ describe('TradeJournalPanel', () => {
   it('collapses consecutive strategy milestones into 1 expandable row and shows details on click', async () => {
     const summary: JournalSummary = {
       trades: [
-        makeTrade({ id: 't-new', opened_at: Date.parse('2026-12-02T14:30:00Z'), closed_at: Date.parse('2026-12-02T14:35:00Z') }),
+        makeTrade({ id: 't-new', opened_at: Date.parse('2026-12-02T17:40:00Z'), closed_at: Date.parse('2026-12-02T17:45:00Z') }),
         makeTrade({ id: 't-old', opened_at: Date.parse('2026-11-26T20:00:00Z'), closed_at: Date.parse('2026-11-26T20:05:00Z') }),
       ],
       totalTrades: 2,
@@ -167,8 +167,8 @@ describe('TradeJournalPanel', () => {
 
     const milestoneRows = container.querySelectorAll('[data-testid="strategy-milestone-row"]');
     expect(milestoneRows.length).toBe(1);
-    expect(milestoneRows[0].textContent).toContain('v2.1–v2.22');
-    expect(milestoneRows[0].textContent).toContain('18 sistem dəyişikliyi');
+    expect(milestoneRows[0].textContent).toContain('v2.1–v2.23');
+    expect(milestoneRows[0].textContent).toContain('19 sistem dəyişikliyi');
     expect(milestoneRows[0].textContent).not.toContain('Fee-aware Trailing Stop');
 
     await act(async () => {

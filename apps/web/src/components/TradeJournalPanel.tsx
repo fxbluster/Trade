@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.23',
+    timestampMs: Date.parse('2026-12-02T17:30:00Z'),
+    timeLabel: '21:30',
+    summary: 'Mikrostruktur & Dayanıqlılıq: VPIN zəhərli axın vetosu, Delta-OFI, Kyle λ icra tənzimləməsi, 8-faktorlu FundingArbitrage (5%), 2-hallı YZ volatillik rejimi, L2 dərinlikli kağız icra, 8s funding və WFA/Upcomers $50K Monte Carlo auditi',
+  },
+  {
     version: 'v2.22',
     timestampMs: Date.parse('2026-12-02T14:20:00Z'),
     timeLabel: '18:20',

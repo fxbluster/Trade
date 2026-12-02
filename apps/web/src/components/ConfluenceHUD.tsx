@@ -25,6 +25,7 @@ export const PILLAR_METADATA: Record<
   ORDER_FLOW_L2: { name: 'Order Flow L2', weight: '12.5%', icon: BarChart3 },
   LIQ_CLUSTERS: { name: 'Liq Clusters', weight: '7.5%', icon: Magnet },
   MOMENTUM_RVOL: { name: 'Momentum & rVol', weight: '10%', icon: Activity },
+  FUNDING_ARBITRAGE: { name: 'Funding Arb', weight: '5%', icon: Zap },
   SENTIMENT_MACRO: { name: 'Macro Sentiment', weight: '15%', icon: Newspaper },
 };
 

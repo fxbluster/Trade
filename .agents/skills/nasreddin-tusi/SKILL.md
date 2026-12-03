@@ -48,8 +48,11 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
    * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
 
 ### Mərhələ 3 — Ahəng & Final İmtahan (Raund 2: Çempion Sintezi)
-1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən qalib xüsusiyyətləri birləşdirib **1 Final Çempion (`Champion`)** yarat (və qonşu parametrlərin sabitliyini — `Plateau` — yoxla ki, təsadüfi pik olmasın).
-2. Çempionu **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
+1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən qalib xüsusiyyətləri birləşdirib **1–2 Finalist** yarat və qonşu parametrlərin sabitliyini (`Plateau`) yoxla ki, təsadüfi pik olmasın.
+2. **Çox-Meyarlı Kəsişmə Sıralaması (`Balanced Ranking`):** Çempionu tək 1 sütuna (`məs. yalnız pPass` və ya `yalnız Qazanc`) görə deyil, bütün sınanmış variantları bu **5 əsas sütunda sıralayıb (`1-ci`, `2-ci`, `3-cü`...) kəsişdirməklə** seç:
+   * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
+   * Bütün 5 sütunda ən yaxşı orta sıranı tutan (tək birini qurban vermədən balanslı yüksələn) variant **Çempion** elan olunur!
+3. Çempionu **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
    1. **Son `6–10 saat` Incident Replay** (canlı Binance Futures datası)
    2. **30 Gün Full-Matrix** (`SOL, BTC, ETH, XRP`, `Maker GTX 2bps`)
    3. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.25`, `decayRatio >= 0.60`, bütün 4 coin balanslı)
@@ -64,7 +67,7 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
 ### 🔭 Nəsrəddin Tusi — Fərziyyə Turniri Raporu
 
 * **Hədəflənən Problem:** [Məs: MDD P95-i $2,000 altına salmaq / BTC PF-i yüksəltmək]
-* **Turnir Cədvəli (Baza vs Variantlar vs Çempion):**
+* **Turnir Cədvəli (Baza + Raund 1 + Raund 2 + Qonşu Sabitlik Variantlarının HAMISI — heç bir sınanan variantı gizlətmə!):**
   | Variant | 6s Incident | 30g PF | 30g Qazanc | OOS (Son 10g) PF | Stres-Test PF | MDD P95 | Keçid (`pPass`) |
   | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
   | **Baza (`Current`)** | ... | ... | ... | ... | ... | ... | ... |

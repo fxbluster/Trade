@@ -166,22 +166,23 @@ describe('TradeJournalPanel', () => {
     });
 
     const milestoneRows = container.querySelectorAll('[data-testid="strategy-milestone-row"]');
-    expect(milestoneRows.length).toBe(1);
-    expect(milestoneRows[0].textContent).toContain('v2.1–v2.3');
-    expect(milestoneRows[0].textContent).toContain('19 sistem dəyişikliyi');
-    expect(milestoneRows[0].textContent).not.toContain('Fee-aware Trailing Stop');
+    expect(milestoneRows.length).toBe(2);
+    expect(milestoneRows[0].textContent).toContain('v2.4');
+    expect(milestoneRows[1].textContent).toContain('v2.1–v2.3');
+    expect(milestoneRows[1].textContent).toContain('19 sistem dəyişikliyi');
+    expect(milestoneRows[1].textContent).not.toContain('Fee-aware Trailing Stop');
 
     await act(async () => {
-      (milestoneRows[0] as HTMLElement).click();
+      (milestoneRows[1] as HTMLElement).click();
     });
 
-    expect(milestoneRows[0].textContent).toContain('Fee-aware Trailing Stop');
-    expect(milestoneRows[0].textContent).toContain('ARCH-10..12');
-    expect(milestoneRows[0].textContent).toContain('ARCH-13..15');
-    expect(milestoneRows[0].textContent).toContain('ARCH-16..18');
-    expect(milestoneRows[0].textContent).toContain('DEF-01..06');
-    expect(milestoneRows[0].textContent).toContain('DEF-07..16');
-    expect(milestoneRows[0].textContent).toContain('DEF-17..19');
+    expect(milestoneRows[1].textContent).toContain('Fee-aware Trailing Stop');
+    expect(milestoneRows[1].textContent).toContain('ARCH-10..12');
+    expect(milestoneRows[1].textContent).toContain('ARCH-13..15');
+    expect(milestoneRows[1].textContent).toContain('ARCH-16..18');
+    expect(milestoneRows[1].textContent).toContain('DEF-01..06');
+    expect(milestoneRows[1].textContent).toContain('DEF-07..16');
+    expect(milestoneRows[1].textContent).toContain('DEF-17..19');
   });
 
   it('opens TradeReplayModal with historical candles when clicking trade-replay-btn', async () => {

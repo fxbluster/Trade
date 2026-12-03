@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.4',
+    timestampMs: Date.parse('2026-12-03T16:37:00Z'),
+    timeLabel: '20:37',
+    summary: 'Kronos 30d-WFA Kalibrasiyası (PF 1.556): 1.5:1 R:R (2.0x ATR SL / 3.0x ATR TP1), FundingArbitrage (0.004%/0.015%), LIQ_CLUSTERS sweep korreksiyası və 15m CVD udulması',
+  },
+  {
     version: 'v2.3',
     timestampMs: Date.parse('2026-12-02T17:45:00Z'),
     timeLabel: '21:45',

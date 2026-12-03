@@ -1,0 +1,66 @@
+---
+name: nasreddin-tusi
+description: Use when running an automated, anti-overfitting Kronos Hypothesis Tournament ("Nəsrəddin Tusi" cycle) that diagnoses weak spots, branches into 2-3 competing test variants (capped at 2 rounds), synthesizes the winning traits into one Champion, stress-tests it (6h incident, 30d OOS WFA, Adverse Selection, Upcomers $50K MC), logs everything to Quant Memory, and presents a clear approval report before any live deployment.
+---
+
+# Nəsrəddin Tusi — Kvant Fərziyyə Turniri & Təkamül Sikli (TradeOS-v2)
+
+## 0. Məcburi Yaddaş Yoxlaması (Hər Turnirdən ƏVVƏL)
+
+Turnirə başlamazdan **ƏVVƏL** mütləq oxu:
+1. `.agents/quant-memory/IDEAL_STATE.md` — Cari vəziyyət (`Current State`) vs İdeal Hədəf (`Ideal State`).
+2. `.agents/quant-memory/LEARNINGS.md` — Sübut olunmuş anti-pattern-lər (söndürülmüş zərərli funksiyaları təkrar aktiv etmə!).
+3. `.agents/quant-memory/EXPERIMENTS.jsonl` — Bütün əvvəlki eksperimentlərin tarixçəsi.
+
+---
+
+## 1. Missiyan və Sərt Qaydalar
+
+Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Mühərrikisən**.
+* **Canlıya Toxunmaq Qadağandır:** Turnir ərzində **yalnız simulyasiya/test skriptlərində** (`scratch/`) işləyirsən. Canlı `apps/server` koduna heç vaxt istifadəçinin təsdiqi olmadan toxunma!
+* **Sonsuz Döngə Qadağası (`Anti-Explosion Cap`):** Maksimum **2 Raund** və cəmi maksimum **6 Variant** test et. Sonsuz şaxələnmə `Overfitting` (keçmişi əzbərləmə) yaradır.
+* **Zero-Glazing:** Rəqəmləri yumşaltma; bazanı (`Current State`) keçə bilməyən variantı dərhal `REJECTED` elan et.
+
+---
+
+## 2. 4-Mərhələli "Nəsrəddin Tusi" Turnir Protokolu
+
+### Mərhələ 1 — Diaqnostika (Zəif Nöqtəni Tap)
+1. Baza (`Current State`, `IDEAL_STATE.md`) üzrə Kronos `30d` Full-Matrix + `6–10h` Incident Replay nəticəsini yoxla.
+2. Ən zəif 1–2 problemi faktlarla müəyyən et (məsələn: *"BTCUSDT PF 1.14 ilə geri qalır"*, *"MDD P95 = $2,554 > $2,000"*, və ya *"qaçırılan böyük hərəkətlər"*).
+
+### Mərhələ 2 — Şaxələnmə (Raund 1: 2–3 Variant Yarışır)
+1. Diaqnoza əsasən **2–3 konkret, məntiqli test variantı** qur (hər dəfə cəmi 1–2 dəyişən fərqli olsun ki, səbəb-nəticə aydın görünsün):
+   * Məsələn: `Variant A (Dinamik Risk / Konfluensiya Çəkisi)`, `Variant B (Hissəli TP1/TP2 + Breakeven)`, `Variant C (Simvol-spesifik filtr)`.
+2. Hər variantı **eyni anda iki bölünmüş pəncərədə** sına:
+   * **In-Sample (`IS`, Gün 1–20):** Variant burada yaxşılaşdımı?
+   * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
+
+### Mərhələ 3 — Ahəng & Final İmtahan (Raund 2: Çempion Sintezi)
+1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən qalib xüsusiyyətləri birləşdirib **1 Final Çempion (`Champion`)** yarat (və qonşu parametrlərin sabitliyini — `Plateau` — yoxla ki, təsadüfi pik olmasın).
+2. Çempionu **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
+   1. **Son `6–10 saat` Incident Replay** (canlı Binance Futures datası)
+   2. **30 Gün Full-Matrix** (`SOL, BTC, ETH, XRP`, `Maker GTX 2bps`)
+   3. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.25`, `decayRatio >= 0.60`, bütün 4 coin balanslı)
+   4. **Adverse Selection & Hybrid Stres-Test** (`15%` qazanc qaçsa + `4.5 bps` komissiyada `PF >= 1.20`)
+   5. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
+
+### Mərhələ 4 — Yaddaşa Yaz & İstifadəçiyə Rapor Ver
+1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) `.agents/quant-memory/EXPERIMENTS.jsonl` faylına əlavə et.
+2. İstifadəçiyə **sadə Azərbaycan dilində** cədvəllə rapor ver və **təsdiq gözlə**:
+
+```markdown
+### 🔭 Nəsrəddin Tusi — Fərziyyə Turniri Raporu
+
+* **Hədəflənən Problem:** [Məs: MDD P95-i $2,000 altına salmaq / BTC PF-i yüksəltmək]
+* **Turnir Cədvəli (Baza vs Variantlar vs Çempion):**
+  | Variant | 6s Incident | 30g PF | 30g Qazanc | OOS (Son 10g) PF | Stres-Test PF | MDD P95 | Keçid (`pPass`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | **Baza (`Current`)** | ... | ... | ... | ... | ... | ... | ... |
+  | **Variant A** | ... | ... | ... | ... | ... | ... | ... |
+  | **Çempion (`Winner`)** | ... | ... | ... | ... | ... | ... | ... |
+* **Çempionun Fərqi (Sadə Dillə):** [1-2 cümlə]
+* **Turnir Hökmü:** `NO_UPGRADE (Baza daha yaxşıdır)` / `CHAMPION READY — TƏSDİQ GÖZLƏYİR`
+```
+
+3. **Yalnız** istifadəçi `"təsdiq edirəm"` / `"canlıya qoy"` dedikdən sonra kodu dəyişib (`v2.X` olaraq `TradeJournalPanel.tsx` + `IDEAL_STATE.md` yenilənərək) deploy et.

@@ -47,7 +47,7 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
    5. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
 
 ### Mərhələ 4 — Yaddaşa Yaz & İstifadəçiyə Rapor Ver
-1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) **Nizami Gəncəvi** yaddaşına yaz (`L4` `.agents/quant-memory/EXPERIMENTS.jsonl` → `L3` `albums/` → `L2` `L2_CHAPTERS.md` → `L1` `L1_INDEX.md`).
+1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) **Nizami Gəncəvi**-nin **`nasreddin-tusi/` alt qovluğuna** yaz (`nasreddin-tusi/INDEX.md` + `nasreddin-tusi/runs.jsonl` + `EXPERIMENTS.jsonl`). Yalnız təsdiqlənib canlıya deploy olunan Çempion əsas `L1_INDEX.md` və `albums/` bölməsinə əlavə edilir.
 2. İstifadəçiyə **sadə Azərbaycan dilində** cədvəllə rapor ver və **təsdiq gözlə**:
 
 ```markdown

@@ -254,24 +254,29 @@ export async function loadOrFetchFullMatrixDataset(options: {
   days: number;
   refresh?: boolean;
   cacheDir?: string;
+  endDateStr?: string; // inclusive YYYY-MM-DD UTC date (defaults to yesterday)
+  cacheTag?: string;
 }): Promise<FullMatrixDataset> {
   const symbol = options.symbol.toUpperCase();
   const days = Math.max(1, Math.min(30, Math.floor(options.days)));
   const cacheDir =
     options.cacheDir ??
     path.resolve(import.meta.dirname, 'fixtures', 'cache');
-  const cachePath = path.join(cacheDir, `${symbol.toLowerCase()}_${days}d_matrix.json`);
+  const tag = options.cacheTag ?? (options.endDateStr ? `end_${options.endDateStr}` : 'matrix');
+  const cachePath = path.join(cacheDir, `${symbol.toLowerCase()}_${days}d_${tag}.json`);
 
   if (!options.refresh && fs.existsSync(cachePath)) {
     return JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as FullMatrixDataset;
   }
 
   const base = 'https://data.binance.vision/data/futures/um';
-  const todayUtc = Date.UTC(
-    new Date().getUTCFullYear(),
-    new Date().getUTCMonth(),
-    new Date().getUTCDate()
-  );
+  const todayUtc = options.endDateStr
+    ? Date.parse(`${options.endDateStr}T00:00:00Z`) + 86_400_000
+    : Date.UTC(
+        new Date().getUTCFullYear(),
+        new Date().getUTCMonth(),
+        new Date().getUTCDate()
+      );
 
   // Vision daily dumps are published for completed UTC days (yesterday back N days)
   const dateList: string[] = [];

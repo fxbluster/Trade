@@ -6,6 +6,10 @@ import { runWalkForward } from '../quant/robustness/walkForwardRunner.js';
 import { runSensitivitySweep } from '../quant/robustness/sensitivitySweep.js';
 import { runUpcomersMonteCarlo } from '../quant/robustness/upcomersMonteCarlo.js';
 import { runExecutionLatencyAudit } from '../quant/robustness/executionLatencyAudit.js';
+import {
+  loadOrFetchFullMatrixDataset,
+  type FullMatrixBarExtras,
+} from '../quant/robustness/binanceVisionLoader.js';
 
 type AuditMode = 'wfa' | 'mc' | 'sweep' | 'exec';
 const VALID_MODES = new Set<AuditMode>(['wfa', 'mc', 'sweep', 'exec']);
@@ -14,12 +18,18 @@ interface CliArgs {
   modes: AuditMode[];
   symbol: string;
   days: number;
+  fullMatrix: boolean;
+  refresh: boolean;
+  threshold: number;
 }
 
 function parseArgs(argv: string[]): CliArgs {
   let modeRaw = 'wfa,mc,sweep';
   let symbol = 'SOLUSDT';
   let days = 30;
+  let fullMatrix = false;
+  let refresh = false;
+  let threshold = 70;
 
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) {
@@ -28,9 +38,15 @@ function parseArgs(argv: string[]): CliArgs {
       symbol = arg.slice('--symbol='.length).toUpperCase();
     } else if (arg.startsWith('--days=')) {
       days = Number(arg.slice('--days='.length));
+    } else if (arg.startsWith('--threshold=')) {
+      threshold = Number(arg.slice('--threshold='.length));
+    } else if (arg === '--full-matrix') {
+      fullMatrix = true;
+    } else if (arg === '--refresh') {
+      refresh = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: tsx src/scripts/robustnessCli.ts --mode=wfa,mc,sweep,exec --symbol=SOLUSDT --days=30'
+        'Usage: tsx src/scripts/robustnessCli.ts --mode=wfa,mc,sweep,exec --symbol=SOLUSDT --days=30 [--full-matrix] [--refresh] [--threshold=70]'
       );
       process.exit(0);
     } else {
@@ -51,7 +67,7 @@ function parseArgs(argv: string[]): CliArgs {
     throw new Error(`Invalid --days value "${days}". Must be a positive number.`);
   }
 
-  return { modes, symbol, days };
+  return { modes, symbol, days, fullMatrix, refresh, threshold };
 }
 
 function loadFixture(symbol: string): KlineCandle[] {
@@ -67,24 +83,53 @@ function loadFixture(symbol: string): KlineCandle[] {
   return JSON.parse(fs.readFileSync(fixturePath, 'utf-8')) as KlineCandle[];
 }
 
-function main(): void {
+async function main(): Promise<void> {
   try {
-    const { modes, symbol, days } = parseArgs(process.argv.slice(2));
-    const allCandles = loadFixture(symbol);
-    const maxBars = Math.min(allCandles.length, days * 96);
-    const candles = allCandles.slice(-maxBars);
+    const { modes, symbol, days, fullMatrix, refresh, threshold } = parseArgs(process.argv.slice(2));
+    let candles: KlineCandle[];
+    let matrixExtras: Record<string, FullMatrixBarExtras> | undefined;
+
+    if (fullMatrix) {
+      const ds = await loadOrFetchFullMatrixDataset({ symbol, days, refresh });
+      candles = ds.candles15m;
+      matrixExtras = ds.extrasByBarTime;
+    } else {
+      const allCandles = loadFixture(symbol);
+      const maxBars = Math.min(allCandles.length, days * 96);
+      candles = allCandles.slice(-maxBars);
+    }
 
     const output: Record<string, unknown> = {
+      engine: 'Kronos',
       symbol,
       days,
+      fullMatrix,
+      threshold,
       candleCount: candles.length,
       modes,
     };
 
-    const needsReplay = modes.includes('mc');
+    const needsReplay = modes.includes('mc') || fullMatrix;
     const replay = needsReplay
-      ? runKlineReplay({ symbol, candles15m: candles, consensusThreshold: 65 })
+      ? runKlineReplay({
+          symbol,
+          candles15m: candles,
+          consensusThreshold: fullMatrix ? threshold : 65,
+          ...(matrixExtras ? { matrixExtras } : {}),
+        })
       : null;
+
+    if (fullMatrix && replay) {
+      output.fullMatrixReplay = {
+        totalTrades: replay.totalTrades,
+        winRate: replay.winRate,
+        profitFactor: replay.profitFactor,
+        netPnlUsd: replay.netPnlUsd,
+        maxDrawdownUsd: replay.maxDrawdownUsd,
+        fullMatrixActive: replay.fullMatrixActive,
+        vpinBypassed: replay.vpinBypassed,
+      };
+    }
 
     if (modes.includes('wfa')) {
       output.wfa = runWalkForward({ symbol, candles15m: candles });
@@ -116,4 +161,4 @@ function main(): void {
   }
 }
 
-main();
+void main();

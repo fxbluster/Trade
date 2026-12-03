@@ -23,3 +23,5 @@ bin/
 *.log
 .DS_Store
 Thumbs.db
+
+apps/server/src/quant/robustness/fixtures/cache/

@@ -7,6 +7,8 @@ import {
 import { ConfluenceEngine } from '../confluenceEngine.js';
 import { calculateIndicators } from '../indicators.js';
 import { NoiseBandEngine } from '../noiseBandEngine.js';
+import { CvdEngine } from '../cvd.js';
+import type { FullMatrixBarExtras } from './binanceVisionLoader.js';
 
 export interface ReplayTrade {
   id: string;
@@ -39,6 +41,7 @@ export interface KlineReplayConfig {
   accountRiskUsd?: number;
   leverage?: number;
   warmupBars?: number;
+  matrixExtras?: Record<string, FullMatrixBarExtras>;
 }
 
 export interface KlineReplayResult {
@@ -51,6 +54,7 @@ export interface KlineReplayResult {
   maxDrawdownUsd: number;
   netPnlUsd: number;
   vpinBypassed: boolean;
+  fullMatrixActive: boolean;
   slFirstTieBreakEnforced: boolean;
 }
 
@@ -291,10 +295,14 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
     accountRiskUsd = 250,
     leverage = 10,
     warmupBars = 60,
+    matrixExtras,
   } = config;
 
+  const fullMatrixActive = Boolean(matrixExtras && Object.keys(matrixExtras).length > 0);
   const prevVpinGate = process.env.ENABLE_VPIN_GATE;
-  process.env.ENABLE_VPIN_GATE = 'false';
+  if (!fullMatrixActive) {
+    process.env.ENABLE_VPIN_GATE = 'false';
+  }
 
   try {
     const candles1h =
@@ -306,6 +314,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
     );
     const engine = new ConfluenceEngine({ noiseBandEngine: noiseEngine });
     engine.setConsensusThreshold(consensusThreshold);
+    const cvdEngine = fullMatrixActive ? new CvdEngine(symbol) : null;
 
     const trades: ReplayTrade[] = [];
     let openTrade: {
@@ -341,6 +350,23 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       engine.mtfManager.updateCandle(symbol, '15m', bar);
       if (i >= 20) {
         engine.smcEngine.onCandleClosed(symbol, '15m', candles15m.slice(Math.max(0, i - 100), i + 1));
+      }
+
+      const barExtra = fullMatrixActive ? matrixExtras![String(barTimeMs)] : undefined;
+      if (barExtra && cvdEngine) {
+        for (const s of barExtra.slices1m) {
+          if (s.buyQty > 0) {
+            cvdEngine.processTrade({ p: s.p, q: s.buyQty, m: false, T: s.t });
+            engine.orderFlowEngine.processTrade(s.buyQty, false, s.t, s.p);
+          }
+          if (s.sellQty > 0) {
+            cvdEngine.processTrade({ p: s.p, q: s.sellQty, m: true, T: s.t });
+            engine.orderFlowEngine.processTrade(s.sellQty, true, s.t, s.p);
+          }
+        }
+        if (barExtra.bids.length > 0 || barExtra.asks.length > 0) {
+          engine.orderFlowEngine.updateDepth(barExtra.bids, barExtra.asks);
+        }
       }
 
       if (openTrade) {
@@ -407,13 +433,12 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       }
       const vwap = vwapDen > 0 ? vwapNum / vwapDen : bar.close;
 
-      // Neutralize non-kline fields (depth, fundingRate, spotPrice)
       const snapshot = engine.evaluate({
         symbol,
         currentPrice: bar.close,
         indicators: ind15m,
         indicators15m: ind15m,
-        cvd: null,
+        cvd: cvdEngine ? cvdEngine.getSnapshot() : null,
         recentHigh,
         recentLow,
         candle15m: bar,
@@ -421,9 +446,9 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
         candles: windowSlice,
         vwap,
         timestamp: barTimeMs,
-        depth: undefined,
-        fundingRate: undefined,
-        spotPrice: undefined,
+        depth: fullMatrixActive ? engine.orderFlowEngine.getDepth() : undefined,
+        fundingRate: barExtra?.fundingRate,
+        spotPrice: fullMatrixActive ? bar.close : undefined,
       });
 
       const rsi = ind15m.rsi14;
@@ -513,7 +538,8 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       symbol,
       trades,
       ...metrics,
-      vpinBypassed: true,
+      vpinBypassed: !fullMatrixActive,
+      fullMatrixActive,
       slFirstTieBreakEnforced: true,
     };
   } finally {

@@ -145,4 +145,44 @@ describe('Task 5: Offline Robustness & Upcomers $50K Monte Carlo Harness', () =>
     expect(report.rttP95Ms).toBe(120);
     expect(report.avgSlippageBps).toBeCloseTo(3.5, 1);
   });
+
+  it('parses Binance Vision bookDepth CSV and runs Full-Matrix 8-pillar replay with VPIN active', async () => {
+    const { parseBookDepthCsv, convertBookDepthToLevels } = await import(
+      '../robustness/binanceVisionLoader.js'
+    );
+    const csv = [
+      'timestamp,percentage,depth,notional',
+      '2026-12-01 00:00:02,-1.00,200,14000',
+      '2026-12-01 00:00:02,-0.20,50,3500',
+      '2026-12-01 00:00:02,0.20,40,2800',
+      '2026-12-01 00:00:02,1.00,180,12600',
+    ].join('\n');
+    const snaps = parseBookDepthCsv(csv);
+    expect(snaps.length).toBe(1);
+    const { bids, asks } = convertBookDepthToLevels(snaps[0]!, 100);
+    expect(bids.length).toBe(2);
+    expect(asks.length).toBe(2);
+    expect(bids[0]![1]).toBe(50);
+    expect(bids[1]![1]).toBe(150);
+
+    const sample = loadSolFixture().slice(0, 80);
+    const matrixExtras: Record<string, any> = {};
+    for (const c of sample) {
+      const t = c.time > 1e11 ? c.time : c.time * 1000;
+      matrixExtras[String(t)] = {
+        barTimeMs: t,
+        slices1m: [{ t, p: c.close, buyQty: 100, sellQty: 80 }],
+        bids,
+        asks,
+        fundingRate: 0.0001,
+      };
+    }
+    const res = runKlineReplay({
+      symbol: 'SOLUSDT',
+      candles15m: sample,
+      matrixExtras,
+    });
+    expect(res.fullMatrixActive).toBe(true);
+    expect(res.vpinBypassed).toBe(false);
+  });
 });

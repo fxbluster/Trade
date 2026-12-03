@@ -7,7 +7,8 @@
     "build": "tsc && node -e \"require('fs').mkdirSync('dist/db',{recursive:true});require('fs').copyFileSync('src/db/schema.sql','dist/db/schema.sql');\"",
     "start": "node dist/index.js",
     "test": "vitest run",
-    "audit:robustness": "tsx src/scripts/robustnessCli.ts"
+    "audit:robustness": "tsx src/scripts/robustnessCli.ts",
+    "kronos": "tsx src/scripts/robustnessCli.ts"
   },
   "dependencies": {
     "@tradeos/shared": "2.0.0",

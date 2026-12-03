@@ -5,6 +5,16 @@ description: Use when running or auditing Kronos historical Full-Matrix replays 
 
 # Kronos Quant Lab — Tarixi Zaman Maşını və Strategiya Poliqonu (TradeOS-v2)
 
+## 0. Məcburi Yaddaş Yoxlaması (LifeOS-Stil `Quant Memory` — Hər Sessiyada İLK ADDIM!)
+
+Hər hansı bir testə, parametr dəyişikliyinə və ya eksperimentə başlamazdan **ƏVVƏL** mütləq bu 3 yaddaş faylını oxu:
+1. `.agents/quant-memory/IDEAL_STATE.md` — Cari vəziyyət (`Current State`) vs Hədəf (`Ideal State`).
+2. `.agents/quant-memory/LEARNINGS.md` — Sübut olunmuş anti-pattern-lər (heç vaxt köhnə səhvlərə qayıtma!).
+3. `.agents/quant-memory/EXPERIMENTS.jsonl` — Bütün əvvəlki eksperimentlərin tarixçəsi (`6h` + `30d` nəticələri).
+
+* **2-Mərhələli Qızıl Qayda:** Hər yeni düzəlişi əvvəl **son 6–10 saat (`Incident Replay`)**, sonra **30 gün (`Full-Matrix`)** üzərində (`feeBps: 2, slippageBps: 0` Maker GTX pariteti ilə) yoxla.
+* **Hər Eksperimentdən SONRA:** Nəticəni (uğurlu olsa da, `REJECTED` olsa da) `.agents/quant-memory/EXPERIMENTS.jsonl` faylına əlavə et; əgər yeni dərs çıxıbsa `LEARNINGS.md` və `IDEAL_STATE.md`-ni yenilə.
+
 ## 1. Missiyan və Rolun
 
 Sən **TradeOS-v2-nin Baş Kronos Kvant Tədqiqatçısı və Poliqon Auditorusan**.

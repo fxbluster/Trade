@@ -25,6 +25,38 @@ export interface ReplayTrade {
   pnlUsd: number;
   feesUsd: number;
   exitReason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'END_OF_DATA';
+  telemetry?: {
+    compositeScore: number;
+    macroRegime: string;
+    vpin?: number;
+    fundingRate?: number;
+    pillars: Array<{ id: string; bias: string; score: number }>;
+    mgsTopFactors: Array<{ id: string; bias: string; effectiveWeight: number }>;
+  };
+}
+
+export interface KronosPillarScorecard {
+  pillarId: string;
+  activeVotes: number;
+  truePositives: number;
+  falsePositives: number;
+  hitRatePct: number;
+  avgForward1hPct: number;
+}
+
+export interface KronosBlockedCounterfactual {
+  totalBlockedSetups: number;
+  savedFromSlCount: number;
+  missedTp1Count: number;
+  capitalSavedUsd: number;
+  missedProfitUsd: number;
+}
+
+export interface KronosAuditSummary {
+  totalBarsEvaluated: number;
+  blockedCounts: Record<string, number>;
+  pillarScorecard: KronosPillarScorecard[];
+  blockedCounterfactual: KronosBlockedCounterfactual;
 }
 
 export interface KlineReplayConfig {
@@ -56,6 +88,7 @@ export interface KlineReplayResult {
   vpinBypassed: boolean;
   fullMatrixActive: boolean;
   slFirstTieBreakEnforced: boolean;
+  auditSummary: KronosAuditSummary;
 }
 
 export interface SlTpGeometryParams {
@@ -317,6 +350,20 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
     const cvdEngine = fullMatrixActive ? new CvdEngine(symbol) : null;
 
     const trades: ReplayTrade[] = [];
+    const blockedCounts: Record<string, number> = {};
+    const pillarStats = new Map<
+      string,
+      { activeVotes: number; truePositives: number; falsePositives: number; sumFwdPct: number }
+    >();
+    const blockedCounterfactual: KronosBlockedCounterfactual = {
+      totalBlockedSetups: 0,
+      savedFromSlCount: 0,
+      missedTp1Count: 0,
+      capitalSavedUsd: 0,
+      missedProfitUsd: 0,
+    };
+    let totalBarsEvaluated = 0;
+
     let openTrade: {
       id: string;
       side: TradeSide;
@@ -326,6 +373,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       tp1: number;
       tp2: number;
       qty: number;
+      telemetry?: ReplayTrade['telemetry'];
     } | null = null;
 
     const costRatePerSide = (feeBps + slippageBps) / 10_000;
@@ -407,6 +455,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
             pnlUsd,
             feesUsd: Number(feesUsd.toFixed(2)),
             exitReason: exitCheck.exitReason,
+            ...(openTrade.telemetry ? { telemetry: openTrade.telemetry } : {}),
           });
           openTrade = null;
         }
@@ -458,6 +507,81 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       const isBlocked = Boolean(
         snapshot.blockReason || snapshot.macroVetoActive || snapshot.noiseBandActive || snapshot.eventBlackoutActive
       );
+
+      totalBarsEvaluated++;
+      // Track 4-bar (1h) forward pillar hit-rates
+      const fwdBar = candles15m[Math.min(candles15m.length - 1, i + 4)];
+      if (fwdBar && i + 4 < candles15m.length && bar.close > 0) {
+        const fwdPct = ((fwdBar.close - bar.close) / bar.close) * 100;
+        for (const p of snapshot.pillars) {
+          if (p.bias === 'NEUTRAL') continue;
+          let st = pillarStats.get(p.id);
+          if (!st) {
+            st = { activeVotes: 0, truePositives: 0, falsePositives: 0, sumFwdPct: 0 };
+            pillarStats.set(p.id, st);
+          }
+          st.activeVotes++;
+          const aligned = p.bias === 'BULLISH' ? fwdPct > 0 : fwdPct < 0;
+          if (aligned) st.truePositives++;
+          else st.falsePositives++;
+          st.sumFwdPct += p.bias === 'BULLISH' ? fwdPct : -fwdPct;
+        }
+      }
+
+      if (isBlocked) {
+        const reasonKey = snapshot.blockReason
+          ?? (snapshot.noiseBandActive ? 'BLOCKED_NOISE_BAND' : snapshot.macroVetoActive ? 'MACRO_VETO' : 'BLOCKED_EVENT');
+        blockedCounts[reasonKey] = (blockedCounts[reasonKey] ?? 0) + 1;
+
+        const cfBias =
+          snapshot.consensusBias !== 'NEUTRAL'
+            ? snapshot.consensusBias
+            : snapshot.recommendedAction === 'BUY' || snapshot.recommendedAction === 'STRONG_BUY'
+              ? 'BULLISH'
+              : snapshot.recommendedAction === 'SELL' || snapshot.recommendedAction === 'STRONG_SELL'
+                ? 'BEARISH'
+                : 'NEUTRAL';
+        if (snapshot.compositeScore >= 60 && cfBias !== 'NEUTRAL') {
+          blockedCounterfactual.totalBlockedSetups++;
+          const cfSide: TradeSide = cfBias === 'BULLISH' ? 'BUY' : 'SELL';
+          const cfAtr = ind15m.atr14 ?? bar.close * minSlPct;
+          const cfLevels = computeReplaySlTpLevels({
+            anchorPrice: bar.close,
+            side: cfSide,
+            atr: cfAtr,
+            leverage,
+            minSlPct,
+            snapshot,
+          });
+          const cfQty = (accountRiskUsd * leverage) / Math.max(1e-8, bar.close);
+          for (let k = i + 1; k <= Math.min(candles15m.length - 1, i + 8); k++) {
+            const cfExit = resolveIntraBarExit({
+              side: cfSide,
+              bar: candles15m[k]!,
+              stopLoss: cfLevels.stopLoss,
+              tp1: cfLevels.tp1,
+              tp2: cfLevels.tp2,
+            });
+            if (cfExit.hit && cfExit.exitReason) {
+              if (cfExit.exitReason === 'STOP_LOSS') {
+                blockedCounterfactual.savedFromSlCount++;
+                blockedCounterfactual.capitalSavedUsd += Number(
+                  (Math.abs(bar.close - cfLevels.stopLoss) * cfQty).toFixed(2)
+                );
+              } else {
+                blockedCounterfactual.missedTp1Count++;
+                blockedCounterfactual.missedProfitUsd += Number(
+                  (Math.abs(cfLevels.tp1 - bar.close) * cfQty).toFixed(2)
+                );
+              }
+              break;
+            }
+          }
+        }
+      } else if (snapshot.compositeScore < consensusThreshold) {
+        blockedCounts['SUB_THRESHOLD'] = (blockedCounts['SUB_THRESHOLD'] ?? 0) + 1;
+      }
+
       let side: TradeSide | null = null;
       if (!isBlocked && snapshot.compositeScore >= consensusThreshold) {
         if (snapshot.consensusBias === 'BULLISH' && rsiAllowsBuy) {
@@ -499,6 +623,22 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           tp1,
           tp2,
           qty,
+          telemetry: {
+            compositeScore: snapshot.compositeScore,
+            macroRegime: snapshot.macroRegime,
+            ...(fullMatrixActive ? { vpin: engine.orderFlowEngine.getMicrostructureMetrics().vpin } : {}),
+            ...(barExtra?.fundingRate !== undefined ? { fundingRate: barExtra.fundingRate } : {}),
+            pillars: snapshot.pillars.map((p) => ({ id: p.id, bias: p.bias, score: p.score })),
+            mgsTopFactors: (snapshot.telemetryEvent?.activeFactors ?? [])
+              .slice()
+              .sort((a, b) => b.effectiveWeight - a.effectiveWeight)
+              .slice(0, 4)
+              .map((f) => ({
+                id: f.factorId,
+                bias: f.bias,
+                effectiveWeight: Number(f.effectiveWeight.toFixed(3)),
+              })),
+          },
         };
       }
     }
@@ -533,6 +673,17 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       });
     }
 
+    const pillarScorecard: KronosPillarScorecard[] = Array.from(pillarStats.entries()).map(
+      ([pillarId, st]) => ({
+        pillarId,
+        activeVotes: st.activeVotes,
+        truePositives: st.truePositives,
+        falsePositives: st.falsePositives,
+        hitRatePct: st.activeVotes > 0 ? Number(((st.truePositives / st.activeVotes) * 100).toFixed(1)) : 0,
+        avgForward1hPct: st.activeVotes > 0 ? Number((st.sumFwdPct / st.activeVotes).toFixed(3)) : 0,
+      })
+    );
+
     const metrics = computeReplayMetrics(trades);
     return {
       symbol,
@@ -541,6 +692,16 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       vpinBypassed: !fullMatrixActive,
       fullMatrixActive,
       slFirstTieBreakEnforced: true,
+      auditSummary: {
+        totalBarsEvaluated,
+        blockedCounts,
+        pillarScorecard,
+        blockedCounterfactual: {
+          ...blockedCounterfactual,
+          capitalSavedUsd: Number(blockedCounterfactual.capitalSavedUsd.toFixed(2)),
+          missedProfitUsd: Number(blockedCounterfactual.missedProfitUsd.toFixed(2)),
+        },
+      },
     };
   } finally {
     if (prevVpinGate === undefined) {

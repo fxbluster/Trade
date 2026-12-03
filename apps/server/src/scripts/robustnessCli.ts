@@ -128,6 +128,8 @@ async function main(): Promise<void> {
         maxDrawdownUsd: replay.maxDrawdownUsd,
         fullMatrixActive: replay.fullMatrixActive,
         vpinBypassed: replay.vpinBypassed,
+        auditSummary: replay.auditSummary,
+        trades: replay.trades,
       };
     }
 

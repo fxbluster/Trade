@@ -184,5 +184,7 @@ describe('Task 5: Offline Robustness & Upcomers $50K Monte Carlo Harness', () =>
     });
     expect(res.fullMatrixActive).toBe(true);
     expect(res.vpinBypassed).toBe(false);
+    expect(res.auditSummary.totalBarsEvaluated).toBeGreaterThan(0);
+    expect(Array.isArray(res.auditSummary.pillarScorecard)).toBe(true);
   });
 });

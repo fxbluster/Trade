@@ -40,19 +40,21 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
 1. Baza (`Current State`, `IDEAL_STATE.md`) üzrə Kronos `30d` Full-Matrix + `6–10h` Incident Replay nəticəsini yoxla.
 2. Ən zəif 1–2 problemi faktlarla müəyyən et (məsələn: *"BTCUSDT PF 1.14 ilə geri qalır"*, *"MDD P95 = $2,554 > $2,000"*, və ya *"qaçırılan böyük hərəkətlər"*).
 
-### Mərhələ 2 — Şaxələnmə (Raund 1: 2–3 Variant Yarışır)
-1. Diaqnoza əsasən **2–3 konkret, məntiqli test variantı** qur (hər dəfə cəmi 1–2 dəyişən fərqli olsun ki, səbəb-nəticə aydın görünsün):
-   * Məsələn: `Variant A (Dinamik Risk / Konfluensiya Çəkisi)`, `Variant B (Hissəli TP1/TP2 + Breakeven)`, `Variant C (Simvol-spesifik filtr)`.
+### Mərhələ 2 — Şaxələnmə (Raund 1: 3 Fərqli Oxdan 3–4 Variant Yarışır)
+1. Diaqnoza əsasən tək bir xırda ayarla kifayətlənmə — **3 fərqli oxdan** kreativ, məntiqli variantlar qur (Rejim B-də istifadəçinin şərtini mərkəzə qoy):
+   * **Ox 1 (Siqnal / Giriş):** Məsələn, zəif coin (`BTC`) üçün filtr, `OrderFlow / BookDepth` əlavəsi və ya giriş həddi.
+   * **Ox 2 (Çıxış / Qoruma):** Məsələn, `Breakeven`, `Trailing Stop` və ya `Time-Decay` müddəti.
+   * **Ox 3 (Kapital / Mövqe Sayı):** Məsələn, `Dinamik Risk` və ya `1 mövqe vs 2–4 mövqe`.
 2. Hər variantı **eyni anda iki bölünmüş pəncərədə** sına:
    * **In-Sample (`IS`, Gün 1–20):** Variant burada yaxşılaşdımı?
    * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
 
-### Mərhələ 3 — Ahəng & Final İmtahan (Raund 2: Çempion Sintezi)
-1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən qalib xüsusiyyətləri birləşdirib **1–2 Finalist** yarat və qonşu parametrlərin sabitliyini (`Plateau`) yoxla ki, təsadüfi pik olmasın.
+### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2)
+1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–3` Hibrid variant)** və qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
 2. **Çox-Meyarlı Kəsişmə Sıralaması (`Balanced Ranking`):** Çempionu tək 1 sütuna (`məs. yalnız pPass` və ya `yalnız Qazanc`) görə deyil, bütün sınanmış variantları bu **5 əsas sütunda sıralayıb (`1-ci`, `2-ci`, `3-cü`...) kəsişdirməklə** seç:
    * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
    * Bütün 5 sütunda ən yaxşı orta sıranı tutan (tək birini qurban vermədən balanslı yüksələn) variant **Çempion** elan olunur!
-3. Çempionu **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
+3. Çempionu (və Top 3-ü) **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
    1. **Son `6–10 saat` Incident Replay** (canlı Binance Futures datası)
    2. **30 Gün Full-Matrix** (`SOL, BTC, ETH, XRP`, `Maker GTX 2bps`)
    3. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.25`, `decayRatio >= 0.60`, bütün 4 coin balanslı)

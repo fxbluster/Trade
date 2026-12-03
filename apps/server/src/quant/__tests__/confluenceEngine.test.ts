@@ -331,6 +331,21 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(snap.consensusBias).toBe('BULLISH');
     });
 
+    it('[v2.6] blocks counter-trend SELL into an active >= +1.2% 15m squeeze candle with COUNTER_IMPULSE_GUARD', () => {
+      const snap = engine.evaluate({
+        symbol: 'ETHUSDT',
+        currentPrice: 1618,
+        indicators: createMockIndicators({ atr14: 12 }),
+        cvd: createMockCvd({ openInterestUsd: 20_000_000 }),
+        recentHigh: 1620,
+        fundingRate: 0.0001,
+        candle15m: { time: Date.now(), open: 1570, high: 1619, low: 1569, close: 1618, volume: 10000 },
+      });
+      expect(snap.blockReason).toBe('COUNTER_IMPULSE_GUARD');
+      expect(snap.consensusMet).toBe(false);
+      expect(snap.recommendedAction).toBe('WAIT');
+    });
+
     it('[v2.23] registers FundingArbitrageFactor in SymbolQuantRegistry by default and respects ENABLE_FUNDING_ARBITRAGE=false', async () => {
       const { SymbolQuantRegistry } = await import('../symbolQuantRegistry.js');
       const regDefault = new SymbolQuantRegistry();

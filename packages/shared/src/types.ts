@@ -36,6 +36,7 @@ export type BlockReason =
   | 'BLOCKED_MACRO_DEGRADED'
   | 'BLOCKED_TOXIC_FLOW'
   | 'INSUFFICIENT_FACTOR_CONFLUENCE'
+  | 'COUNTER_IMPULSE_GUARD'
   | 'CYCLE_TERMINAL';
 
 export type AutoPilotState =

@@ -404,11 +404,21 @@ export class ConfluenceEngine {
       baseRecommendedAction === 'STRONG_SELL';
     const counterOrderFlowVeto = false;
     const toxicFlowVeto = false;
-    const effectiveBlockReason: BlockReason | null = blockReason;
+    // [v2.6 / ARCH-01] Anti-Squeeze / Anti-Knife Guard: never fade an active >= 1.2% 15m impulse candle
+    const candleMovePct =
+      data.candle15m && data.candle15m.open > 0
+        ? (currentPrice - data.candle15m.open) / data.candle15m.open
+        : 0;
+    const counterImpulseVeto =
+      (mathBias === 'BEARISH' && candleMovePct >= 0.012) ||
+      (mathBias === 'BULLISH' && candleMovePct <= -0.012);
+    const effectiveBlockReason: BlockReason | null =
+      blockReason ?? (counterImpulseVeto ? 'COUNTER_IMPULSE_GUARD' : null);
 
-    const consensusMet = !eventBlackoutActive && thresholdMet && isActionable;
+    const consensusMet = !eventBlackoutActive && !counterImpulseVeto && thresholdMet && isActionable;
     const consensusBias = consensusMet ? mathBias : 'NEUTRAL';
-    const finalRecommendedAction = eventBlackoutActive ? 'WAIT' : baseRecommendedAction;
+    const finalRecommendedAction =
+      eventBlackoutActive || counterImpulseVeto ? 'WAIT' : baseRecommendedAction;
 
     const factorDetails: FactorDetail[] | undefined = alphaEval?.details;
     const factorOutputs: FactorOutput[] | undefined = alphaEval?.details?.map((d) => ({

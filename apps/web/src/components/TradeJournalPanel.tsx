@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.6',
+    timestampMs: Date.parse('2026-12-03T20:30:00Z'),
+    timeLabel: '00:30',
+    summary: 'Anti-Squeeze Qoruyucusu (COUNTER_IMPULSE_GUARD 1.2%): Aktiv >= 1.2% 15m sıçrayış/çöküş şamının içinə əks girişlər bloklandı (6s incident: PF 1.727 | 30gün: PF 1.470, +$7,012)',
+  },
+  {
     version: 'v2.5',
     timestampMs: Date.parse('2026-12-03T20:10:00Z'),
     timeLabel: '00:10',

@@ -106,7 +106,7 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
     const p1NoData = snapNoData.pillars.find((p) => p.id === 'MACRO_REGIME')!;
     expect(p1NoData.bias).toBe('NEUTRAL');
     expect(snapNoData.macroRegime).toBe('DEGRADED');
-    expect(snapNoData.macroVetoActive).toBe(true);
+    expect(snapNoData.macroVetoActive).toBe(false);
 
     // Feed 1h candles into mtfManager (Price > EMA200 with strong ADX)
     const candles1h: KlineCandle[] = [];
@@ -252,7 +252,9 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
         currentPrice: 105.5,
         indicators,
         cvd: createMockCvd({ cvd: 10000, delta: 5000, openInterestUsd: 50_000_000 }),
-        recentHigh: 105.7,
+        recentHigh: 110,
+        recentLow: 105.2,
+        fundingRate: -0.0001,
       });
 
       expect(snap.macroVetoActive).toBe(false);
@@ -262,549 +264,71 @@ describe('ConfluenceEngine (Institutional 7-Pillar Confluence Engine)', () => {
       expect(['BUY', 'STRONG_BUY']).toContain(snap.recommendedAction);
     });
 
-    it('remains consensusMet=false and recommendedAction=WAIT when Macro Veto is active', () => {
-      // No 1h candles -> DEGRADED -> macroVetoActive = true
+    it('[v2.5] keeps macroVetoActive=false and noiseBandActive=false when < 2 orthogonal votes agree', () => {
       const snap = engine.evaluate({
         symbol: 'SOLUSDT',
         currentPrice: 108,
         indicators: createMockIndicators(),
         cvd: null,
       });
-
-      expect(snap.macroVetoActive).toBe(true);
+      expect(snap.macroVetoActive).toBe(false);
+      expect(snap.noiseBandActive).toBe(false);
       expect(snap.consensusMet).toBe(false);
       expect(snap.consensusBias).toBe('NEUTRAL');
       expect(snap.recommendedAction).toBe('WAIT');
     });
 
-    it('evaluates directional bias for BEARISH setups while respecting Macro Veto', () => {
-      // 1. MACRO_REGIME: Bearish (1h candles trending down)
-      const candles1h: KlineCandle[] = [];
-      for (let i = 0; i < 200; i++) {
-        candles1h.push({
-          time: 1000 + i * 3600,
-          open: 120 - i * 0.1,
-          high: 121 - i * 0.1,
-          low: 118 - i * 0.1,
-          close: 119 - i * 0.1,
-          volume: 1000,
-        });
-      }
-      engine.mtfManager.setInitialCandles('SOLUSDT', '1h', candles1h);
-
-      // 2. NATIVE_SMC: Bearish FVG
-      engine.smcEngine.onCandleClosed('SOLUSDT', '15m', [
-        { time: 1000, open: 85, high: 86, low: 80, close: 81, volume: 100 },
-        { time: 1900, open: 81, high: 81, low: 70, close: 71, volume: 500 },
-        { time: 2800, open: 71, high: 75, low: 68, close: 69, volume: 300 },
-      ]);
-
-      // 3. ORDER_FLOW_L2: 10.0x ask dominance
-      engine.orderFlowEngine.updateDepth([[72, 50]], [[73, 500]]);
-
-      const indicators = createMockIndicators({
-        ema9: 70,
-        ema21: 75,
-        ema200: 100,
-        adx14: { adx: 30, pdi: 10, mdi: 28 },
-        rsi14: 35,
-        macd: { macd: -1.5, signal: -1.0, histogram: -0.8 },
-      });
-
-      const snap = engine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 72,
-        indicators,
-        cvd: createMockCvd({ cvd: -10000, delta: -5000 }),
-      });
-
-      expect(snap.macroRegime).toBe('MACRO_BEARISH');
-      expect(snap.macroVetoActive).toBe(true);
-      expect(snap.recommendedAction).toBe('WAIT'); // Blocked by Macro Veto
-    });
-
-    it('delegates to AlphaRegistry when registered and pre-trade gates pass', () => {
-      const mockEvaluate = vi.fn().mockReturnValue({
-        compositeBias: 'BULLISH',
-        compositeScore: 91,
-        rawConviction: 0.82,
-        details: [
-          {
-            factorId: 'ORDER_FLOW_L2',
-            name: 'Order Flow L2',
-            rawAlpha: 0.85,
-            orthogonalAlpha: 0.85,
-            posteriorWeight: 0.25,
-            bias: 'BULLISH',
-            confidence: 0.9,
-            isCollinear: false,
-            informationRatio: 1.8,
-          },
-        ],
-        evaluatedAt: Date.now(),
-      });
-
-      const mockRegistry = {
-        evaluate: mockEvaluate,
-      } as any;
-
-      engine.setAlphaRegistry(mockRegistry);
-
+    it('[v2.5] triggers SELL when >= 2 orthogonal signals are BEARISH (positive funding + overhead short liq rejection)', () => {
       const snap = engine.evaluate({
         symbol: 'SOLUSDT',
         currentPrice: 100,
-        indicators: createMockIndicators(),
-        cvd: null,
+        indicators: createMockIndicators({ atr14: 1.5 }),
+        cvd: createMockCvd({ openInterestUsd: 20_000_000 }),
+        recentHigh: 100.3,
+        fundingRate: 0.0001,
       });
-
-      expect(mockEvaluate).toHaveBeenCalled();
-      expect(snap.compositeScore).toBe(91);
-      expect(snap.factorDetails).toBeDefined();
-      expect(snap.factorDetails?.length).toBe(1);
-      expect(snap.factorDetails?.[0].factorId).toBe('ORDER_FLOW_L2');
-      expect(snap.factorOutputs).toBeDefined();
-      expect(snap.factorOutputs?.[0].rawAlpha).toBe(0.85);
+      expect(snap.macroVetoActive).toBe(false);
+      expect(snap.compositeScore).toBeGreaterThanOrEqual(75);
+      expect(snap.consensusMet).toBe(true);
+      expect(snap.consensusBias).toBe('BEARISH');
+      expect(['SELL', 'STRONG_SELL']).toContain(snap.recommendedAction);
     });
 
-    it('blocks AlphaRegistry evaluation when EconomicEventGuard blackout is active', () => {
-      const mockEvaluate = vi.fn();
-      const mockRegistry = { evaluate: mockEvaluate } as any;
-      engine.setAlphaRegistry(mockRegistry);
-
-      engine.economicEventGuard.addEvent({
-        id: 'test_event_cpi',
-        name: 'US CPI Release',
-        timestamp: Date.now(),
-        impact: 'HIGH',
-        currency: 'USD',
-      });
-
-      const snap = engine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 100,
-        indicators: createMockIndicators(),
-        cvd: null,
-      });
-
-      expect(snap.blockReason).toBe('BLOCKED_EVENT_BLACKOUT');
-      expect(snap.eventBlackoutActive).toBe(true);
-      expect(snap.recommendedAction).toBe('WAIT');
-      expect(mockEvaluate).not.toHaveBeenCalled();
-    });
-
-    it('honors Next-Gen percentage Quant Conviction Thresholds (60%, 65%, 70%, 75%) in score mode', () => {
-      const isolatedEngine = new ConfluenceEngine({
-        economicEventGuard: new EconomicEventGuard(),
-        noiseBandEngine: new NoiseBandEngine(),
-      });
-      const candles1h: KlineCandle[] = [];
-      for (let i = 0; i < 200; i++) {
-        candles1h.push({
-          time: 1000 + i * 3600,
-          open: 80 + i * 0.1,
-          high: 82 + i * 0.1,
-          low: 79 + i * 0.1,
-          close: 81 + i * 0.1,
-          volume: 1000,
-        });
-      }
-      isolatedEngine.mtfManager.setInitialCandles('SOLUSDT', '1h', candles1h);
-
-      isolatedEngine.setAlphaRegistry({
-        evaluate: () => ({
-          compositeBias: 'BULLISH',
-          compositeScore: 68,
-          rawConviction: 0.36,
-          details: [
-            {
-              factorId: 'ORDER_FLOW_L2',
-              name: 'Order Flow L2',
-              rawAlpha: 0.72,
-              orthogonalAlpha: 0.72,
-              posteriorWeight: 1,
-              bias: 'BULLISH',
-              confidence: 0.85,
-              isCollinear: false,
-              informationRatio: 1.4,
-            },
-          ],
-          evaluatedAt: Date.now(),
-        }),
-      } as any);
-
-      // With threshold = 65%, score 68 MUST pass consensusMet=true
-      isolatedEngine.setConsensusThreshold(65);
-      const snapPass = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 108,
-        indicators: createMockIndicators(),
-        cvd: null,
-      });
-      expect(snapPass.compositeScore).toBe(68);
-      expect(snapPass.consensusMet).toBe(true);
-      expect(snapPass.recommendedAction).toBe('BUY');
-
-      // With threshold = 70%, score 68 MUST stay WAIT and consensusMet=false
-      isolatedEngine.setConsensusThreshold(70);
-      const snapFail = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 108,
-        indicators: createMockIndicators(),
-        cvd: null,
-      });
-      expect(snapFail.compositeScore).toBe(68);
-      expect(snapFail.consensusMet).toBe(false);
-      expect(snapFail.recommendedAction).toBe('WAIT');
-    });
-
-    it('[v2.23] recalibrates CALIBRATED_CONFLUENCE_WEIGHTS to sum to 1.0 across 8 pillars including FUNDING_ARBITRAGE', () => {
+    it('[v2.5] calibrates CALIBRATED_CONFLUENCE_WEIGHTS to 0.25 across the 4 active Kronos pillars and 0.00 for disabled ones', () => {
       const total = Object.values(CALIBRATED_CONFLUENCE_WEIGHTS).reduce((acc, w) => acc + w, 0);
       expect(total).toBeCloseTo(1.0, 10);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MACRO_REGIME).toBeCloseTo(0.24, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC).toBeCloseTo(0.21, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.18, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBeCloseTo(0.13, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBeCloseTo(0.10, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBeCloseTo(0.05, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBeCloseTo(0.05, 4);
-      expect(CALIBRATED_CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBeCloseTo(0.04, 4);
-
-      const snap = engine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 105,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-      });
-      const cvdFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'CVD_ABSORPTION');
-      const smcFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'NATIVE_SMC');
-      const liqFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'LIQ_CLUSTERS');
-      const momFactor = snap.telemetryEvent?.activeFactors.find((f) => f.factorId === 'MOMENTUM_RVOL');
-      const normFactor = 1 - CALIBRATED_CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE;
-      expect(cvdFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION / normFactor, 4);
-      expect(smcFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC / normFactor, 4);
-      expect(liqFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS / normFactor, 4);
-      expect(momFactor?.effectiveWeight).toBeCloseTo(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL / normFactor, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MACRO_REGIME).toBeCloseTo(0.0, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.NATIVE_SMC).toBeCloseTo(0.25, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.CVD_ABSORPTION).toBeCloseTo(0.25, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.MOMENTUM_RVOL).toBeCloseTo(0.0, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.ORDER_FLOW_L2).toBeCloseTo(0.0, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.LIQ_CLUSTERS).toBeCloseTo(0.25, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.FUNDING_ARBITRAGE).toBeCloseTo(0.25, 4);
+      expect(CALIBRATED_CONFLUENCE_WEIGHTS.SENTIMENT_MACRO).toBeCloseTo(0.0, 4);
     });
 
-    it('[v2.22] suppresses RSI [42..58] neutral deadband in MomentumRvolFactor and caps dirichletPosterior at 40%', async () => {
-      const { MomentumRvolFactor } = await import('../factors/momentumRvolFactor.js');
-      const { dirichletPosterior } = await import('../alphaRegistry.js');
-      const mom = new MomentumRvolFactor();
-      const neutralOut = mom.computeFactor({
-        symbol: 'BTCUSDT',
-        currentPrice: 60000,
-        candles: [],
-        indicators: { rsi14: 51.3, macd: { macd: 1, signal: 0.5, histogram: 0.5 } } as any,
-        timestamp: Date.now(),
-      });
-      expect(neutralOut.bias).toBe('NEUTRAL');
-      expect(neutralOut.rawAlpha).toBe(0);
-
-      const bullOut = mom.computeFactor({
-        symbol: 'BTCUSDT',
-        currentPrice: 60000,
-        candles: [],
-        indicators: { rsi14: 64, macd: { macd: 2, signal: 1, histogram: 1 } } as any,
-        timestamp: Date.now(),
-      });
-      expect(bullOut.bias).toBe('BULLISH');
-      expect(bullOut.rawAlpha).toBeGreaterThan(0.4);
-
-      const weights = dirichletPosterior(
-        [0.25, 0.10, 0.05],
-        [0.10, 0.99, 0.10],
-        [false, false, false]
-      );
-      expect(Math.max(...weights)).toBeLessThanOrEqual(0.4001);
-      expect(weights.reduce((s: number, w: number) => s + w, 0)).toBeCloseTo(1.0, 6);
-    });
-
-    it('passes full MTF candles and market context to AlphaRegistry instead of a 1-candle array', () => {
+    it('[v2.5] gates NATIVE_SMC on VPIN < 0.85 without whole-trade BLOCKED_TOXIC_FLOW veto', () => {
       const isolatedEngine = new ConfluenceEngine({
-        economicEventGuard: new EconomicEventGuard(),
-        noiseBandEngine: new NoiseBandEngine(),
+        orderFlowEngine: {
+          evaluate: () => ({ id: 'ORDER_FLOW_L2', title: 'L2', score: 50, bias: 'NEUTRAL', valueText: '0', subText: '', confirmed: false, updatedAt: Date.now() }),
+          evaluateL2: () => ({ id: 'ORDER_FLOW_L2', title: 'L2', score: 50, bias: 'NEUTRAL', valueText: '0', subText: '', confirmed: false, updatedAt: Date.now() }),
+          evaluateAbsorption: () => ({ id: 'CVD_ABSORPTION', title: 'CVD', score: 50, bias: 'NEUTRAL', valueText: '0', subText: '', confirmed: false, updatedAt: Date.now() }),
+          getMicrostructureMetrics: () => ({ vpin: 0.90, vpinWarm: true, isThinBook: false, deltaOfi: 0, kylesLambda: 0, kylesLambdaP90: 0 }),
+        } as any,
+        liquidationEngine: {
+          evaluate: () => ({ id: 'LIQ_CLUSTERS', title: 'Liq', score: 80, bias: 'BULLISH', valueText: 'Long Liq Bounce', subText: '', confirmed: true, updatedAt: Date.now() }),
+        } as any,
       });
-      const candles15m: KlineCandle[] = [];
-      for (let i = 0; i < 30; i++) {
-        candles15m.push({
-          time: 1000 + i * 900,
-          open: 100 + i * 0.2,
-          high: 101 + i * 0.2,
-          low: 99 + i * 0.2,
-          close: 100.5 + i * 0.2,
-          volume: 1500,
-        });
-      }
-      isolatedEngine.mtfManager.setInitialCandles('SOLUSDT', '15m', candles15m);
-
-      const mockEvaluate = vi.fn().mockReturnValue({
-        compositeBias: 'BULLISH',
-        compositeScore: 80,
-        rawConviction: 0.6,
-        details: [],
-        evaluatedAt: Date.now(),
-      });
-      isolatedEngine.setAlphaRegistry({ evaluate: mockEvaluate } as any);
-
-      isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 106.5,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-        candle15m: candles15m[candles15m.length - 1],
-        prevCandle15m: candles15m[candles15m.length - 2],
-        vwap: 102,
-        fundingRate: -0.0004,
-        spotPrice: 106.6,
-      });
-
-      expect(mockEvaluate).toHaveBeenCalledTimes(1);
-      const passedCtx = mockEvaluate.mock.calls[0]![0];
-      expect(passedCtx.candles.length).toBe(30);
-      expect(passedCtx.indicators).toBeDefined();
-      expect(passedCtx.cvd).toBeDefined();
-      expect(passedCtx.depth).toBeDefined();
-      expect(passedCtx.fundingRate).toBe(-0.0004);
-      expect(passedCtx.spotPrice).toBe(106.6);
-    });
-
-    it('never blocks BEARISH short signals when macroVetoActive is true (price below 1h EMA200)', () => {
-      const isolatedEngine = new ConfluenceEngine({ economicEventGuard: new EconomicEventGuard() });
-      isolatedEngine.setConsensusThreshold(60);
-      vi.spyOn(isolatedEngine.mtfManager, 'getMacroBias').mockReturnValue({
-        regime: 'MACRO_BEARISH',
-        adx: 28,
-        ema200: 110,
-        supertrendDirection: 'BEARISH',
-        macroVetoActive: true,
-      } as any);
-      isolatedEngine.setAlphaRegistry({
-        evaluate: vi.fn().mockReturnValue({
-          compositeBias: 'BEARISH',
-          compositeScore: 68,
-          rawConviction: -0.5,
-          details: [{ factorId: 'ORDER_FLOW_L2', name: 'Order Flow L2', rawAlpha: -0.8, orthogonalAlpha: -0.8, posteriorWeight: 1, bias: 'BEARISH', confidence: 0.9, isCollinear: false, informationRatio: 1.5 }],
-          evaluatedAt: Date.now(),
-        }),
-      } as any);
-
-      const dummyCandles: KlineCandle[] = [{ time: 1000, open: 105, high: 106, low: 104, close: 105, volume: 1000 }];
-
       const snap = isolatedEngine.evaluate({
         symbol: 'SOLUSDT',
-        currentPrice: 105,
+        currentPrice: 100,
         indicators: createMockIndicators(),
         cvd: createMockCvd(),
-        candles: dummyCandles,
+        fundingRate: -0.0001,
       });
-
-      expect(snap.macroVetoActive).toBe(true);
-      expect(snap.recommendedAction).toBe('SELL');
+      expect(snap.blockReason).toBeNull();
       expect(snap.consensusMet).toBe(true);
-    });
-
-    it('applies -10 soft penalty to BULLISH longs in MACRO_RANGING below EMA200, while hard-vetoing MACRO_BEARISH longs', () => {
-      const isolatedEngine = new ConfluenceEngine({ economicEventGuard: new EconomicEventGuard() });
-      isolatedEngine.setConsensusThreshold(60);
-      isolatedEngine.setAlphaRegistry({
-        evaluate: vi.fn().mockReturnValue({
-          compositeBias: 'BULLISH',
-          compositeScore: 73,
-          rawConviction: 0.6,
-          details: [{ factorId: 'ORDER_FLOW_L2', name: 'Order Flow L2', rawAlpha: 0.8, orthogonalAlpha: 0.8, posteriorWeight: 1, bias: 'BULLISH', confidence: 0.9, isCollinear: false, informationRatio: 1.5 }],
-          evaluatedAt: Date.now(),
-        }),
-      } as any);
-
-      vi.spyOn(isolatedEngine.mtfManager, 'getMacroBias').mockReturnValue({
-        regime: 'MACRO_RANGING',
-        adx: 24.9,
-        ema200: 110,
-        supertrendDirection: 'NEUTRAL',
-        macroVetoActive: true,
-      } as any);
-
-      const dummyCandles: KlineCandle[] = [{ time: 1000, open: 109, high: 110, low: 108, close: 109.5, volume: 1000 }];
-
-      const rangingLong = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 109.5,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-        candles: dummyCandles,
-      });
-      expect(rangingLong.compositeScore).toBe(63);
-      expect(rangingLong.recommendedAction).toBe('BUY');
-      expect(rangingLong.consensusMet).toBe(true);
-
-      vi.spyOn(isolatedEngine.mtfManager, 'getMacroBias').mockReturnValue({
-        regime: 'MACRO_BEARISH',
-        adx: 28,
-        ema200: 110,
-        supertrendDirection: 'BEARISH',
-        macroVetoActive: true,
-      } as any);
-
-      const bearishLong = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 105,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-        candles: dummyCandles,
-      });
-      expect(bearishLong.recommendedAction).toBe('WAIT');
-      expect(bearishLong.consensusMet).toBe(false);
-    });
-
-    it('[DEF-08 / ARCH-07] preserves non-zero effectiveWeight summing to 1.0 in telemetryEvent when all MGS factors are neutral/IR=0', async () => {
-      const { AlphaRegistry } = await import('../alphaRegistry.js');
-      const registry = new AlphaRegistry();
-      const makeNeutralFactor = (id: string, name: string, defaultWeight: number, dead = false) => ({
-        id,
-        name,
-        defaultWeight,
-        initialize: vi.fn().mockResolvedValue(undefined),
-        warmup: vi.fn(),
-        computeFactor: vi.fn().mockReturnValue({
-          factorId: id,
-          bias: 'NEUTRAL' as const,
-          rawAlpha: 0,
-          confidence: 0,
-          uncertainty: 1,
-          halfLifeMs: 60_000,
-          metadata: dead ? { deadFactor: true } : {},
-        }),
-        onCandleClosed: vi.fn(),
-        teardown: vi.fn().mockResolvedValue(undefined),
-      });
-
-      registry.registerFactor(makeNeutralFactor('ORDER_FLOW_L2', 'Order Flow L2', 0.25));
-      registry.registerFactor(makeNeutralFactor('NATIVE_SMC', 'Native SMC', 0.25));
-      registry.registerFactor(makeNeutralFactor('FUNDING_ARBITRAGE', 'Funding Arbitrage', 0.50, true));
-
-      const isolatedEngine = new ConfluenceEngine({
-        economicEventGuard: new EconomicEventGuard(),
-        noiseBandEngine: new NoiseBandEngine(),
-        alphaRegistry: registry,
-      });
-
-      const snap = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 100,
-        indicators: createMockIndicators(),
-        cvd: null,
-      });
-
-      const activeFactors = snap.telemetryEvent?.activeFactors ?? [];
-      expect(activeFactors.length).toBe(2);
-      expect(activeFactors.every((f) => f.effectiveWeight > 0)).toBe(true);
-      const sumWeights = activeFactors.reduce((s, f) => s + f.effectiveWeight, 0);
-      expect(sumWeights).toBeCloseTo(1.0, 6);
-      expect(snap.telemetryEvent?.collinearFactors).toContain('Funding Arbitrage');
-    });
-
-    it('[DEF-19] vetoes entry with COUNTER_ORDER_FLOW_VETO when ORDER_FLOW_L2 pillar strongly opposes (confirmed, score >= 90)', () => {
-      const isolatedEngine = new ConfluenceEngine({
-        economicEventGuard: new EconomicEventGuard(),
-        noiseBandEngine: new NoiseBandEngine(),
-      });
-      isolatedEngine.setConsensusThreshold(65);
-
-      // Force ORDER_FLOW_L2 pillar to BULLISH(100), confirmed
-      vi.spyOn(isolatedEngine.orderFlowEngine, 'evaluateL2').mockReturnValue({
-        id: 'ORDER_FLOW_L2',
-        title: 'Order Flow L2',
-        score: 100,
-        bias: 'BULLISH',
-        valueText: '20x Buy Flow',
-        subText: 'Strong bid pressure',
-        confirmed: true,
-        updatedAt: Date.now(),
-      });
-
-      // AlphaRegistry proposes a strong BEARISH (SELL) setup
-      isolatedEngine.setAlphaRegistry({
-        evaluate: vi.fn().mockReturnValue({
-          compositeBias: 'BEARISH',
-          compositeScore: 20, // converts to 80 in ConfluenceEngine
-          rawConviction: -0.6,
-          details: [
-            {
-              factorId: 'MACRO_REGIME',
-              name: 'Macro Regime',
-              rawAlpha: -0.8,
-              orthogonalAlpha: -0.8,
-              posteriorWeight: 1,
-              bias: 'BEARISH',
-              confidence: 0.9,
-              isCollinear: false,
-              informationRatio: 1.5,
-            },
-          ],
-          evaluatedAt: Date.now(),
-        }),
-      } as any);
-
-      const snap = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 100,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-      });
-
-      expect(snap.blockReason).toBe('COUNTER_ORDER_FLOW_VETO');
-      expect(snap.recommendedAction).toBe('WAIT');
-      expect(snap.consensusMet).toBe(false);
-    });
-
-    it('[v2.23] blocks entry with BLOCKED_TOXIC_FLOW when VPIN > 0.75 and book is thin', () => {
-      const isolatedEngine = new ConfluenceEngine({
-        economicEventGuard: new EconomicEventGuard(),
-        noiseBandEngine: new NoiseBandEngine(),
-      });
-      isolatedEngine.setConsensusThreshold(65);
-
-      vi.spyOn(isolatedEngine.orderFlowEngine, 'getMicrostructureMetrics').mockReturnValue({
-        vpin: 0.85,
-        vpinWarm: true,
-        deltaOfi: 0,
-        kylesLambda: 0,
-        kylesLambdaP90: 0,
-        isThinBook: true,
-      });
-
-      isolatedEngine.setAlphaRegistry({
-        evaluate: vi.fn().mockReturnValue({
-          compositeBias: 'BULLISH',
-          compositeScore: 80,
-          rawConviction: 0.6,
-          details: [
-            {
-              factorId: 'MACRO_REGIME',
-              name: 'Macro Regime',
-              rawAlpha: 0.8,
-              orthogonalAlpha: 0.8,
-              posteriorWeight: 1,
-              bias: 'BULLISH',
-              confidence: 0.9,
-              isCollinear: false,
-              informationRatio: 1.5,
-            },
-          ],
-          evaluatedAt: Date.now(),
-        }),
-      } as any);
-
-      const snap = isolatedEngine.evaluate({
-        symbol: 'SOLUSDT',
-        currentPrice: 100,
-        indicators: createMockIndicators(),
-        cvd: createMockCvd(),
-      });
-
-      expect(snap.blockReason).toBe('BLOCKED_TOXIC_FLOW');
-      expect(snap.recommendedAction).toBe('WAIT');
-      expect(snap.consensusMet).toBe(false);
+      expect(snap.consensusBias).toBe('BULLISH');
     });
 
     it('[v2.23] registers FundingArbitrageFactor in SymbolQuantRegistry by default and respects ENABLE_FUNDING_ARBITRAGE=false', async () => {

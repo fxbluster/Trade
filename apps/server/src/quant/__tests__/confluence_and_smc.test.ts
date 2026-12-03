@@ -46,7 +46,7 @@ describe('Institutional Confluence and SMC Integration Suite', () => {
 
       expect(snapshot.symbol).toBe('BTCUSDT');
       expect(snapshot.macroRegime).toBe('DEGRADED');
-      expect(snapshot.macroVetoActive).toBe(true);
+      expect(snapshot.macroVetoActive).toBe(false);
       expect(snapshot.consensusMet).toBe(false);
       expect(snapshot.recommendedAction).toBe('WAIT');
       expect(snapshot.activeFvgs).toHaveLength(0);
@@ -266,7 +266,7 @@ describe('Institutional Confluence and SMC Integration Suite', () => {
         cvd: null,
       });
 
-      expect(snapshot.macroVetoActive).toBe(true);
+      expect(snapshot.macroVetoActive).toBe(false);
       expect(snapshot.consensusMet).toBe(false);
 
       await autoPilot.onTick('SOLUSDT', 100);

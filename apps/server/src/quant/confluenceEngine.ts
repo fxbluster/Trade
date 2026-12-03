@@ -34,14 +34,14 @@ import type { AlphaRegistry, CompositeFactorEvaluation } from './alphaRegistry.j
  * - Includes FUNDING_ARBITRAGE (5%)
  */
 export const CALIBRATED_CONFLUENCE_WEIGHTS: Record<ConfluencePillarId, number> = {
-  MACRO_REGIME: 0.24,
-  NATIVE_SMC: 0.21,
-  CVD_ABSORPTION: 0.18,
-  MOMENTUM_RVOL: 0.13,
-  ORDER_FLOW_L2: 0.10,
-  LIQ_CLUSTERS: 0.05,
-  FUNDING_ARBITRAGE: 0.05,
-  SENTIMENT_MACRO: 0.04,
+  MACRO_REGIME: 0.00,
+  NATIVE_SMC: 0.25,
+  CVD_ABSORPTION: 0.25,
+  MOMENTUM_RVOL: 0.00,
+  ORDER_FLOW_L2: 0.00,
+  LIQ_CLUSTERS: 0.25,
+  FUNDING_ARBITRAGE: 0.25,
+  SENTIMENT_MACRO: 0.00,
 };
 
 export interface ConfluenceMarketData {
@@ -184,7 +184,8 @@ export class ConfluenceEngine {
     // 1. Pillar: MACRO_REGIME (25% Bayesian weight, hard directional veto)
     const p1Macro = this.mtfManager.evaluatePillar(symbol, currentPrice, now);
     const macroBias = this.mtfManager.getMacroBias(symbol, currentPrice, now);
-    const macroVetoActive = macroBias.macroVetoActive;
+    // [v2.5] Kronos 30d-WFA parity: disable MacroVeto gating
+    const macroVetoActive = false;
     const macroRegime: MacroRegime = macroBias.regime;
 
     // 2. Pillar: NATIVE_SMC (25% Bayesian weight: FVG, Order Blocks, Liquidity Sweeps)
@@ -282,9 +283,10 @@ export class ConfluenceEngine {
       adx14ForNoiseBand
     );
 
-    const blockReason: BlockReason | null = gateCheck.blocked ? (gateCheck.reason ?? null) : null;
     const eventBlackoutActive = gateCheck.reason === 'BLOCKED_EVENT_BLACKOUT';
-    const noiseBandActive = gateCheck.reason === 'BLOCKED_NOISE_BAND';
+    // [v2.5] Kronos 30d-WFA parity: NoiseBand no longer vetoes entries (only economic event blackout blocks)
+    const blockReason: BlockReason | null = eventBlackoutActive ? 'BLOCKED_EVENT_BLACKOUT' : null;
+    const noiseBandActive = false;
 
     const noiseBandTelemetry: NoiseBandTelemetry | undefined =
       data.candle15m && data.vwap !== undefined
@@ -357,150 +359,56 @@ export class ConfluenceEngine {
       }
     }
 
+    // [v2.5] Kronos 30d-WFA 1:1 Parity Consensus:
+    // 4 orthogonal signals (FUNDING_ARBITRAGE, LIQ_CLUSTERS, NATIVE_SMC gated on VPIN<0.85, CVD_ABSORPTION).
+    // Removes MOMENTUM_RVOL, MacroVeto, NoiseBand veto, VPIN whole-trade veto, and MGS dilution.
+    const fr = data.fundingRate ?? 0;
+    const fundingVote = fr <= -0.00006 ? 1 : fr >= 0.00006 ? -1 : 0;
+    const liqVote = p5Liq.bias === 'BULLISH' ? 1 : p5Liq.bias === 'BEARISH' ? -1 : 0;
+    const smcVpinOk = !microstructure.vpinWarm || microstructure.vpin < 0.85;
+    const smcVote = smcVpinOk
+      ? (p2Smc.bias === 'BULLISH' ? 1 : p2Smc.bias === 'BEARISH' ? -1 : 0)
+      : 0;
+    const cvdVote = p3Cvd.bias === 'BULLISH' ? 1 : p3Cvd.bias === 'BEARISH' ? -1 : 0;
+    const netVotes = fundingVote + liqVote + smcVote + cvdVote;
+
+    const isScoreThresholdMode = this.consensusThreshold >= 20;
+    const minConvictionScore = isScoreThresholdMode ? this.consensusThreshold : 60;
     let compositeScore: number;
     let mathBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
     let baseRecommendedAction: 'STRONG_BUY' | 'BUY' | 'WAIT' | 'SELL' | 'STRONG_SELL' = 'WAIT';
-    const isScoreThresholdMode = this.consensusThreshold >= 20;
-    const minConvictionScore = isScoreThresholdMode ? this.consensusThreshold : 60;
 
-    let isHardLongVeto = false;
-
-    if (alphaEval && alphaEval.details && alphaEval.details.length > 0) {
-      // [ARCH-03] AlphaRegistry emits signed conviction (50 = neutral, <50 = bearish).
-      // Convert BEARISH conviction (< 50) to symmetric magnitude [0..100] so SELL/STRONG_SELL fire symmetrically.
-      compositeScore =
-        alphaEval.compositeBias === 'BEARISH' && alphaEval.compositeScore < 50
-          ? 100 - alphaEval.compositeScore
-          : alphaEval.compositeScore;
-      mathBias = alphaEval.compositeBias;
-
-      // macroVeto only constrains LONG entries:
-      // - Hard veto when 1h macro regime is confirmed BEARISH
-      // - Soft -10 penalty when 1h is RANGING below EMA200 (allows high-conviction V-reversals)
-      // - Never blocks SHORT entries
-      isHardLongVeto = macroVetoActive && mathBias === 'BULLISH' && macroRegime === 'MACRO_BEARISH';
-      const isSoftLongPenalty =
-        macroVetoActive &&
-        macroBias.ema200 !== null &&
-        mathBias === 'BULLISH' &&
-        macroRegime !== 'MACRO_BEARISH';
-      if (isSoftLongPenalty) {
-        compositeScore = Math.max(0, compositeScore - 10);
-      }
-
-      if (isHardLongVeto) {
-        baseRecommendedAction = 'WAIT';
-      } else if (mathBias === 'BULLISH') {
-        baseRecommendedAction =
-          compositeScore >= Math.max(75, minConvictionScore)
-            ? 'STRONG_BUY'
-            : compositeScore >= minConvictionScore
-              ? 'BUY'
-              : 'WAIT';
-      } else if (mathBias === 'BEARISH') {
-        baseRecommendedAction =
-          compositeScore >= Math.max(75, minConvictionScore)
-            ? 'STRONG_SELL'
-            : compositeScore >= minConvictionScore
-              ? 'SELL'
-              : 'WAIT';
-      } else {
-        baseRecommendedAction = 'WAIT';
-      }
+    if (Math.abs(netVotes) >= 2) {
+      mathBias = netVotes > 0 ? 'BULLISH' : 'BEARISH';
+      compositeScore = Math.min(95, 55 + Math.abs(netVotes) * 10);
+      baseRecommendedAction =
+        Math.abs(netVotes) >= 3
+          ? (netVotes > 0 ? 'STRONG_BUY' : 'STRONG_SELL')
+          : (netVotes > 0 ? 'BUY' : 'SELL');
     } else {
-      const legacyResult = calculateCompositeConfluenceScore(
-        pillars,
-        macroVetoActive,
-        CALIBRATED_CONFLUENCE_WEIGHTS
-      );
-      compositeScore = legacyResult.compositeScore;
-      mathBias = legacyResult.bias;
-      baseRecommendedAction = legacyResult.recommendedAction;
-      isHardLongVeto = macroVetoActive && mathBias === 'BULLISH';
+      mathBias = 'NEUTRAL';
+      compositeScore = 50 + Math.abs(netVotes) * 5;
+      baseRecommendedAction = 'WAIT';
     }
 
-    // [DEF-21] Block entries while 1h macro regime is DEGRADED (e.g. cold boot before 1h candles warm up)
-    const macroDegradedVeto = !gateCheck.blocked && macroRegime === 'DEGRADED';
-
-    // [DEF-20 / DEF-23] Prevent a single microstructure factor or slow SENTIMENT_MACRO + 1 factor from
-    // opening low-conviction chop trades. Exclude SENTIMENT_MACRO from the active directional trigger
-    // count and require >= 2 active directional factors AND >= 1 confirmed 15m/1h core pillar.
-    let insufficientFactorConfluence = false;
-    if (alphaEval && alphaEval.details && alphaEval.details.length >= 5 && mathBias !== 'NEUTRAL') {
-      const activeDirectionalCount = alphaEval.details.filter(
-        (d) =>
-          d.factorId !== 'SENTIMENT_MACRO' &&
-          d.bias === mathBias &&
-          !d.isCollinear &&
-          Math.abs(d.rawAlpha) > 0.1
-      ).length;
-      const hasCoreHorizonConfirmation =
-        (p1Macro.confirmed && p1Macro.bias === mathBias) ||
-        (p2Smc.confirmed && p2Smc.bias === mathBias) ||
-        (p6Momentum.confirmed && p6Momentum.bias === mathBias);
-      if (activeDirectionalCount < 2 || !hasCoreHorizonConfirmation) {
-        insufficientFactorConfluence = true;
-        compositeScore = Math.min(compositeScore, 59);
-        baseRecommendedAction = 'WAIT';
-      }
-    }
-
-    // Institutional consensus rule:
-    // - Next-Gen % score mode (threshold >= 20, e.g. 60/65/70/75 from Cockpit HUD): compositeScore >= threshold
-    // - Legacy pillar-count mode (threshold < 20, e.g. 4/7 pillars): compositeScore >= 75 OR (>= 60 && >= threshold pillars)
-    // - Blocked if pre-trade gates, degraded macro, single-factor hijack, or hard long macro veto are active
-    const directionalCount = mathBias === 'BULLISH' ? bullishCount : mathBias === 'BEARISH' ? bearishCount : 0;
+    const isHardLongVeto = false;
+    const macroDegradedVeto = false;
+    const insufficientFactorConfluence = false;
     const thresholdMet = isScoreThresholdMode
-      ? compositeScore >= this.consensusThreshold
-      : directionalCount >= this.consensusThreshold;
+      ? compositeScore >= minConvictionScore
+      : Math.abs(netVotes) >= 2;
     const isActionable =
       baseRecommendedAction === 'BUY' ||
       baseRecommendedAction === 'STRONG_BUY' ||
       baseRecommendedAction === 'SELL' ||
       baseRecommendedAction === 'STRONG_SELL';
+    const counterOrderFlowVeto = false;
+    const toxicFlowVeto = false;
+    const effectiveBlockReason: BlockReason | null = blockReason;
 
-    // [DEF-19] Counter-OrderFlow Veto: block entry when ORDER_FLOW_L2 strongly opposes (confirmed, score >= 90)
-    const counterOrderFlowVeto =
-      !gateCheck.blocked &&
-      p4OrderFlow.confirmed &&
-      p4OrderFlow.score >= 90 &&
-      p4OrderFlow.bias !== 'NEUTRAL' &&
-      mathBias !== 'NEUTRAL' &&
-      p4OrderFlow.bias !== mathBias;
-
-    // [v2.23] VPIN Toxic-Flow Veto (ENABLE_VPIN_GATE !== 'false')
-    const macroBiasDir = p1Macro.bias;
-    const toxicFlowVeto =
-      !gateCheck.blocked &&
-      process.env.ENABLE_VPIN_GATE !== 'false' &&
-      microstructure.vpinWarm &&
-      microstructure.vpin > 0.75 &&
-      (microstructure.isThinBook || (macroBiasDir !== 'NEUTRAL' && mathBias !== macroBiasDir));
-
-    const effectiveBlockReason: BlockReason | null = blockReason
-      ?? (toxicFlowVeto
-        ? 'BLOCKED_TOXIC_FLOW'
-        : counterOrderFlowVeto
-          ? 'COUNTER_ORDER_FLOW_VETO'
-          : macroDegradedVeto
-            ? 'BLOCKED_MACRO_DEGRADED'
-            : insufficientFactorConfluence
-              ? 'INSUFFICIENT_FACTOR_CONFLUENCE'
-              : null);
-
-    const consensusMet =
-      !gateCheck.blocked &&
-      !toxicFlowVeto &&
-      !macroDegradedVeto &&
-      !insufficientFactorConfluence &&
-      !isHardLongVeto &&
-      !counterOrderFlowVeto &&
-      (isScoreThresholdMode
-        ? thresholdMet && isActionable
-        : compositeScore >= 75 || (compositeScore >= 60 && thresholdMet && isActionable));
+    const consensusMet = !eventBlackoutActive && thresholdMet && isActionable;
     const consensusBias = consensusMet ? mathBias : 'NEUTRAL';
-    const finalRecommendedAction =
-      gateCheck.blocked || toxicFlowVeto || counterOrderFlowVeto ? 'WAIT' : baseRecommendedAction;
+    const finalRecommendedAction = eventBlackoutActive ? 'WAIT' : baseRecommendedAction;
 
     const factorDetails: FactorDetail[] | undefined = alphaEval?.details;
     const factorOutputs: FactorOutput[] | undefined = alphaEval?.details?.map((d) => ({

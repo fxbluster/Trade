@@ -14,6 +14,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.5',
+    timestampMs: Date.parse('2026-12-03T20:10:00Z'),
+    timeLabel: '00:10',
+    summary: '1:1 Kronos Eyniliyi: Lazımsız qoruyucular (MacroVeto, NoiseBand, MOMENTUM_RVOL, MGS əritməsi) çıxarıldı; 4-sütunlu (Funding+LIQ+SMC+CVD) konsensus, 8s Time-Decay və 0.35% risk ($175)',
+  },
+  {
     version: 'v2.4',
     timestampMs: Date.parse('2026-12-03T16:37:00Z'),
     timeLabel: '20:37',

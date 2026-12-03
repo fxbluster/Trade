@@ -186,8 +186,9 @@ describe('NoiseBandEngine — 20-Day 15m Volatility Noise Band Filter', () => {
       vwap: 95.0,
     });
 
-    expect(snap.blockReason).toBe('BLOCKED_NOISE_BAND');
-    expect(snap.noiseBandActive).toBe(true);
+    // [v2.5] Kronos 30d-WFA parity: NoiseBand no longer vetoes ConfluenceEngine entries
+    expect(snap.blockReason).toBeNull();
+    expect(snap.noiseBandActive).toBe(false);
     expect(snap.consensusMet).toBe(false);
     expect(snap.recommendedAction).toBe('WAIT');
   });
@@ -275,10 +276,10 @@ describe('NoiseBandEngine — 20-Day 15m Volatility Noise Band Filter', () => {
       candle15m: chopCandle,
       vwap: 99.0,
     });
-    expect(confSnap.noiseBandActive).toBe(true);
-    expect(confSnap.noiseBand?.isNoise).toBe(true);
-    expect(confSnap.noiseBand?.active).toBe(true);
-    expect(confSnap.blockReason).toBe('BLOCKED_NOISE_BAND');
+    expect(confSnap.noiseBandActive).toBe(false);
+    expect(confSnap.noiseBand?.isNoise).toBe(false);
+    expect(confSnap.noiseBand?.active).toBe(false);
+    expect(confSnap.blockReason).toBeNull();
   });
 
   it('clears BLOCKED_NOISE_BAND in ConfluenceEngine when indicators.atr14 triggers breakout bypass above threshold', () => {

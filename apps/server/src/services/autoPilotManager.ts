@@ -1115,9 +1115,9 @@ export class AutoPilotManager {
         snapshot
       );
 
-      // v2.20 Risk-based notional cap: cap notional at 1% wallet risk / SL distance
-      const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.01;
-      const targetRiskUsd = Math.max(10, sizingBasisUsd * 0.01);
+      // v2.5 Risk-based notional cap: 0.35% wallet risk ($17.50 real / $175 Upcomers virtual)
+      const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.008;
+      const targetRiskUsd = Math.max(10, sizingBasisUsd * 0.0035);
       const riskCappedNotional = slDistPct > 0 ? targetRiskUsd / slDistPct : marginUsd * leverage;
       let notionalUsd = Math.min(marginUsd * leverage, riskCappedNotional);
       if (notionalUsd < marginUsd * leverage) {
@@ -2239,7 +2239,7 @@ export class AutoPilotManager {
         return;
       }
 
-      if (tradeAgeMs >= 40 * 60_000 && profitPerUnit >= -trade.entry_price * 0.0025) {
+      if (tradeAgeMs >= 8 * 60 * 60_000 && profitPerUnit >= -trade.entry_price * 0.0025) {
         const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
         const thesisLost =
           snapshot &&

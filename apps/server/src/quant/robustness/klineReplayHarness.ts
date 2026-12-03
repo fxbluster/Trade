@@ -343,7 +343,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
     minSlPct = 0.01,
     feeBps = 5,
     slippageBps = 5,
-    accountRiskUsd = 250,
+    accountRiskUsd = 175,
     leverage = 10,
     warmupBars = 60,
     matrixExtras,
@@ -450,8 +450,10 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           tp2: openTrade.tp2,
         });
 
-        if (exitCheck.hit && exitCheck.exitReason && exitCheck.exitPrice !== undefined) {
-          const rawExit = exitCheck.exitPrice;
+        const timeDecayHit = !exitCheck.hit && barTimeMs - openTrade.entryTime >= 8 * 60 * 60_000;
+        if ((exitCheck.hit && exitCheck.exitReason && exitCheck.exitPrice !== undefined) || timeDecayHit) {
+          const rawExit = timeDecayHit ? bar.close : exitCheck.exitPrice!;
+          const resolvedReason = timeDecayHit ? 'TIME_DECAY_EXIT' : exitCheck.exitReason!;
           const adjExit =
             openTrade.side === 'BUY'
               ? rawExit * (1 - slippageBps / 10_000)
@@ -478,7 +480,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
             qty: openTrade.qty,
             pnlUsd,
             feesUsd: Number(feesUsd.toFixed(2)),
-            exitReason: exitCheck.exitReason,
+            exitReason: resolvedReason as any,
             ...(openTrade.telemetry ? { telemetry: openTrade.telemetry } : {}),
           });
           openTrade = null;
@@ -530,7 +532,10 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       const rsiAllowsSell = rsi === null || rsi <= rsiOversold || snapshot.compositeScore >= consensusThreshold;
 
       const isBlocked = Boolean(
-        snapshot.blockReason || snapshot.macroVetoActive || snapshot.noiseBandActive || snapshot.eventBlackoutActive
+        snapshot.blockReason ||
+          (snapshot.macroVetoActive && snapshot.consensusBias === 'BULLISH') ||
+          snapshot.noiseBandActive ||
+          snapshot.eventBlackoutActive
       );
 
       totalBarsEvaluated++;

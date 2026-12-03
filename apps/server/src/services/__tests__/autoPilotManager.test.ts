@@ -1187,7 +1187,7 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(staleAutoPilot.getState()).toBe('IDLE');
   });
 
-  it('defaults consensusThreshold=68, maxDailyTrades=8, and propagates UPCOMERS_TRAILING_HALT blockReason', async () => {
+  it('defaults consensusThreshold=70, maxDailyTrades=8, and propagates UPCOMERS_TRAILING_HALT blockReason', async () => {
     db.prepare("DELETE FROM settings WHERE key = 'autopilot_config'").run();
     const freshAutoPilot = new AutoPilotManager({
       db,
@@ -1197,7 +1197,7 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
       getMarkPrice: () => 100,
       getAtr: () => 1.5,
     });
-    expect(freshAutoPilot.getConfig().consensusThreshold).toBe(68);
+    expect(freshAutoPilot.getConfig().consensusThreshold).toBe(70);
     expect(freshAutoPilot.getConfig().maxDailyTrades).toBe(8);
 
     const trailingGuard = {

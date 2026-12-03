@@ -610,7 +610,7 @@ export async function bootstrapServer(): Promise<{
     const currentCfg = autoPilotManager.getConfig();
     autoPilotManager.updateConfig({
       enabled: true,
-      consensusThreshold: currentCfg.consensusThreshold >= 20 ? currentCfg.consensusThreshold : 60,
+      consensusThreshold: currentCfg.consensusThreshold >= 20 ? currentCfg.consensusThreshold : 70,
       maxDailyTrades: (currentCfg.maxDailyTrades ?? 0) >= 10 ? currentCfg.maxDailyTrades : 10,
     });
   }

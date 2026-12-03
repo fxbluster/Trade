@@ -146,7 +146,7 @@ export class AutoPilotManager {
 
   private config: AutoPilotConfig = {
     enabled: false,
-    consensusThreshold: 68,
+    consensusThreshold: 70,
     marginAllocationPct: 10, // Clamped strictly to <= 10%
     leverage: 10, // Strict 10x
     oppositeExitEnabled: true,
@@ -873,7 +873,7 @@ export class AutoPilotManager {
     // [ARCH-09] Tiered 3-Slot Concurrency Gate across distinct symbols
     let slotMarginMultiplier = 1.0;
     const activeCount = activeTrades.length;
-    const baseThreshold = this.config.consensusThreshold ?? 68;
+    const baseThreshold = this.config.consensusThreshold ?? 70;
     const score = snapshot.compositeScore ?? 0;
     if (activeCount === 1) {
       const slot2MinScore = Math.max(baseThreshold + 12, 72);

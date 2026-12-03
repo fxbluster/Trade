@@ -144,7 +144,7 @@ const defaultRisk: RiskStateRecord = {
 
 const defaultAutoPilotConfig: AutoPilotConfig = {
   enabled: false,
-  consensusThreshold: 60,
+  consensusThreshold: 70,
   marginAllocationPct: 10,
   leverage: 10,
   oppositeExitEnabled: true,

@@ -1,0 +1,23 @@
+# Nizami Gəncəvi — Fəsillər & Açar Xülasələri (Layer 2: Orta Xülasə)
+
+> Hər mövzu üzrə toplanmış qısa bilik və bağlı albomlar. Dərin detallar üçün albom faylına və `../EXPERIMENTS.jsonl`-ə enin.
+
+## `[KEY: SL_TP]` — Stop-Loss / Take-Profit Həndəsəsi
+* **Dərs:** `1.5x ATR SL / 0.8x ATR TP1` (`0.53:1` R:R) `68%+` WR tələb etdiyi üçün batdı (`v2.3`, `PF 0.273`).
+* **Qəbul Olunan:** `2.0x ATR SL (min 0.8%) / 3.0x ATR TP1 (min 1.2%) / 4.5x ATR TP2 (min 2.4%)` (`1.5:1` R:R). → Albom: `v2.4`, `v2.5`.
+
+## `[KEY: LIQ_CLUSTERS]` `[KEY: FUNDING]` `[KEY: CVD_15M]` `[KEY: VPIN]` — 4 Aktiv Sütun
+* **`LIQ_CLUSTERS`:** Maqnit kimi `37.1%` idi; əks (`Sweep Rejection / Bounce`) çevrildikdə **`56.5%–63.6%`** oldu (`v2.4`).
+* **`FUNDING_ARBITRAGE`:** `NEUTRAL_BAND` `0.004%`, aktiv hədd `±0.006%` (`NegFunding_Buy +0.301%` 4h avg ret).
+* **`CVD_ABSORPTION`:** 60s `|Z|>=2` işləmirdi; 15m `±18%` udulma fallback-ı ilə **`52.6%–58.5%`** oldu (`v2.4`).
+* **`NATIVE_SMC` & `VPIN`:** `VPIN < 0.85` yalnız `SMC`-ni filtrləyir; bütün əməliyyatı bloklayan `VPIN` vetosu çıxarılıb (`v2.5`).
+
+## `[KEY: LEGACY_GATES]` `[KEY: PARITY_1_1]` — Çıxarılan Maneələr
+* `MOMENTUM_RVOL` (`44.9–46.8%`), `MacroVeto` (`6,877` blok), `NoiseBand` (`1,781` blok) və `MGS` əritməsi birlikdə sistemi `PF 0.084`-ə salmışdı (`v2.4`). Hamısı çıxarıldı (`v2.5`).
+
+## `[KEY: ANTI_SQUEEZE]` — `COUNTER_IMPULSE_GUARD (1.2%)`
+* `00:14:48 ETHUSDT` `+3.08%` şamının ortasında `SELL` açıb `SL` vurdu (`v2.5`). `>= 1.2%` aktiv şama əks giriş bloklandı (`v2.6`, `6s PF 1.727`, `30g PF 1.453`).
+
+## `[KEY: MAKER_GTX]` `[KEY: ADVERSE_SELECTION]` `[KEY: RISK_035]` — İcra & Risk
+* **Komissiya Pariteti:** Canlı `Maker GTX` (`2 bps`, `0` sürüşmə) ilə `+$6,837` (`PF 1.453`). `15%` qazanc dolmasa belə `PF 1.276` (`+$4,170`).
+* **Risk:** `0.35%` (`$175` virtual / `$17.50` real) və `8 saat` `TIME_DECAY_EXIT`.

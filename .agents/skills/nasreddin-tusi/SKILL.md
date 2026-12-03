@@ -5,12 +5,13 @@ description: Use when running an automated, anti-overfitting Kronos Hypothesis T
 
 # Nəsrəddin Tusi — Kvant Fərziyyə Turniri & Təkamül Sikli (TradeOS-v2)
 
-## 0. Məcburi Yaddaş Yoxlaması (Hər Turnirdən ƏVVƏL)
+## 0. Məcburi Yaddaş Yoxlaması ("Nizami Gəncəvi" — Hər Turnirdən ƏVVƏL)
 
-Turnirə başlamazdan **ƏVVƏL** mütləq oxu:
-1. `.agents/quant-memory/IDEAL_STATE.md` — Cari vəziyyət (`Current State`) vs İdeal Hədəf (`Ideal State`).
-2. `.agents/quant-memory/LEARNINGS.md` — Sübut olunmuş anti-pattern-lər (söndürülmüş zərərli funksiyaları təkrar aktiv etmə!).
-3. `.agents/quant-memory/EXPERIMENTS.jsonl` — Bütün əvvəlki eksperimentlərin tarixçəsi.
+Turnirə başlamazdan **ƏVVƏL** `Nizami Gəncəvi` piramidasını yuxarıdan aşağıya oxu:
+1. `.agents/quant-memory/nizami-ganjavi/L1_INDEX.md` (`[KEY]` açarları ilə master indeks) -> lazım olan `L2_CHAPTERS.md` və `albums/*.md`
+2. `.agents/quant-memory/IDEAL_STATE.md` — Cari vəziyyət (`Current State`) vs İdeal Hədəf (`Ideal State`).
+3. `.agents/quant-memory/LEARNINGS.md` — Sübut olunmuş anti-pattern-lər (söndürülmüş zərərli funksiyaları təkrar aktiv etmə!).
+4. `.agents/quant-memory/EXPERIMENTS.jsonl` — Layer 4 xam eksperiment tarixçəsi.
 
 ---
 
@@ -46,7 +47,7 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
    5. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
 
 ### Mərhələ 4 — Yaddaşa Yaz & İstifadəçiyə Rapor Ver
-1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) `.agents/quant-memory/EXPERIMENTS.jsonl` faylına əlavə et.
+1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) **Nizami Gəncəvi** yaddaşına yaz (`L4` `.agents/quant-memory/EXPERIMENTS.jsonl` → `L3` `albums/` → `L2` `L2_CHAPTERS.md` → `L1` `L1_INDEX.md`).
 2. İstifadəçiyə **sadə Azərbaycan dilində** cədvəllə rapor ver və **təsdiq gözlə**:
 
 ```markdown

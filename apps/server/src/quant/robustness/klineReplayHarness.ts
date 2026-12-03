@@ -53,11 +53,29 @@ export interface KronosBlockedCounterfactual {
   missedProfitUsd: number;
 }
 
+export interface KronosBarLogEntry {
+  timestamp: number;
+  price: number;
+  compositeScore: number;
+  bias: string;
+  blockReason: string | null;
+  noiseBandActive: boolean;
+  macroVetoActive: boolean;
+  vpin?: number;
+  fundingRate?: number;
+  forward1hPct?: number;
+  pillars: Array<{ id: string; bias: string; score: number }>;
+  mgsActive: Array<{ id: string; bias: string; effectiveWeight: number }>;
+  mgsCollinear: string[];
+}
+
 export interface KronosAuditSummary {
   totalBarsEvaluated: number;
   blockedCounts: Record<string, number>;
   pillarScorecard: KronosPillarScorecard[];
   blockedCounterfactual: KronosBlockedCounterfactual;
+  missedBigMoves: KronosBarLogEntry[];
+  detailedBarLogs?: KronosBarLogEntry[];
 }
 
 export interface KlineReplayConfig {
@@ -75,6 +93,7 @@ export interface KlineReplayConfig {
   leverage?: number;
   warmupBars?: number;
   matrixExtras?: Record<string, FullMatrixBarExtras>;
+  includeDetailedBarLogs?: boolean;
 }
 
 export interface KlineReplayResult {
@@ -330,6 +349,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
     leverage = 10,
     warmupBars = 60,
     matrixExtras,
+    includeDetailedBarLogs = false,
   } = config;
 
   const fullMatrixActive = Boolean(matrixExtras && Object.keys(matrixExtras).length > 0);
@@ -367,6 +387,8 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       missedProfitUsd: 0,
     };
     let totalBarsEvaluated = 0;
+    const missedBigMoves: KronosBarLogEntry[] = [];
+    const detailedBarLogs: KronosBarLogEntry[] = [];
 
     let openTrade: {
       id: string;
@@ -516,8 +538,11 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       totalBarsEvaluated++;
       // Track 4-bar (1h) forward pillar hit-rates
       const fwdBar = candles15m[Math.min(candles15m.length - 1, i + 4)];
-      if (fwdBar && i + 4 < candles15m.length && bar.close > 0) {
-        const fwdPct = ((fwdBar.close - bar.close) / bar.close) * 100;
+      const fwdPct =
+        fwdBar && i + 4 < candles15m.length && bar.close > 0
+          ? ((fwdBar.close - bar.close) / bar.close) * 100
+          : undefined;
+      if (fwdPct !== undefined) {
         for (const p of snapshot.pillars) {
           if (p.bias === 'NEUTRAL') continue;
           let st = pillarStats.get(p.id);
@@ -533,6 +558,37 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
         }
       }
 
+      const willEnter = !isBlocked && snapshot.compositeScore >= consensusThreshold;
+      const barLogEntry: KronosBarLogEntry | null =
+        includeDetailedBarLogs || (!willEnter && fwdPct !== undefined && Math.abs(fwdPct) >= 1.2)
+          ? {
+              timestamp: evalTimestampMs,
+              price: bar.close,
+              compositeScore: snapshot.compositeScore,
+              bias: snapshot.consensusBias,
+              blockReason: snapshot.blockReason ?? null,
+              noiseBandActive: Boolean(snapshot.noiseBandActive),
+              macroVetoActive: Boolean(snapshot.macroVetoActive),
+              ...(fullMatrixActive ? { vpin: Number(engine.orderFlowEngine.getMicrostructureMetrics().vpin.toFixed(3)) } : {}),
+              ...(barExtra?.fundingRate !== undefined ? { fundingRate: barExtra.fundingRate } : {}),
+              ...(fwdPct !== undefined ? { forward1hPct: Number(fwdPct.toFixed(2)) } : {}),
+              pillars: snapshot.pillars.map((p) => ({ id: p.id, bias: p.bias, score: p.score })),
+              mgsActive: (snapshot.telemetryEvent?.activeFactors ?? []).map((f) => ({
+                id: f.factorId,
+                bias: f.bias,
+                effectiveWeight: Number(f.effectiveWeight.toFixed(3)),
+              })),
+              mgsCollinear: snapshot.telemetryEvent?.collinearFactors ?? [],
+            }
+          : null;
+
+      if (includeDetailedBarLogs && barLogEntry) {
+        detailedBarLogs.push(barLogEntry);
+      }
+      if (!willEnter && barLogEntry && fwdPct !== undefined && Math.abs(fwdPct) >= 1.2 && missedBigMoves.length < 30) {
+        missedBigMoves.push(barLogEntry);
+      }
+
       if (isBlocked) {
         const reasonKey = snapshot.blockReason
           ?? (snapshot.noiseBandActive ? 'BLOCKED_NOISE_BAND' : snapshot.macroVetoActive ? 'MACRO_VETO' : 'BLOCKED_EVENT');
@@ -546,7 +602,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
               : snapshot.recommendedAction === 'SELL' || snapshot.recommendedAction === 'STRONG_SELL'
                 ? 'BEARISH'
                 : 'NEUTRAL';
-        if (snapshot.compositeScore >= 60 && cfBias !== 'NEUTRAL') {
+        if (snapshot.compositeScore >= 55 && cfBias !== 'NEUTRAL') {
           blockedCounterfactual.totalBlockedSetups++;
           const cfSide: TradeSide = cfBias === 'BULLISH' ? 'BUY' : 'SELL';
           const cfAtr = ind15m.atr14 ?? bar.close * minSlPct;
@@ -706,6 +762,8 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           capitalSavedUsd: Number(blockedCounterfactual.capitalSavedUsd.toFixed(2)),
           missedProfitUsd: Number(blockedCounterfactual.missedProfitUsd.toFixed(2)),
         },
+        missedBigMoves,
+        ...(includeDetailedBarLogs ? { detailedBarLogs } : {}),
       },
     };
   } finally {

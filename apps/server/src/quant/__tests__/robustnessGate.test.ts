@@ -180,11 +180,16 @@ describe('Task 5: Offline Robustness & Upcomers $50K Monte Carlo Harness', () =>
     const res = runKlineReplay({
       symbol: 'SOLUSDT',
       candles15m: sample,
+      includeDetailedBarLogs: true,
       matrixExtras,
     });
     expect(res.fullMatrixActive).toBe(true);
     expect(res.vpinBypassed).toBe(false);
     expect(res.auditSummary.totalBarsEvaluated).toBeGreaterThan(0);
     expect(Array.isArray(res.auditSummary.pillarScorecard)).toBe(true);
+    expect(Array.isArray(res.auditSummary.missedBigMoves)).toBe(true);
+    expect(res.auditSummary.detailedBarLogs?.length).toBe(
+      res.auditSummary.totalBarsEvaluated
+    );
   });
 });

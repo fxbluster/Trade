@@ -21,6 +21,7 @@ interface CliArgs {
   fullMatrix: boolean;
   refresh: boolean;
   threshold: number;
+  detailedLogs: boolean;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -30,6 +31,7 @@ function parseArgs(argv: string[]): CliArgs {
   let fullMatrix = false;
   let refresh = false;
   let threshold = 70;
+  let detailedLogs = false;
 
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) {
@@ -44,6 +46,8 @@ function parseArgs(argv: string[]): CliArgs {
       fullMatrix = true;
     } else if (arg === '--refresh') {
       refresh = true;
+    } else if (arg === '--detailed-logs') {
+      detailedLogs = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage: tsx src/scripts/robustnessCli.ts --mode=wfa,mc,sweep,exec --symbol=SOLUSDT --days=30 [--full-matrix] [--refresh] [--threshold=70]'
@@ -67,7 +71,7 @@ function parseArgs(argv: string[]): CliArgs {
     throw new Error(`Invalid --days value "${days}". Must be a positive number.`);
   }
 
-  return { modes, symbol, days, fullMatrix, refresh, threshold };
+  return { modes, symbol, days, fullMatrix, refresh, threshold, detailedLogs };
 }
 
 function loadFixture(symbol: string): KlineCandle[] {
@@ -85,7 +89,7 @@ function loadFixture(symbol: string): KlineCandle[] {
 
 async function main(): Promise<void> {
   try {
-    const { modes, symbol, days, fullMatrix, refresh, threshold } = parseArgs(process.argv.slice(2));
+    const { modes, symbol, days, fullMatrix, refresh, threshold, detailedLogs } = parseArgs(process.argv.slice(2));
     let candles: KlineCandle[];
     let matrixExtras: Record<string, FullMatrixBarExtras> | undefined;
 
@@ -115,11 +119,21 @@ async function main(): Promise<void> {
           symbol,
           candles15m: candles,
           consensusThreshold: fullMatrix ? threshold : 65,
+          includeDetailedBarLogs: detailedLogs,
           ...(matrixExtras ? { matrixExtras } : {}),
         })
       : null;
 
     if (fullMatrix && replay) {
+      let detailedLogsPath: string | undefined;
+      const { detailedBarLogs, ...cleanAuditSummary } = replay.auditSummary;
+      if (detailedLogs && detailedBarLogs) {
+        const cacheDir = path.resolve(import.meta.dirname, '../quant/robustness/fixtures/cache');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        detailedLogsPath = path.join(cacheDir, `kronos_${symbol.toLowerCase()}_${days}d_logs.json`);
+        fs.writeFileSync(detailedLogsPath, JSON.stringify(detailedBarLogs, null, 2));
+      }
+
       output.fullMatrixReplay = {
         totalTrades: replay.totalTrades,
         winRate: replay.winRate,
@@ -128,7 +142,8 @@ async function main(): Promise<void> {
         maxDrawdownUsd: replay.maxDrawdownUsd,
         fullMatrixActive: replay.fullMatrixActive,
         vpinBypassed: replay.vpinBypassed,
-        auditSummary: replay.auditSummary,
+        auditSummary: cleanAuditSummary,
+        ...(detailedLogsPath ? { detailedLogsPath } : {}),
         trades: replay.trades,
       };
     }

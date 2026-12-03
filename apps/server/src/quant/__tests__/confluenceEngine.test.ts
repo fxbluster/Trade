@@ -24,9 +24,9 @@ describe('LiquidationEngine', () => {
     });
 
     expect(result.id).toBe('LIQ_MAGNET');
-    expect(result.bias).toBe('BULLISH');
+    expect(result.bias).toBe('BEARISH');
     expect(result.confirmed).toBe(true);
-    expect(result.valueText).toContain('Short Liq Magnet');
+    expect(result.valueText).toContain('Short Liq Rejection');
   });
 
   it('evaluates to BEARISH when long liquidation pool is within 1.0x ATR', () => {
@@ -40,9 +40,9 @@ describe('LiquidationEngine', () => {
       ],
     });
 
-    expect(result.bias).toBe('BEARISH');
+    expect(result.bias).toBe('BULLISH');
     expect(result.confirmed).toBe(true);
-    expect(result.valueText).toContain('Long Liq Magnet');
+    expect(result.valueText).toContain('Long Liq Bounce');
   });
 
   it('evaluates to NEUTRAL when nearest pool is beyond 1.0x ATR', () => {

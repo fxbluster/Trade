@@ -453,9 +453,9 @@ describe('Server Quant Unit Test Suite', () => {
         ],
       });
 
-      expect(res.bias).toBe('BULLISH');
+      expect(res.bias).toBe('BEARISH');
       expect(res.confirmed).toBe(true);
-      expect(res.valueText).toContain('Short Liq Magnet: $101');
+      expect(res.valueText).toContain('Short Liq Rejection: $101');
     });
 
     it('evaluates to NEUTRAL when ATR is tiny and nearest cluster is outside trigger', () => {

@@ -134,15 +134,15 @@ export function computeReplaySlTpLevels(params: SlTpGeometryParams): {
     side,
     atr,
     leverage = 10,
-    minSlPct = 0.01,
+    minSlPct = 0.008,
     snapshot = null,
     clusters = [],
   } = params;
 
   const priceDecimals = anchorPrice < 10 ? 4 : 2;
   const estLiq = calculateLiquidationPrice(side, anchorPrice, leverage, 0.005);
-  const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / 1.5);
-  const minSlDist = Math.max(1.5 * effectiveAtr, anchorPrice * minSlPct);
+  const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / 2.0);
+  const minSlDist = Math.max(2.0 * effectiveAtr, anchorPrice * minSlPct);
   const rawSl = side === 'BUY' ? anchorPrice - minSlDist : anchorPrice + minSlDist;
   const stopLoss = Number(
     (side === 'BUY' ? Math.max(rawSl, estLiq * 1.005) : Math.min(rawSl, estLiq * 0.995)).toFixed(
@@ -150,10 +150,8 @@ export function computeReplaySlTpLevels(params: SlTpGeometryParams): {
     )
   );
 
-  const isLowVolRegime = anchorPrice > 0 && atr > 0 && atr / anchorPrice < 0.006;
-  const minTp1FloorPct = isLowVolRegime ? 0.0075 : 0.01;
-  const minTp1Dist = Math.max(0.8 * effectiveAtr, anchorPrice * minTp1FloorPct);
-  const maxTp1Dist = Math.max(1.2 * effectiveAtr, anchorPrice * minSlPct);
+  const minTp1Dist = Math.max(3.0 * effectiveAtr, anchorPrice * 0.012);
+  const maxTp1Dist = Math.max(4.0 * effectiveAtr, anchorPrice * 0.02);
 
   let clusterTp1: number | null = null;
   if (snapshot?.macroRegime && clusters.length > 0) {
@@ -186,7 +184,7 @@ export function computeReplaySlTpLevels(params: SlTpGeometryParams): {
   if (clusterTp1 !== null) {
     tp1 = Number(clusterTp1.toFixed(priceDecimals));
   } else {
-    const atrTp1Reward = Math.max(1.0 * effectiveAtr, anchorPrice * minTp1FloorPct);
+    const atrTp1Reward = minTp1Dist;
     tp1 = Number(
       (side === 'BUY' ? anchorPrice + atrTp1Reward : anchorPrice - atrTp1Reward).toFixed(
         priceDecimals
@@ -195,9 +193,9 @@ export function computeReplaySlTpLevels(params: SlTpGeometryParams): {
   }
 
   const tp2Reward = Math.max(
-    2.5 * effectiveAtr,
-    Math.abs(tp1 - anchorPrice) * 2,
-    anchorPrice * 0.022
+    4.5 * effectiveAtr,
+    Math.abs(tp1 - anchorPrice) * 1.5,
+    anchorPrice * 0.024
   );
   const tp2 = Number(
     (side === 'BUY' ? anchorPrice + tp2Reward : anchorPrice - tp2Reward).toFixed(priceDecimals)

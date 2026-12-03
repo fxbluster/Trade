@@ -103,20 +103,20 @@ export class LiqClustersFactor implements IAlphaFactor {
     const longTriggered = nearestLongCluster && nearestLongDistPct <= proximityThresholdPct;
 
     if (shortTriggered && !longTriggered) {
-      // Short liquidation pool is within 0.45x ATR above price -> Bullish magnet draw
+      // Short liquidation pool within 0.45x ATR above price -> Bearish sweep rejection
       const proximityRatio = Math.max(0, 1 - nearestShortDistPct / proximityThresholdPct);
-      rawAlpha = 0.5 + proximityRatio * 0.5;
+      rawAlpha = -(0.5 + proximityRatio * 0.5);
       confidence = Math.min(1.0, 0.6 + proximityRatio * 0.4);
     } else if (longTriggered && !shortTriggered) {
-      // Long liquidation pool is within 0.45x ATR below price -> Bearish magnet draw
+      // Long liquidation pool within 0.45x ATR below price -> Bullish sweep bounce
       const proximityRatio = Math.max(0, 1 - nearestLongDistPct / proximityThresholdPct);
-      rawAlpha = -(0.5 + proximityRatio * 0.5);
+      rawAlpha = 0.5 + proximityRatio * 0.5;
       confidence = Math.min(1.0, 0.6 + proximityRatio * 0.4);
     } else if (shortTriggered && longTriggered) {
       // Price is flanked by both clusters within 0.45x ATR: compare volumes and proximity
       const shortRatio = 1 - nearestShortDistPct / proximityThresholdPct;
       const longRatio = 1 - nearestLongDistPct / proximityThresholdPct;
-      const netRatio = shortRatio - longRatio;
+      const netRatio = longRatio - shortRatio;
       rawAlpha = Math.max(-0.8, Math.min(0.8, netRatio));
       confidence = 0.5;
     } else {

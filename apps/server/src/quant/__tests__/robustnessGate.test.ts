@@ -62,9 +62,9 @@ describe('Task 5: Offline Robustness & Upcomers $50K Monte Carlo Harness', () =>
       atr: 0.4, // low vol (< 0.6% of price)
       leverage: 10,
     });
-    expect(levels.stopLoss).toBeCloseTo(99.0, 2);
-    expect(levels.tp1).toBeGreaterThanOrEqual(100.75);
-    expect(levels.tp2).toBeGreaterThanOrEqual(102.2);
+    expect(levels.stopLoss).toBeCloseTo(99.2, 2);
+    expect(levels.tp1).toBeGreaterThanOrEqual(101.2);
+    expect(levels.tp2).toBeGreaterThanOrEqual(102.4);
   });
 
   it('runKlineReplay bypasses VPIN gating and runs deterministically on fixture', () => {

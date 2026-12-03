@@ -23,11 +23,11 @@ const FACTOR_ID = 'FUNDING_ARBITRAGE';
 const FACTOR_NAME = 'Funding Arbitrage';
 const DEFAULT_WEIGHT = 0.10;
 
-// Funding rate thresholds (per 8-hour period)
-const NEUTRAL_FUNDING_BAND = 0.0001; // 0.01%
-const HIGH_FUNDING_THRESHOLD = 0.0003; // 0.03% (annualized ~33%)
-const EXTREME_FUNDING_THRESHOLD = 0.0008; // 0.08% (annualized ~88%)
-const NEGATIVE_FUNDING_THRESHOLD = -0.0002; // -0.02%
+// Funding rate thresholds (per 8-hour period) — calibrated on 30d Kronos Full-Matrix
+const NEUTRAL_FUNDING_BAND = 0.00004; // 0.004%
+const HIGH_FUNDING_THRESHOLD = 0.00015; // 0.015%
+const EXTREME_FUNDING_THRESHOLD = 0.0005; // 0.05%
+const NEGATIVE_FUNDING_THRESHOLD = -0.00015; // -0.015%
 
 export class FundingArbitrageFactor implements IAlphaFactor {
   readonly id = FACTOR_ID;
@@ -90,8 +90,8 @@ export class FundingArbitrageFactor implements IAlphaFactor {
     } else if (Math.abs(fundingRate) <= NEUTRAL_FUNDING_BAND) {
       fundingSignal = 0; // Balanced funding
     } else {
-      // Mild drift
-      fundingSignal = -fundingRate / HIGH_FUNDING_THRESHOLD * 0.3;
+      // Mild drift (0.004%..0.015%): scale up to 0.35 so >= 0.006% crosses 0.10 bias threshold
+      fundingSignal = (-fundingRate / HIGH_FUNDING_THRESHOLD) * 0.35;
     }
 
     // 2. Evaluate Spot-Perp Basis Spread (if spot price available)

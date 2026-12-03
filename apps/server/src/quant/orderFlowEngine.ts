@@ -720,6 +720,48 @@ export class OrderFlowEngine {
       };
     }
 
+    // [v2.24] 15-minute rolling absorption divergence fallback (Kronos Full-Matrix calibrated)
+    if (this.minuteBars.length >= 5) {
+      let sumBuy15m = 0;
+      let sumSell15m = 0;
+      for (const mb of this.minuteBars) {
+        sumBuy15m += mb.buyVol;
+        sumSell15m += mb.sellVol;
+      }
+      const totalVol15m = sumBuy15m + sumSell15m;
+      const firstOpen = this.minuteBars[0]!.openPrice;
+      const priceRet15m = firstOpen > 0 ? (markPrice - firstOpen) / firstOpen : 0;
+      if (totalVol15m > 0) {
+        const deltaRatio15m = (sumBuy15m - sumSell15m) / totalVol15m;
+        if (deltaRatio15m <= -0.18 && priceRet15m >= 0) {
+          const score = Math.min(95, Math.round(72 + Math.min(23, Math.abs(deltaRatio15m) * 40)));
+          return {
+            id: 'CVD_ABSORPTION' as any,
+            title: 'CVD Volume Delta Absorption',
+            score,
+            bias: 'BULLISH',
+            valueText: `15m Bullish Absorption (d=${(deltaRatio15m * 100).toFixed(0)}%)`,
+            subText: `Passive bids absorbed 15m sell pressure while price held (+${(priceRet15m * 100).toFixed(2)}%)`,
+            confirmed: true,
+            updatedAt: this.lastUpdate || now,
+          };
+        }
+        if (deltaRatio15m >= 0.18 && priceRet15m <= 0) {
+          const score = Math.min(95, Math.round(72 + Math.min(23, Math.abs(deltaRatio15m) * 40)));
+          return {
+            id: 'CVD_ABSORPTION' as any,
+            title: 'CVD Volume Delta Absorption',
+            score,
+            bias: 'BEARISH',
+            valueText: `15m Bearish Absorption (d=+${(deltaRatio15m * 100).toFixed(0)}%)`,
+            subText: `Passive asks absorbed 15m buy pressure while price stalled (${(priceRet15m * 100).toFixed(2)}%)`,
+            confirmed: true,
+            updatedAt: this.lastUpdate || now,
+          };
+        }
+      }
+    }
+
     return {
       id: 'CVD_ABSORPTION' as any,
       title: 'CVD Volume Delta Absorption',

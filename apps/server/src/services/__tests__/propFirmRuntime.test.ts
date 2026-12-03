@@ -633,13 +633,13 @@ describe('PropFirm Runtime Integration (Task 3)', () => {
 
     setBuySnapshot(confluenceEngine);
     markPrice = 100;
-    // On $5,000 wallet with 3% SL (atr=2, 1.5*2=3):
-    // 1% wallet risk ($50) / 3% SL = $1,666.67 notional ($166.67 margin, 16.67 qty).
+    // On $5,000 wallet with 4% SL (atr=2, 2.0*2=4):
+    // 1% wallet risk ($50) / 4% SL = $1,250 notional ($125 margin, 12.5 qty).
     await autoPilot.onTick('SOLUSDT', 100);
 
     expect(mockBroker.openOrderCalls).toHaveLength(1);
     const placed = mockBroker.openOrderCalls[0];
-    expect(placed.marginUsd).toBe(166.67);
-    expect(placed.quantity).toBeCloseTo(16.67, 2);
+    expect(placed.marginUsd).toBe(125);
+    expect(placed.quantity).toBeCloseTo(12.5, 2);
   });
 });

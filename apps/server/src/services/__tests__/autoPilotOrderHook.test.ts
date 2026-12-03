@@ -34,7 +34,7 @@ describe('AutoPilotManager onOrderDispatched hook', () => {
         action: 'EXECUTED',
         tradeId: 't_123',
         price: 100,
-        marginUsd: 44.44, // v2.20 1% risk cap ($10 / 2.25% SL = $444.44 notional)
+        marginUsd: 33.33, // v2.24 1% risk cap ($10 / 3.0% SL = $333.33 notional)
         leverage: 10,
         atr: 1.5,
       })
@@ -43,8 +43,8 @@ describe('AutoPilotManager onOrderDispatched hook', () => {
     expect(JSON.parse(dispatchedArg.sizingBreakdownJson)).toMatchObject({
       horizonMode: 'DUAL_15M_1M',
       atr15m: 1.5,
-      slPct: 2.25,
-      tp1Pct: 1.5,
+      slPct: 3,
+      tp1Pct: 4.5,
     });
   });
 

@@ -733,9 +733,9 @@ describe('Next-Gen Alpha Factors', () => {
       };
 
       const out = factor.computeFactor(ctx);
-      expect(out.rawAlpha).toBeGreaterThan(0.5); // Bullish magnet draw
-      expect(out.bias).toBe('BULLISH');
-      expect(out.rawAlpha).toBeLessThanOrEqual(1.0);
+      expect(out.rawAlpha).toBeLessThan(-0.5); // Bearish sweep rejection
+      expect(out.bias).toBe('BEARISH');
+      expect(out.rawAlpha).toBeGreaterThanOrEqual(-1.0);
     });
 
     it('triggers bearish magnet when price is within 0.45x ATR of long liquidation pool', () => {
@@ -780,9 +780,9 @@ describe('Next-Gen Alpha Factors', () => {
       };
 
       const out = factor.computeFactor(ctx);
-      expect(out.rawAlpha).toBeLessThan(-0.5); // Bearish magnet draw
-      expect(out.bias).toBe('BEARISH');
-      expect(out.rawAlpha).toBeGreaterThanOrEqual(-1.0);
+      expect(out.rawAlpha).toBeGreaterThan(0.5); // Bullish sweep bounce
+      expect(out.bias).toBe('BULLISH');
+      expect(out.rawAlpha).toBeLessThanOrEqual(1.0);
     });
 
     it('handles edge case when price is zero or negative gracefully', () => {

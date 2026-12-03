@@ -245,18 +245,18 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(mockBroker.openOrderCalls.length).toBe(1);
     const orderReq = mockBroker.openOrderCalls[0];
 
-    // Verify 1% risk-capped notional ($10 / 2.25% SL = $444.44 -> $44.44 margin)
-    expect(orderReq.marginUsd).toBe(44.44);
+    // Verify 1% risk-capped notional ($10 / 3.0% SL = $333.33 -> $33.33 margin)
+    expect(orderReq.marginUsd).toBe(33.33);
     expect(orderReq.leverage).toBe(10);
     expect(orderReq.side).toBe('BUY');
     expect(orderReq.orderType).toBe('MARKET');
 
-    // Stop loss at 1.5x ATR (1.5 * 1.5 = 2.25) -> 100 - 2.25 = 97.75
-    expect(orderReq.stopLoss).toBe(97.75);
+    // Stop loss at 2.0x ATR (2.0 * 1.5 = 3.0) -> 100 - 3.0 = 97.00
+    expect(orderReq.stopLoss).toBe(97);
 
-    // [DEF-03 / ARCH-02] TP1 calibrated to 1.0x ATR14 (100 + 1.5 = 101.50), TP2 = 2.5x ATR14 (103.75)
-    expect(orderReq.tp1).toBe(101.5);
-    expect(orderReq.tp2).toBe(103.75);
+    // [v2.24] TP1 calibrated to 3.0x ATR14 (100 + 4.5 = 104.50), TP2 = 4.5x ATR14 (106.75)
+    expect(orderReq.tp1).toBe(104.5);
+    expect(orderReq.tp2).toBe(106.75);
 
     expect(autoPilot.getState()).toBe('POSITION_OPEN');
   });
@@ -1129,10 +1129,10 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     await tinyAtrAutoPilot.onTick('SOLUSDT', 100);
     expect(mockBroker.openOrderCalls).toHaveLength(1);
     const req = mockBroker.openOrderCalls[0];
-    // SL floored at 1.00% -> 100 - 1.00 = 99.00
-    expect(req.stopLoss).toBe(99);
-    // TP1/TP2 scaled with v2.20 floors: TP1 >= 101.00, TP2 >= 102.20
-    expect(req.tp1).toBeGreaterThanOrEqual(101);
+    // SL floored at 0.80% -> 100 - 0.80 = 99.20
+    expect(req.stopLoss).toBe(99.2);
+    // TP1/TP2 scaled with v2.24 floors: TP1 >= 101.20, TP2 >= 102.40
+    expect(req.tp1).toBeGreaterThanOrEqual(101.2);
     expect(req.tp2).toBeGreaterThanOrEqual(102.2);
   });
 
@@ -1235,10 +1235,10 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
       clusters: [],
       useClusterTp1: false,
     });
-    // 1.5 * 1.5 = 2.25 -> SL = 97.75; TP1 = 100 + 1.5 = 101.5; TP2 = 100 + max(3.75, 3.0, 2.2) = 103.75
-    expect(levels.stopLoss).toBe(97.75);
-    expect(levels.tp1).toBe(101.5);
-    expect(levels.tp2).toBe(103.75);
+    // 2.0 * 1.5 = 3.0 -> SL = 97.0; TP1 = 100 + 4.5 = 104.5; TP2 = 100 + max(6.75, 6.75, 2.4) = 106.75
+    expect(levels.stopLoss).toBe(97);
+    expect(levels.tp1).toBe(104.5);
+    expect(levels.tp2).toBe(106.75);
 
     const engine = new ChasingExecutionEngine(mockBroker, { debouncMs: 250 });
     expect(engine.getEffectiveDebounceMs(0.001, 0.002)).toBe(250);

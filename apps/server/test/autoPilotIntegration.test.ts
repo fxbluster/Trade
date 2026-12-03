@@ -638,10 +638,10 @@ describe('AutoPilotManager Next-Gen Modular Integration', () => {
       const active = tradesRepo.getActivePosition('BINANCE_DEMO', 'SOLUSDT');
       expect(active).not.toBeNull();
       expect(active!.entry_price).toBe(102);
-      // Anchored on 102 with ATR=1.0 -> minSlDist=1.5 -> SL=100.50 (not 98.50 from markPrice=100)
-      expect(active!.stop_loss).toBe(100.5);
+      // Anchored on 102 with ATR=1.0 -> minSlDist=2.0 -> SL=100.00 (not 98.00 from markPrice=100)
+      expect(active!.stop_loss).toBe(100);
       const slAlgo = broker.createAlgoOrderCalls.find((c) => c.type === 'STOP_MARKET');
-      expect(slAlgo?.triggerPrice).toBe(100.5);
+      expect(slAlgo?.triggerPrice).toBe(100);
       expect(active!.tp1).toBeGreaterThan(102);
       expect(active!.tp2).toBeGreaterThan(active!.tp1!);
     });

@@ -163,7 +163,7 @@ export class LiquidationEngine {
       return `$${v.toFixed(0)}`;
     };
 
-    // Check confirmation condition: within threshold ATR
+    // Check confirmation condition: within threshold ATR (Kronos 30d-calibrated: sweep rejection / support bounce)
     if (atrRatioAbove <= threshold && atrRatioAbove < atrRatioBelow) {
       const proximityFactor = Math.max(0, 1 - atrRatioAbove / threshold);
       const score = Math.min(100, Math.round(50 + proximityFactor * 40));
@@ -172,9 +172,9 @@ export class LiquidationEngine {
         id: pillarId,
         title: 'Liquidation Heat Clusters',
         score,
-        bias: 'BULLISH',
-        valueText: `Short Liq Magnet: $${fmtPrice(poolAbove!)} (${atrRatioAbove.toFixed(1)}x ATR)${volInfo}`,
-        subText: 'Price attracted upward toward short stop cluster',
+        bias: 'BEARISH',
+        valueText: `Short Liq Rejection: $${fmtPrice(poolAbove!)} (${atrRatioAbove.toFixed(1)}x ATR)${volInfo}`,
+        subText: 'Overhead short liquidation wall acting as sweep resistance',
         confirmed: true,
         updatedAt: now,
       };
@@ -188,9 +188,9 @@ export class LiquidationEngine {
         id: pillarId,
         title: 'Liquidation Heat Clusters',
         score,
-        bias: 'BEARISH',
-        valueText: `Long Liq Magnet: $${fmtPrice(poolBelow!)} (${atrRatioBelow.toFixed(1)}x ATR)${volInfo}`,
-        subText: 'Price attracted downward toward long stop cluster',
+        bias: 'BULLISH',
+        valueText: `Long Liq Bounce: $${fmtPrice(poolBelow!)} (${atrRatioBelow.toFixed(1)}x ATR)${volInfo}`,
+        subText: 'Underneath long liquidation pool acting as sweep support',
         confirmed: true,
         updatedAt: now,
       };

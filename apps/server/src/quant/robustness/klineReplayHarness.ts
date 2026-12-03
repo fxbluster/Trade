@@ -8,6 +8,7 @@ import { ConfluenceEngine } from '../confluenceEngine.js';
 import { calculateIndicators } from '../indicators.js';
 import { NoiseBandEngine } from '../noiseBandEngine.js';
 import { CvdEngine } from '../cvd.js';
+import { FundingArbitrageFactor } from '../factors/fundingArbitrageFactor.js';
 import type { FullMatrixBarExtras } from './binanceVisionLoader.js';
 
 export interface ReplayTrade {
@@ -346,6 +347,9 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       noiseBandMultiplier
     );
     const engine = new ConfluenceEngine({ noiseBandEngine: noiseEngine });
+    if (fullMatrixActive && engine.alphaRegistry && process.env.ENABLE_FUNDING_ARBITRAGE !== 'false') {
+      engine.alphaRegistry.registerFactor(new FundingArbitrageFactor());
+    }
     engine.setConsensusThreshold(consensusThreshold);
     const cvdEngine = fullMatrixActive ? new CvdEngine(symbol) : null;
 
@@ -482,6 +486,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       }
       const vwap = vwapDen > 0 ? vwapNum / vwapDen : bar.close;
 
+      const evalTimestampMs = fullMatrixActive ? barTimeMs + 15 * 60_000 - 1_000 : barTimeMs;
       const snapshot = engine.evaluate({
         symbol,
         currentPrice: bar.close,
@@ -494,7 +499,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
         prevCandle15m: prevBar,
         candles: windowSlice,
         vwap,
-        timestamp: barTimeMs,
+        timestamp: evalTimestampMs,
         depth: fullMatrixActive ? engine.orderFlowEngine.getDepth() : undefined,
         fundingRate: barExtra?.fundingRate,
         spotPrice: fullMatrixActive ? bar.close : undefined,

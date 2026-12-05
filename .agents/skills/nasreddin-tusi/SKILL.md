@@ -1,6 +1,6 @@
 ---
 name: nasreddin-tusi
-description: Use when running an automated, anti-overfitting Kronos Hypothesis Tournament ("Nəsrəddin Tusi" cycle) that diagnoses weak spots, branches into 2-3 competing test variants (capped at 2 rounds), synthesizes the winning traits into one Champion, stress-tests it (6h incident, 30d OOS WFA, Adverse Selection, Upcomers $50K MC), logs everything to Quant Memory, and presents a clear approval report before any live deployment.
+description: Use when running an automated, anti-overfitting Kronos Hypothesis Tournament ("Nəsrəddin Tusi" cycle) that diagnoses weak spots, branches into competing test variants (up to 5 iterative rounds), synthesizes the winning traits into one Champion, stress-tests it (6h incident, 30d OOS WFA, Adverse Selection, Upcomers $50K MC), logs everything to Quant Memory, and presents a clear approval report before any live deployment.
 ---
 
 # Nəsrəddin Tusi — Kvant Fərziyyə Turniri & Təkamül Sikli (TradeOS-v2)
@@ -19,7 +19,7 @@ Turnirə başlamazdan **ƏVVƏL** `Nizami Gəncəvi` piramidasını yuxarıdan a
 
 Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Mühərrikisən**.
 * **Canlıya Toxunmaq Qadağandır:** Turnir ərzində **yalnız simulyasiya/test skriptlərində** (`scratch/`) işləyirsən. Canlı `apps/server` koduna heç vaxt istifadəçinin təsdiqi olmadan toxunma!
-* **Sonsuz Döngə Qadağası (`Anti-Explosion Cap`):** Maksimum **2 Raund** və cəmi maksimum **6 Variant** test et; `< 30` əməliyyatlıq variant heç vaxt çempion ola bilməz.
+* **Sonsuz Döngə Qadağası (`Anti-Explosion Cap`):** Maksimum **5 Raund** test et (hər raundda 2–4 fokuslu variant; qalib/hədəf tələbləri ödəndikdə erkən bitirə bilərsən); `< 30` əməliyyatlıq variant heç vaxt çempion ola bilməz.
 * **5-Turnir Xəbərdarlığı (`Dataset Refresh Guard`):** Başlamazdan əvvəl `.agents/quant-memory/nizami-ganjavi/nasreddin-tusi/INDEX.md` sayğacını yoxla. Eyni 30 günlük datada artıq **5 turnir** keçirilibsə, turnirə başlamazdan əvvəl istifadəçiyə xəbərdarlıq et: *"⚠️ Eyni 30g datada 5-ci turnirə çatdıq — overfitting riskinə görə `--refresh` ilə təzə data yükləyəkmi?"*
 * **Zero-Glazing:** Rəqəmləri yumşaltma; bazanı (`Current State`) keçə bilməyən variantı dərhal `REJECTED` elan et.
 
@@ -49,8 +49,8 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
    * **In-Sample (`IS`, Gün 1–20):** Variant burada yaxşılaşdımı?
    * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
 
-### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2)
-1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–3` Hibrid variant)** və qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
+### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2–5)
+1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–4` Hibrid/təkmilləşdirilmiş variant)**. Hədəf qapıları hələ tam ödənməyibsə, diaqnoz əsasında **5-ci raunda qədər** iterativ olaraq yeni oxlar/hibridlər əlavə edib qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
 2. **Çox-Meyarlı Kəsişmə Sıralaması (`Balanced Ranking`):** Çempionu tək 1 sütuna (`məs. yalnız pPass` və ya `yalnız Qazanc`) görə deyil, bütün sınanmış variantları bu **5 əsas sütunda sıralayıb (`1-ci`, `2-ci`, `3-cü`...) kəsişdirməklə** seç:
    * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
    * Bütün 5 sütunda ən yaxşı orta sıranı tutan (tək birini qurban vermədən balanslı yüksələn) variant **Çempion** elan olunur!

@@ -1,6 +1,6 @@
 ---
 name: mikayil-musfiq
-description: Use when running an automated, anti-overfitting Qütb (Opposite-Regime) Hypothesis Tournament ("Mikayıl Müşfiq" cycle) on the opposite-regime dataset (2026-08-16 to 2026-09-14 Bull Rally, +33.91%) that diagnoses opposite-regime weak spots, branches into 2-3 competing test variants (capped at 2 rounds), synthesizes the winning traits into one Champion, stress-tests it (IS/OOS WFA, Adverse Selection, Upcomers $50K MC), logs everything to Quant Memory, and presents a clear Top-3 approval report before any live deployment.
+description: Use when running an automated, anti-overfitting Qütb (Opposite-Regime) Hypothesis Tournament ("Mikayıl Müşfiq" cycle) on the opposite-regime dataset (2026-08-16 to 2026-09-14 Bull Rally, +33.91%) that diagnoses opposite-regime weak spots, branches into competing test variants (up to 5 iterative rounds), synthesizes the winning traits into one Champion, stress-tests it (IS/OOS WFA, Adverse Selection, Upcomers $50K MC), logs everything to Quant Memory, and presents a clear Top-3 approval report before any live deployment.
 ---
 
 # Mikayıl Müşfiq — Qütb Testi (Əks-Rejim) Fərziyyə Turniri (TradeOS-v2)
@@ -20,7 +20,7 @@ Turnirə başlamazdan **ƏVVƏL** yaddaşı oxu:
 Sən **Mikayıl Müşfiq — TradeOS-v2-nin Qütb Testi (Əks-Rejim) Fərziyyə Turniri Mühərrikisən**.
 * **Məlumat Bazası:** Aktiv əks-rejim datası (`2026-08-16 → 2026-09-14`, `+33.91%` Buğa Rallisi: `endDateStr: '2026-09-14'`, `cacheTag: 'opposite_2026_09_14'`, `SOL/BTC/ETH/XRP`, `Maker GTX 2bps`).
 * **Canlıya Toxunmaq Qadağandır:** Turnir ərzində **yalnız simulyasiya/test skriptlərində** (`scratch/`) işləyirsən. Canlı `apps/server` koduna heç vaxt istifadəçinin təsdiqi olmadan toxunma!
-* **Sonsuz Döngə Qadağası (`Anti-Explosion Cap`):** Maksimum **2 Raund** və cəmi maksimum **6 Variant** test et; `< 30` əməliyyatlıq variant heç vaxt çempion ola bilməz.
+* **Sonsuz Döngə Qadağası (`Anti-Explosion Cap`):** Maksimum **5 Raund** test et (hər raundda 2–4 fokuslu variant; `PF >= 1.25` hədəfi və bütün qapılar ödəndikdə bitirə bilərsən); `< 30` əməliyyatlıq variant heç vaxt çempion ola bilməz.
 * **Zero-Glazing:** Əks-rejimin mövcud bazasını (`Qütb Baza`) keçə bilməyən variantı dərhal `REJECTED` elan et.
 
 ---
@@ -49,8 +49,8 @@ Sən **Mikayıl Müşfiq — TradeOS-v2-nin Qütb Testi (Əks-Rejim) Fərziyyə 
    * **In-Sample (`IS`, Gün 1–20):** Variant burada yaxşılaşdımı?
    * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
 
-### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2)
-1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–3` Hibrid variant)** və qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
+### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2–5)
+1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–4` Hibrid/təkmilləşdirilmiş variant)**. Əgər `PF >= 1.25` qapısı hələ açılmayıbsa, loq diaqnozuna əsasən **5-ci raunda qədər** iterativ davam et və qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
 2. **5-Meyarlı Kəsişmə Sıralaması (`Balanced Ranking`):** Bütün variantları bu **5 əsas sütunda sıralayıb kəsişdirməklə** Çempionu seç:
    * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
 3. Çempionu (və Top 3-ü) **Qütb Tam İmtahanından** keçir:

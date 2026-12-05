@@ -25,7 +25,7 @@ export interface ReplayTrade {
   qty: number;
   pnlUsd: number;
   feesUsd: number;
-  exitReason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'END_OF_DATA';
+  exitReason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'TIME_DECAY_EXIT' | 'STALE_RECOVERY_EXIT' | 'END_OF_DATA';
   telemetry?: {
     compositeScore: number;
     macroRegime: string;
@@ -397,6 +397,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       tp1: number;
       tp2: number;
       qty: number;
+      worstPrice: number;
       telemetry?: ReplayTrade['telemetry'];
     } | null = null;
 
@@ -442,6 +443,12 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       }
 
       if (openTrade) {
+        const prevWorst = openTrade.worstPrice;
+        openTrade.worstPrice =
+          openTrade.side === 'BUY'
+            ? Math.min(openTrade.worstPrice, bar.low)
+            : Math.max(openTrade.worstPrice, bar.high);
+
         const exitCheck = resolveIntraBarExit({
           side: openTrade.side,
           bar,
@@ -450,10 +457,83 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           tp2: openTrade.tp2,
         });
 
-        const timeDecayHit = !exitCheck.hit && barTimeMs - openTrade.entryTime >= 8 * 60 * 60_000;
-        if ((exitCheck.hit && exitCheck.exitReason && exitCheck.exitPrice !== undefined) || timeDecayHit) {
-          const rawExit = timeDecayHit ? bar.close : exitCheck.exitPrice!;
-          const resolvedReason = timeDecayHit ? 'TIME_DECAY_EXIT' : exitCheck.exitReason!;
+        let rawExit: number | undefined = exitCheck.exitPrice;
+        let resolvedReason: ReplayTrade['exitReason'] | undefined = exitCheck.exitReason;
+
+        const tradeAgeMs = barTimeMs - openTrade.entryTime;
+        if (!exitCheck.hit && tradeAgeMs >= 20 * 60_000) {
+          const slDist = Math.abs(openTrade.entryPrice - openTrade.stopLoss);
+          const maxAdverseDist =
+            openTrade.side === 'BUY'
+              ? Math.max(0, openTrade.entryPrice - prevWorst)
+              : Math.max(0, prevWorst - openTrade.entryPrice);
+          const feeSafeBePrice =
+            openTrade.side === 'BUY'
+              ? openTrade.entryPrice * 1.0012
+              : openTrade.entryPrice * 0.9988;
+          const recoveredToFeeSafeBe =
+            openTrade.side === 'BUY' ? bar.high >= feeSafeBePrice : bar.low <= feeSafeBePrice;
+          if (
+            maxAdverseDist >= Math.max(slDist * 0.5, openTrade.entryPrice * 0.0015) &&
+            recoveredToFeeSafeBe
+          ) {
+            rawExit = feeSafeBePrice;
+            resolvedReason = 'STALE_RECOVERY_EXIT';
+          }
+        }
+
+        if (!resolvedReason && tradeAgeMs >= 8 * 60 * 60_000) {
+          const profitPerUnit =
+            openTrade.side === 'BUY'
+              ? bar.close - openTrade.entryPrice
+              : openTrade.entryPrice - bar.close;
+          if (profitPerUnit >= -openTrade.entryPrice * 0.0025) {
+            const windowSlice = candles15m.slice(Math.max(0, i - 100), i + 1);
+            const tickSize = bar.close < 10 ? 0.0001 : 0.01;
+            const ind15m = calculateIndicators(windowSlice, tickSize);
+            const prevBar = candles15m[i - 1] ?? bar;
+            let rHigh = bar.high;
+            let rLow = bar.low;
+            let vNum = 0;
+            let vDen = 0;
+            for (const c of windowSlice.slice(-20)) {
+              if (c.high > rHigh) rHigh = c.high;
+              if (c.low < rLow) rLow = c.low;
+              const tp = (c.high + c.low + c.close) / 3;
+              vNum += tp * c.volume;
+              vDen += c.volume;
+            }
+            const evalTs = fullMatrixActive ? barTimeMs + 15 * 60_000 - 1_000 : barTimeMs;
+            const snap = engine.evaluate({
+              symbol,
+              currentPrice: bar.close,
+              indicators: ind15m,
+              indicators15m: ind15m,
+              cvd: cvdEngine ? cvdEngine.getSnapshot() : null,
+              recentHigh: rHigh,
+              recentLow: rLow,
+              candle15m: bar,
+              prevCandle15m: prevBar,
+              candles: windowSlice,
+              vwap: vDen > 0 ? vNum / vDen : bar.close,
+              timestamp: evalTs,
+              depth: fullMatrixActive ? engine.orderFlowEngine.getDepth() : undefined,
+              fundingRate: barExtra?.fundingRate,
+              spotPrice: fullMatrixActive ? bar.close : undefined,
+            });
+            const thesisLost =
+              !snap.consensusMet ||
+              snap.compositeScore < 55 ||
+              (openTrade.side === 'BUY' && snap.consensusBias !== 'BULLISH') ||
+              (openTrade.side === 'SELL' && snap.consensusBias !== 'BEARISH');
+            if (thesisLost) {
+              rawExit = bar.close;
+              resolvedReason = 'TIME_DECAY_EXIT';
+            }
+          }
+        }
+
+        if (resolvedReason && rawExit !== undefined) {
           const adjExit =
             openTrade.side === 'BUY'
               ? rawExit * (1 - slippageBps / 10_000)
@@ -480,7 +560,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
             qty: openTrade.qty,
             pnlUsd,
             feesUsd: Number(feesUsd.toFixed(2)),
-            exitReason: resolvedReason as any,
+            exitReason: resolvedReason,
             ...(openTrade.telemetry ? { telemetry: openTrade.telemetry } : {}),
           });
           openTrade = null;
@@ -687,6 +767,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           tp1,
           tp2,
           qty,
+          worstPrice: Number(entryPrice.toFixed(4)),
           telemetry: {
             compositeScore: snapshot.compositeScore,
             macroRegime: snapshot.macroRegime,

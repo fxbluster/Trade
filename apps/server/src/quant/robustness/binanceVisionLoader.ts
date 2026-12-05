@@ -30,7 +30,7 @@ export interface FullMatrixDataset {
  * Pure-Node single-entry ZIP extractor using Central Directory headers
  * (handles Binance Vision ZIPs with or without bit-3 data descriptors).
  */
-export function unzipSingleCsvFromBuffer(buf: Buffer): string {
+export function unzipSingleCsvBuffer(buf: Buffer): Buffer {
   // Locate End of Central Directory (PK\x05\x06)
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
@@ -68,12 +68,16 @@ export function unzipSingleCsvFromBuffer(buf: Buffer): string {
   const compressedSlice = buf.subarray(dataStart, dataStart + compressedSize);
 
   if (compressionMethod === 0) {
-    return compressedSlice.toString('utf-8');
+    return compressedSlice;
   }
   if (compressionMethod === 8) {
-    return zlib.inflateRawSync(compressedSlice).toString('utf-8');
+    return zlib.inflateRawSync(compressedSlice);
   }
   throw new Error(`Unsupported ZIP compression method: ${compressionMethod}`);
+}
+
+export function unzipSingleCsvFromBuffer(buf: Buffer): string {
+  return unzipSingleCsvBuffer(buf).toString('utf-8');
 }
 
 function formatUtcDate(ms: number): string {
@@ -84,14 +88,19 @@ function formatUtcMonth(ms: number): string {
   return new Date(ms).toISOString().slice(0, 7);
 }
 
-async function fetchVisionCsv(url: string): Promise<string | null> {
+async function fetchVisionCsvBuffer(url: string): Promise<Buffer | null> {
   const res = await fetch(url);
   if (!res.ok) {
     if (res.status === 404) return null;
     throw new Error(`Binance Vision HTTP ${res.status} for ${url}`);
   }
   const ab = await res.arrayBuffer();
-  return unzipSingleCsvFromBuffer(Buffer.from(ab));
+  return unzipSingleCsvBuffer(Buffer.from(ab));
+}
+
+async function fetchVisionCsv(url: string): Promise<string | null> {
+  const buf = await fetchVisionCsvBuffer(url);
+  return buf ? buf.toString('utf-8') : null;
 }
 
 export function parseKlinesCsv(csv: string): KlineCandle[] {
@@ -295,14 +304,26 @@ export async function loadOrFetchFullMatrixDataset(options: {
   const bookSnapshots: ParsedBookDepthSnapshot[] = [];
 
   for (const dateStr of dateList) {
-    const [kCsv, atCsv, bdCsv] = await Promise.all([
+    const [kCsv, atBuf, bdCsv] = await Promise.all([
       fetchVisionCsv(`${base}/daily/klines/${symbol}/15m/${symbol}-15m-${dateStr}.zip`),
-      fetchVisionCsv(`${base}/daily/aggTrades/${symbol}/${symbol}-aggTrades-${dateStr}.zip`),
+      fetchVisionCsvBuffer(`${base}/daily/aggTrades/${symbol}/${symbol}-aggTrades-${dateStr}.zip`),
       fetchVisionCsv(`${base}/daily/bookDepth/${symbol}/${symbol}-bookDepth-${dateStr}.zip`),
     ]);
 
     if (kCsv) allCandles.push(...parseKlinesCsv(kCsv));
-    if (atCsv) bucketAggTradesTo15m(atCsv, slicesByBar);
+    if (atBuf) {
+      const CHUNK_BYTES = 64 * 1024 * 1024;
+      let offset = 0;
+      while (offset < atBuf.length) {
+        let end = Math.min(atBuf.length, offset + CHUNK_BYTES);
+        if (end < atBuf.length) {
+          const nl = atBuf.indexOf(10, end);
+          end = nl >= 0 ? nl + 1 : atBuf.length;
+        }
+        bucketAggTradesTo15m(atBuf.subarray(offset, end).toString('utf-8'), slicesByBar);
+        offset = end;
+      }
+    }
     if (bdCsv) bookSnapshots.push(...parseBookDepthCsv(bdCsv));
   }
 

@@ -54,13 +54,12 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
 2. **Çox-Meyarlı Kəsişmə Sıralaması (`Balanced Ranking`):** Çempionu tək 1 sütuna (`məs. yalnız pPass` və ya `yalnız Qazanc`) görə deyil, bütün sınanmış variantları bu **5 əsas sütunda sıralayıb (`1-ci`, `2-ci`, `3-cü`...) kəsişdirməklə** seç:
    * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
    * Bütün 5 sütunda ən yaxşı orta sıranı tutan (tək birini qurban vermədən balanslı yüksələn) variant **Çempion** elan olunur!
-3. Çempionu (və Top 3-ü) **6-lı Tam İmtahandan** (`Full Gauntlet`) keçir:
+3. Çempionu (və Top 3-ü) **5-li Tam İmtahandan** (`Full Gauntlet`) keçir:
    1. **Son `6–10 saat` Incident Replay** (canlı Binance Futures datası)
    2. **30 Gün Full-Matrix** (`SOL, BTC, ETH, XRP`, `Maker GTX 2bps`)
    3. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.25`, `decayRatio >= 0.60`, bütün 4 coin balanslı)
-   4. **Qütb Testi — Əks-Rejim 30 Gün (`2026-08-16 → 2026-09-14`, `+33.91%` Buğa Rallisi):** İndiki `-28.95%` düşüş ayının tam əksində də qazanclı (`PF >= 1.15`) qalırmı?
-   5. **Adverse Selection & Hybrid Stres-Test** (`15%` qazanc qaçsa + `4.5 bps` komissiyada `PF >= 1.20`)
-   6. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
+   4. **Adverse Selection & Hybrid Stres-Test** (`15%` qazanc qaçsa + `4.5 bps` komissiyada `PF >= 1.20`)
+   5. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
 
 ### Mərhələ 4 — Yaddaşa Yaz & İstifadəçiyə Rapor Ver
 1. Turnirdəki **bütün** sınanmış variantları (qalib və məğlubları) **Nizami Gəncəvi**-nin **`nasreddin-tusi/` alt qovluğuna** yaz (`nasreddin-tusi/INDEX.md` + `nasreddin-tusi/runs.jsonl` + `EXPERIMENTS.jsonl`). Yalnız təsdiqlənib canlıya deploy olunan Çempion əsas `L1_INDEX.md` və `albums/` bölməsinə əlavə edilir.

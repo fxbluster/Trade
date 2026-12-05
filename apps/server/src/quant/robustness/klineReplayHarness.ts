@@ -25,7 +25,14 @@ export interface ReplayTrade {
   qty: number;
   pnlUsd: number;
   feesUsd: number;
-  exitReason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'TIME_DECAY_EXIT' | 'STALE_RECOVERY_EXIT' | 'END_OF_DATA';
+  exitReason:
+    | 'STOP_LOSS'
+    | 'TP1'
+    | 'TP2'
+    | 'TRAILING_GIVEBACK_HALF'
+    | 'TIME_DECAY_EXIT'
+    | 'STALE_RECOVERY_EXIT'
+    | 'END_OF_DATA';
   telemetry?: {
     compositeScore: number;
     macroRegime: string;
@@ -397,7 +404,11 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
       tp1: number;
       tp2: number;
       qty: number;
+      atr: number;
       worstPrice: number;
+      peakPrice: number;
+      peakMfe: number;
+      trailingActive: boolean;
       telemetry?: ReplayTrade['telemetry'];
     } | null = null;
 
@@ -449,6 +460,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
             ? Math.min(openTrade.worstPrice, bar.low)
             : Math.max(openTrade.worstPrice, bar.high);
 
+        // Conservative SL-first check against current SL (including any prior Dynamic Trailing SL)
         const exitCheck = resolveIntraBarExit({
           side: openTrade.side,
           bar,
@@ -460,8 +472,74 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
         let rawExit: number | undefined = exitCheck.exitPrice;
         let resolvedReason: ReplayTrade['exitReason'] | undefined = exitCheck.exitReason;
 
+        // Update Peak Price / MFE (matching autoPilotManager.ts lines 2021-2082)
+        if (!exitCheck.hit) {
+          const barExtreme = openTrade.side === 'BUY' ? bar.high : bar.low;
+          const barMfe =
+            openTrade.side === 'BUY'
+              ? barExtreme - openTrade.entryPrice
+              : openTrade.entryPrice - barExtreme;
+          if (barMfe > openTrade.peakMfe) {
+            openTrade.peakPrice = barExtreme;
+            openTrade.peakMfe = barMfe;
+          }
+          const minTrailActivationMfe = Math.max(
+            2.5 * openTrade.atr,
+            openTrade.entryPrice * 0.011
+          );
+          if (!openTrade.trailingActive && openTrade.peakMfe >= minTrailActivationMfe) {
+            openTrade.trailingActive = true;
+          }
+
+          if (openTrade.trailingActive && openTrade.peakMfe >= minTrailActivationMfe) {
+            const givebackThreshold = 0.35 * openTrade.peakMfe;
+            const triggerPrice =
+              openTrade.side === 'BUY'
+                ? openTrade.peakPrice - givebackThreshold
+                : openTrade.peakPrice + givebackThreshold;
+            const isGivebackTriggered =
+              openTrade.side === 'BUY' ? bar.low <= triggerPrice : bar.high >= triggerPrice;
+            if (isGivebackTriggered) {
+              rawExit = triggerPrice;
+              resolvedReason = 'TRAILING_GIVEBACK_HALF';
+            }
+          }
+
+          // Dynamic Trailing Stop / Breakeven lock at >= 2.0x ATR (autoPilotManager.ts lines 2100-2144)
+          if (!resolvedReason && !openTrade.trailingActive && openTrade.peakMfe >= 2.0 * openTrade.atr) {
+            const minNetProfitSl =
+              openTrade.side === 'BUY'
+                ? openTrade.entryPrice * 1.0035
+                : openTrade.entryPrice * 0.9965;
+            const trailDist = 1.0 * openTrade.atr;
+            if (openTrade.side === 'BUY') {
+              const candidateSl = Number((openTrade.peakPrice - trailDist).toFixed(4));
+              if (
+                candidateSl >= minNetProfitSl &&
+                candidateSl > openTrade.stopLoss + 0.1 * openTrade.atr &&
+                candidateSl < bar.close - 0.2 * openTrade.atr
+              ) {
+                openTrade.stopLoss = candidateSl;
+              } else if (minNetProfitSl > openTrade.stopLoss && bar.close > minNetProfitSl + 0.2 * openTrade.atr) {
+                openTrade.stopLoss = Number(minNetProfitSl.toFixed(4));
+              }
+            } else {
+              const candidateSl = Number((openTrade.peakPrice + trailDist).toFixed(4));
+              if (
+                candidateSl <= minNetProfitSl &&
+                candidateSl < openTrade.stopLoss - 0.1 * openTrade.atr &&
+                candidateSl > bar.close + 0.2 * openTrade.atr
+              ) {
+                openTrade.stopLoss = candidateSl;
+              } else if (minNetProfitSl < openTrade.stopLoss && bar.close < minNetProfitSl - 0.2 * openTrade.atr) {
+                openTrade.stopLoss = Number(minNetProfitSl.toFixed(4));
+              }
+            }
+          }
+        }
+
         const tradeAgeMs = barTimeMs - openTrade.entryTime;
-        if (!exitCheck.hit && tradeAgeMs >= 20 * 60_000) {
+        if (!resolvedReason && tradeAgeMs >= 20 * 60_000) {
           const slDist = Math.abs(openTrade.entryPrice - openTrade.stopLoss);
           const maxAdverseDist =
             openTrade.side === 'BUY'
@@ -767,7 +845,11 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
           tp1,
           tp2,
           qty,
+          atr,
           worstPrice: Number(entryPrice.toFixed(4)),
+          peakPrice: Number(entryPrice.toFixed(4)),
+          peakMfe: 0,
+          trailingActive: false,
           telemetry: {
             compositeScore: snapshot.compositeScore,
             macroRegime: snapshot.macroRegime,

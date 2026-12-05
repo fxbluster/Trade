@@ -1018,11 +1018,14 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
       symbol: string;
       barIdx: number;
       price: number;
+      high: number;
+      low: number;
       buyQty: number;
       sellQty: number;
       isBarEnd: boolean;
       barHigh: number;
       barLow: number;
+      depth?: { bids: Array<[number, number]>; asks: Array<[number, number]> };
     }
     const timeline: EventItem[] = [];
 
@@ -1047,22 +1050,31 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         const barMs = bar.time > 1e11 ? bar.time : bar.time * 1000;
         const ex = extras[String(barMs)];
         if (ex && ex.slices1m.length > 0) {
+          const depthByMin = new Map<number, { bids: Array<[number, number]>; asks: Array<[number, number]> }>();
+          if (ex.depth1m) {
+            for (const d1 of ex.depth1m) depthByMin.set(d1.t, { bids: d1.bids, asks: d1.asks });
+          }
           let rHigh = bar.open;
           let rLow = bar.open;
           for (let s = 0; s < ex.slices1m.length; s++) {
             const sl = ex.slices1m[s]!;
-            if (sl.p > rHigh) rHigh = sl.p;
-            if (sl.p < rLow) rLow = sl.p;
+            const slHigh = sl.h ?? sl.p;
+            const slLow = sl.l ?? sl.p;
+            if (slHigh > rHigh) rHigh = slHigh;
+            if (slLow < rLow) rLow = slLow;
             timeline.push({
               ts: sl.t,
               symbol: sym,
               barIdx: i,
               price: sl.p,
+              high: slHigh,
+              low: slLow,
               buyQty: sl.buyQty,
               sellQty: sl.sellQty,
               isBarEnd: s === ex.slices1m.length - 1,
               barHigh: s === ex.slices1m.length - 1 ? bar.high : rHigh,
               barLow: s === ex.slices1m.length - 1 ? bar.low : rLow,
+              ...(depthByMin.has(sl.t) ? { depth: depthByMin.get(sl.t) } : {}),
             });
           }
         } else {
@@ -1071,6 +1083,8 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             symbol: sym,
             barIdx: i,
             price: bar.close,
+            high: bar.high,
+            low: bar.low,
             buyQty: bar.volume * 0.5,
             sellQty: bar.volume * 0.5,
             isBarEnd: true,
@@ -1095,6 +1109,10 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         tp1: number;
         tp2: number;
         qty: number;
+        initialQty: number;
+        partiallyClosed: boolean;
+        partialRealizedPnl: number;
+        partialFeesUsd: number;
         atr: number;
         worstPrice: number;
         peakPrice: number;
@@ -1134,12 +1152,15 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         st.cvdEngine.processTrade({ p: ev.price, q: ev.sellQty, m: true, T: ev.ts });
         st.engine.orderFlowEngine.processTrade(ev.sellQty, true, ev.ts, ev.price);
       }
+      if (ev.depth) {
+        st.engine.orderFlowEngine.updateDepth(ev.depth.bids, ev.depth.asks);
+      }
       if (ev.isBarEnd) {
         st.engine.mtfManager.updateCandle(st.symbol, '15m', bar);
         if (ev.barIdx >= 20) {
           st.engine.smcEngine.onCandleClosed(st.symbol, '15m', st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx + 1));
         }
-        if (ex && (ex.bids.length > 0 || ex.asks.length > 0)) {
+        if (!ev.depth && ex && (ex.bids.length > 0 || ex.asks.length > 0)) {
           st.engine.orderFlowEngine.updateDepth(ex.bids, ex.asks);
         }
       }
@@ -1149,25 +1170,51 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         const prevWorst = open.worstPrice;
         open.worstPrice =
           open.side === 'BUY'
-            ? Math.min(open.worstPrice, ev.price)
-            : Math.max(open.worstPrice, ev.price);
+            ? Math.min(open.worstPrice, ev.low)
+            : Math.max(open.worstPrice, ev.high);
 
         let rawExit: number | undefined;
         let resolvedReason: ReplayTrade['exitReason'] | undefined;
 
-        const hitSl = open.side === 'BUY' ? ev.price <= open.stopLoss : ev.price >= open.stopLoss;
-        const hitTp1 = open.side === 'BUY' ? ev.price >= open.tp1 : ev.price <= open.tp1;
+        const hitSl = open.side === 'BUY' ? ev.low <= open.stopLoss : ev.high >= open.stopLoss;
+        const hitTp1 = !open.partiallyClosed && (open.side === 'BUY' ? ev.high >= open.tp1 : ev.low <= open.tp1);
+        const hitTp2 = open.partiallyClosed && (open.side === 'BUY' ? ev.high >= open.tp2 : ev.low <= open.tp2);
         if (hitSl) {
           rawExit = open.stopLoss;
           resolvedReason = 'STOP_LOSS';
-        } else if (hitTp1) {
-          rawExit = open.tp1;
-          resolvedReason = 'TP1';
+        } else if (hitTp2) {
+          rawExit = open.tp2;
+          resolvedReason = 'TP2';
         } else {
+          if (hitTp1) {
+            const halfQty = Number((open.qty * 0.5).toFixed(4));
+            if (halfQty > 0) {
+              const adjTp1 =
+                open.side === 'BUY'
+                  ? open.tp1 * (1 - slippageBps / 10_000)
+                  : open.tp1 * (1 + slippageBps / 10_000);
+              const grossHalf =
+                open.side === 'BUY'
+                  ? (adjTp1 - open.entryPrice) * halfQty
+                  : (open.entryPrice - adjTp1) * halfQty;
+              const feeHalf = (open.entryPrice + adjTp1) * halfQty * (feeBps / 10_000);
+              open.partialRealizedPnl += grossHalf - feeHalf;
+              open.partialFeesUsd += feeHalf;
+              open.qty = Number((open.qty - halfQty).toFixed(4));
+              open.partiallyClosed = true;
+              const postTp1Sl = Number(
+                (open.side === 'BUY' ? open.entryPrice * 1.0012 : open.entryPrice * 0.9988).toFixed(4)
+              );
+              if (open.side === 'BUY' ? postTp1Sl > open.stopLoss : postTp1Sl < open.stopLoss) {
+                open.stopLoss = postTp1Sl;
+              }
+            }
+          }
+          const barExtreme = open.side === 'BUY' ? ev.high : ev.low;
           const barMfe =
-            open.side === 'BUY' ? ev.price - open.entryPrice : open.entryPrice - ev.price;
+            open.side === 'BUY' ? barExtreme - open.entryPrice : open.entryPrice - barExtreme;
           if (barMfe > open.peakMfe) {
-            open.peakPrice = ev.price;
+            open.peakPrice = barExtreme;
             open.peakMfe = barMfe;
           }
           const minTrailActivationMfe = Math.max(2.5 * open.atr, open.entryPrice * 0.011);
@@ -1180,8 +1227,8 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
               open.side === 'BUY'
                 ? open.peakPrice - givebackThreshold
                 : open.peakPrice + givebackThreshold;
-            if (open.side === 'BUY' ? ev.price <= triggerPrice : ev.price >= triggerPrice) {
-              rawExit = ev.price;
+            if (open.side === 'BUY' ? ev.low <= triggerPrice : ev.high >= triggerPrice) {
+              rawExit = triggerPrice;
               resolvedReason = 'TRAILING_GIVEBACK_HALF';
             }
           }
@@ -1218,9 +1265,9 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             open.side === 'BUY' ? open.entryPrice * 1.0012 : open.entryPrice * 0.9988;
           if (
             maxAdverseDist >= Math.max(slDist * 0.5, open.entryPrice * 0.0015) &&
-            (open.side === 'BUY' ? ev.price >= feeSafeBePrice : ev.price <= feeSafeBePrice)
+            (open.side === 'BUY' ? ev.high >= feeSafeBePrice : ev.low <= feeSafeBePrice)
           ) {
-            rawExit = ev.price;
+            rawExit = feeSafeBePrice;
             resolvedReason = 'STALE_RECOVERY_EXIT';
           }
         }
@@ -1283,7 +1330,8 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
               ? (adjExit - open.entryPrice) * open.qty
               : (open.entryPrice - adjExit) * open.qty;
           const feesUsd = (open.entryPrice + adjExit) * open.qty * (feeBps / 10_000);
-          const pnlUsd = Number((grossPnl - feesUsd).toFixed(2));
+          const pnlUsd = Number((open.partialRealizedPnl + grossPnl - feesUsd).toFixed(2));
+          const totalFees = Number((open.partialFeesUsd + feesUsd).toFixed(2));
           trades.push({
             id: open.id,
             symbol: st.symbol,
@@ -1295,9 +1343,9 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             stopLoss: open.stopLoss,
             tp1: open.tp1,
             tp2: open.tp2,
-            qty: open.qty,
+            qty: open.initialQty,
             pnlUsd,
-            feesUsd: Number(feesUsd.toFixed(2)),
+            feesUsd: totalFees,
             exitReason: resolvedReason,
             ...(open.telemetry ? { telemetry: open.telemetry } : {}),
           });
@@ -1406,6 +1454,10 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         tp1,
         tp2,
         qty,
+        initialQty: qty,
+        partiallyClosed: false,
+        partialRealizedPnl: 0,
+        partialFeesUsd: 0,
         atr,
         worstPrice: Number(entryPrice.toFixed(4)),
         peakPrice: Number(entryPrice.toFixed(4)),

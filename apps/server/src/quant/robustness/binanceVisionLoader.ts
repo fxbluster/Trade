@@ -6,6 +6,8 @@ import type { KlineCandle } from '@tradeos/shared';
 export interface AggTradeSlice1m {
   t: number; // epoch ms
   p: number; // volume-weighted price
+  h?: number; // 1m high price
+  l?: number; // 1m low price
   buyQty: number;
   sellQty: number;
 }
@@ -15,6 +17,7 @@ export interface FullMatrixBarExtras {
   slices1m: AggTradeSlice1m[];
   bids: Array<[number, number]>;
   asks: Array<[number, number]>;
+  depth1m?: Array<{ t: number; bids: Array<[number, number]>; asks: Array<[number, number]> }>;
   fundingRate?: number;
 }
 
@@ -127,7 +130,7 @@ export function parseKlinesCsv(csv: string): KlineCandle[] {
 
 export function bucketAggTradesTo15m(
   csv: string,
-  slicesByBar: Map<number, Map<number, { pv: number; vol: number; buyQty: number; sellQty: number }>>
+  slicesByBar: Map<number, Map<number, { pv: number; vol: number; h: number; l: number; buyQty: number; sellQty: number }>>
 ): void {
   const lines = csv.split('\n');
   const BAR_MS = 15 * 60_000;
@@ -153,11 +156,13 @@ export function bucketAggTradesTo15m(
     }
     let bucket = barMap.get(minTs);
     if (!bucket) {
-      bucket = { pv: 0, vol: 0, buyQty: 0, sellQty: 0 };
+      bucket = { pv: 0, vol: 0, h: price, l: price, buyQty: 0, sellQty: 0 };
       barMap.set(minTs, bucket);
     }
     bucket.pv += price * qty;
     bucket.vol += qty;
+    if (price > bucket.h) bucket.h = price;
+    if (price < bucket.l) bucket.l = price;
     if (isBuyerMaker) {
       bucket.sellQty += qty;
     } else {
@@ -299,7 +304,7 @@ export async function loadOrFetchFullMatrixDataset(options: {
   const allCandles: KlineCandle[] = [];
   const slicesByBar = new Map<
     number,
-    Map<number, { pv: number; vol: number; buyQty: number; sellQty: number }>
+    Map<number, { pv: number; vol: number; h: number; l: number; buyQty: number; sellQty: number }>
   >();
   const bookSnapshots: ParsedBookDepthSnapshot[] = [];
 
@@ -363,8 +368,13 @@ export async function loadOrFetchFullMatrixDataset(options: {
 
   for (const bar of allCandles) {
     const barEndMs = bar.time + 15 * 60_000;
+    const depth1m: Array<{ t: number; bids: Array<[number, number]>; asks: Array<[number, number]> }> = [];
     while (bdIdx < bookSnapshots.length && bookSnapshots[bdIdx]!.ts <= barEndMs) {
       latestBook = bookSnapshots[bdIdx]!;
+      const conv = convertBookDepthToLevels(latestBook, bar.close);
+      if (conv.bids.length > 0 || conv.asks.length > 0) {
+        depth1m.push({ t: Math.floor(latestBook.ts / 60_000) * 60_000, bids: conv.bids, asks: conv.asks });
+      }
       bdIdx++;
     }
     while (frIdx < fundingRates.length && fundingRates[frIdx]!.time <= barEndMs) {
@@ -379,20 +389,23 @@ export async function loadOrFetchFullMatrixDataset(options: {
           .map(([t, v]) => ({
             t,
             p: v.vol > 0 ? Number((v.pv / v.vol).toFixed(4)) : bar.close,
+            h: Number(v.h.toFixed(4)),
+            l: Number(v.l.toFixed(4)),
             buyQty: Number(v.buyQty.toFixed(4)),
             sellQty: Number(v.sellQty.toFixed(4)),
           }))
       : [];
 
-    const { bids, asks } = latestBook
+    const convertedBook = latestBook
       ? convertBookDepthToLevels(latestBook, bar.close)
       : { bids: [], asks: [] };
 
     extrasByBarTime[String(bar.time)] = {
       barTimeMs: bar.time,
       slices1m,
-      bids,
-      asks,
+      bids: convertedBook.bids,
+      asks: convertedBook.asks,
+      ...(depth1m.length > 0 ? { depth1m } : {}),
       ...(latestFunding !== undefined ? { fundingRate: latestFunding } : {}),
     };
   }

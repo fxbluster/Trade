@@ -46,9 +46,10 @@ Qütb Testi sadəcə ümumi PnL çıxarmır — **Kronos kimi bütün daxili loq
 4. **Blokajlar & Zərərli Əməliyyatların Telemetriyası (`blockedCounts` & `trades[].telemetry`):**
    * `COUNTER_IMPULSE_GUARD` və digər blokajlar neçə əməliyyatı saxlayıb (`capitalSavedUsd` vs `missedProfitUsd`)?
    * Ən böyük zərərli `STOP_LOSS` əməliyyatlarının giriş zamanı `compositeScore`, `vpin`, `fundingRate` və aktiv sütunları nə olub?
-5. **Əks-Rejim `IS/OOS` WFA, Stres-Test & Upcomers `$50K` Monte Carlo:**
-   * Əks-rejimin öz içində Gün 1–20 (`IS`) vs Gün 21–30 (`OOS`) sabitliyi (`OOS PF >= 1.15`).
-   * `Miss 15% Wins` və `Hybrid 4.5 bps` stres-testləri.
+5. **Əks-Rejim `IS/OOS` WFA, Sensitivity Sweep, Stres-Test & Upcomers `$50K` Monte Carlo:**
+   * Əks-rejimin öz içində Gün 1–20 (`IS`) vs Gün 21–30 (`OOS`) sabitliyi (`OOS PF >= 1.25`, `decayRatio >= 0.60`).
+   * Parameter Sensitivity Sweep (`cliffEdge` yoxlaması — parametr azca dəyişəndə `PF > 30%` çökməməlidir).
+   * `Miss 15% Wins` və `Hybrid 4.5 bps` stres-testləri (`PF >= 1.20`).
    * `5,000` iterasiyalı Upcomers `$50K` Monte Carlo (`pPass`, `pFailDaily`, `pFailTrailing`, `MDD P95`).
 
 ---
@@ -56,7 +57,7 @@ Qütb Testi sadəcə ümumi PnL çıxarmır — **Kronos kimi bütün daxili loq
 ## 3. Keçid Meyarları (`Qütb Gate`)
 
 Namizədin **Qütb Testindən keçməsi** üçün:
-1. **Qazanclılıq:** Əks-rejimdə `PF >= 1.15` və Xalis Qazanc `> $0` olmalıdır.
+1. **Qazanclılıq:** Əks-rejimdə `PF >= 1.25` və Xalis Qazanc `> $0` olmalıdır.
 2. **Baza ilə Müqayisə:** Bazanı (`Current Live`) əks-rejimdə dağıtmamalıdır.
 3. **Statistik Etibarlılıq:** `Trades >= 30` və `MDD P95 < $2,500`.
 

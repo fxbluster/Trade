@@ -47,7 +47,7 @@ Sən **Mikayıl Müşfiq — TradeOS-v2-nin Qütb Testi (Əks-Rejim) Fərziyyə 
    * **Ox 3 (Kapital / Coin Seçimi):** Məsələn, zəif coin-lərdə risk azaltma və ya konviksiyaya görə risk bölgüsü.
 2. Hər variantı **eyni anda iki bölünmüş pəncərədə** sına:
    * **In-Sample (`IS`, Gün 1–20):** Variant burada yaxşılaşdımı?
-   * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.15` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
+   * **Out-of-Sample (`OOS`, Gün 21–30 — görmədiyi data):** Variant görmədiyi 10 gündə də `PF >= 1.25` saxlayırmı? *(Tək `IS`-də parlayıb `OOS`-də çökən variantı dərhal sil!)*
 
 ### Mərhələ 3 — Çarpaz Hibrid Sintezi & Final İmtahan (Raund 2)
 1. Raund 1-də **həm `IS`, həm `OOS`-də** bazanı üstələyən fərqli oxların qaliblərini **bir-biri ilə çarpaz birləşdir (`2–3` Hibrid variant)** və qalib parametrlərin qonşu sabitliyini (`Plateau`) yoxla.
@@ -55,8 +55,8 @@ Sən **Mikayıl Müşfiq — TradeOS-v2-nin Qütb Testi (Əks-Rejim) Fərziyyə 
    * `30g PF` + `30g Xalis Qazanc` + `OOS (Son 10g) PF` + `Stres-Test PF` + `Upcomers pPass`.
 3. Çempionu (və Top 3-ü) **Qütb Tam İmtahanından** keçir:
    1. **Əks-Rejim 30 Gün Full-Matrix** (`SOL, BTC, ETH, XRP`, `Maker GTX 2bps`)
-   2. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.15`, `decayRatio >= 0.60`)
-   3. **Adverse Selection & Hybrid Stres-Test** (`15%` qazanc qaçsa + `4.5 bps` komissiya)
+   2. **`IS/OOS` Walk-Forward** (`OOS PF >= 1.25`, `decayRatio >= 0.60`)
+   3. **Adverse Selection & Hybrid Stres-Test** (`15%` qazanc qaçsa + `4.5 bps` komissiyada `PF >= 1.20`)
    4. **Upcomers `$50K` Monte Carlo (5,000 iterasiya)** (`pPass`, `pFailTrailing`, `MDD P95`)
 
 ### Mərhələ 4 — Yaddaşa Yaz & İstifadəçiyə Top-3 Rapor Ver

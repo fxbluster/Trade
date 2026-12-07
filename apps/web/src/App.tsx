@@ -10,6 +10,7 @@ import { ActivePositionPanel } from './components/ActivePositionPanel';
 import { OpenOrdersPanel } from './components/OpenOrdersPanel';
 import { TradeJournalPanel } from './components/TradeJournalPanel';
 import { AgentTelemetryPanel } from './components/AgentTelemetryPanel';
+import { ShadowArenaPanel } from './components/ShadowArenaPanel';
 import { SokratMentorPanel } from './components/SokratMentorPanel';
 import { CooldownModal } from './components/CooldownModal';
 import { ScannerModal } from './components/ScannerModal';
@@ -300,6 +301,15 @@ export const App: React.FC = () => {
               <div className="min-h-[380px] bg-[#080c14] border border-[#151d2c] rounded-lg p-2">
                 <AgentTelemetryPanel />
               </div>
+            </div>
+          )}
+
+          {activeWorkspaceView === 'SHADOW_ARENA' && (
+            <div
+              data-testid="workspace-view-SHADOW_ARENA"
+              className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar"
+            >
+              <ShadowArenaPanel />
             </div>
           )}
         </section>

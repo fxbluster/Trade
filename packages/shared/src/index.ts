@@ -53,3 +53,10 @@ export type {
   PropFirmCertificateResponse,
 } from './contracts.js';
 export { UPCOMERS_1STEP_50K_DEFAULT } from './contracts.js';
+export type {
+  ShadowVariantConfig,
+  ShadowTradeRecord,
+  ShadowVariantStats,
+  ShadowBaselineStats,
+  ShadowLeaderboardResponse,
+} from './types.js';

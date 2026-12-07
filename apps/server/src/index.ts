@@ -32,6 +32,7 @@ import {
   FactorTelemetryRecordsRepo,
   ExecutionChaseLogsRepo,
   PropFirmRepo,
+  ShadowTradesRepo,
 } from './db/sqlite.js';
 import { DecisionAuditService, computeSpearmanIC } from './services/decisionAuditService.js';
 import { PillarAttributionService } from './services/pillarAttributionService.js';
@@ -62,6 +63,7 @@ import { AlertNotifier } from './services/alertNotifier.js';
 import { TradeManager } from './services/tradeManager.js';
 import { AutoPilotManager } from './services/autoPilotManager.js';
 import { MarketRecorderService } from './services/marketRecorderService.js';
+import { ShadowArenaService } from './services/shadowArenaService.js';
 import { PnlService } from './services/pnlService.js';
 import { WsHub } from './api/wsHub.js';
 import { registerRoutes } from './api/routes.js';
@@ -109,6 +111,7 @@ export async function bootstrapServer(): Promise<{
   executionChaseLogsRepo?: ExecutionChaseLogsRepo;
   propFirmRiskGuard: PropFirmRiskGuard;
   marketRecorder: MarketRecorderService;
+  shadowArenaService: ShadowArenaService;
   close: () => Promise<void>;
 }> {
   // 1. Initialize SQLite WAL Database Engine
@@ -121,6 +124,8 @@ export async function bootstrapServer(): Promise<{
   const factorTelemetryRecordsRepo = new FactorTelemetryRecordsRepo(db);
   const executionChaseLogsRepo = new ExecutionChaseLogsRepo(db);
   const propFirmRepo = new PropFirmRepo(db);
+  const shadowTradesRepo = new ShadowTradesRepo(db);
+  const shadowArenaService = new ShadowArenaService(shadowTradesRepo);
   let wsHub: WsHub | null = null;
   const alertNotifier = new AlertNotifier();
   const propFirmRiskGuard = new PropFirmRiskGuard(propFirmRepo, {}, (st) =>
@@ -797,6 +802,22 @@ export async function bootstrapServer(): Promise<{
       // Telemetry DB write must never block AutoPilot execution
     }
 
+    // Live Shadow Arena multi-variant paper tick evaluation
+    try {
+      shadowArenaService.onTick({
+        symbol: sym,
+        markPrice: event.markPrice,
+        atr,
+        candle15m,
+        confluenceSnapshot,
+        liquidationClusters: ctx.confluenceEngine.liquidationEngine.projectClusters(
+          event.markPrice,
+          100_000_000
+        ),
+        eventBlackoutActive: Boolean(confluenceSnapshot.eventBlackoutActive),
+      });
+    } catch {}
+
     // Autonomous Auto-Pilot Tick Evaluation & Live Prop Firm Equity Watchdog
     autoPilotManager
       .onTick(sym, event.markPrice)
@@ -1023,6 +1044,7 @@ export async function bootstrapServer(): Promise<{
     watchlistSymbols,
     autoPilotManager,
     marketRecorder,
+    shadowArenaService,
     activeSymbol,
     getActiveSymbol: () => activeSymbol,
     getMarkPrice: (sym) => markPriceMap.get(sym) || 0,
@@ -1274,6 +1296,9 @@ export async function bootstrapServer(): Promise<{
       sentimentHarvester.stop();
     } catch {}
     try {
+      shadowArenaService.flushPendingState();
+    } catch {}
+    try {
       await marketRecorder.stop();
     } catch {}
     try {
@@ -1314,6 +1339,7 @@ export async function bootstrapServer(): Promise<{
     executionChaseLogsRepo,
     propFirmRiskGuard,
     marketRecorder,
+    shadowArenaService,
     close,
   };
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart2, Brain, Trophy } from 'lucide-react';
+import { BarChart2, Brain, FlaskConical, Trophy } from 'lucide-react';
 import { useMarketStore } from '../store/useMarketStore';
 import { useUiStore, type WorkspaceViewType } from '../store/useUiStore';
 import { formatUsd } from '../lib/formatters';
@@ -129,6 +129,17 @@ export const WorkspaceNavBar: React.FC = () => {
               {quantScore}% {quantAction}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="workspace-tab-SHADOW_ARENA"
+          aria-pressed={activeWorkspaceView === 'SHADOW_ARENA'}
+          onClick={() => handleSelectView('SHADOW_ARENA')}
+          className={getTabButtonClass(activeWorkspaceView === 'SHADOW_ARENA')}
+        >
+          <FlaskConical className="w-3.5 h-3.5 text-[#00bcd4] flex-shrink-0" />
+          <span>Kölgə Yarışı</span>
         </button>
       </div>
 

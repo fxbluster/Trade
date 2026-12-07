@@ -15,12 +15,12 @@ export interface OrderDraft {
 
 export type BottomTabType = 'POSITION' | 'ORDERS' | 'JOURNAL' | 'TELEMETRY';
 export type RightRailTabType = 'ORDER_TICKET' | 'TELEMETRY';
-export type WorkspaceViewType = 'TRADING' | 'PROPFIRM' | 'QUANT';
+export type WorkspaceViewType = 'TRADING' | 'PROPFIRM' | 'QUANT' | 'SHADOW_ARENA';
 
 const WORKSPACE_VIEW_STORAGE_KEY = 'tradeos_workspace_view';
 
 function isValidWorkspaceView(value: unknown): value is WorkspaceViewType {
-  return value === 'TRADING' || value === 'PROPFIRM' || value === 'QUANT';
+  return value === 'TRADING' || value === 'PROPFIRM' || value === 'QUANT' || value === 'SHADOW_ARENA';
 }
 
 function readInitialWorkspaceView(): WorkspaceViewType {

@@ -45,6 +45,7 @@ import { generateMentorBrief } from '../quant/sokratMentor.js';
 import { scanMarket } from '../quant/scanner.js';
 import { promptGeminiMentor } from '../services/geminiClient.js';
 import type { MarketRecorderService } from '../services/marketRecorderService.js';
+import type { ShadowArenaService } from '../services/shadowArenaService.js';
 import {
   validateHost,
   validateOrigin,
@@ -85,6 +86,7 @@ export interface AppContext {
   pnlService?: PnlService;
   propFirmRiskGuard?: PropFirmRiskGuard;
   marketRecorder?: MarketRecorderService;
+  shadowArenaService?: ShadowArenaService;
   getPropFirmWalletBalance?: () => number;
   activeSymbol?: string;
   getActiveSymbol?: () => string;
@@ -1312,6 +1314,69 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { error: `Failed to stream recorded file: ${msg}` });
     }
+  });
+
+  // 36. GET /api/shadow/leaderboard — Live Shadow Arena leaderboard vs v2.6 production
+  app.get('/api/shadow/leaderboard', (_req: Request, res: Response) => {
+    if (!ctx.shadowArenaService) {
+      return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
+    }
+    try {
+      const brokerMode = ctx.broker.mode;
+      const tradesRepo = new TradesRepo(ctx.db);
+      const openLive = ctx.db
+        .prepare("SELECT * FROM trades WHERE broker_mode = ? AND status != 'CLOSED'")
+        .all(brokerMode) as unknown as import('@tradeos/shared').TradeRecord[];
+      const liveTrades = [
+        ...tradesRepo.listClosed(brokerMode, 500, 0),
+        ...openLive,
+      ];
+      sendJson(res, 200, ctx.shadowArenaService.getLeaderboard({ brokerMode, liveTrades }));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: `Failed to compute shadow leaderboard: ${msg}` });
+    }
+  });
+
+  // 37. GET /api/shadow/trades — List recent shadow trades optionally filtered by variantId
+  app.get('/api/shadow/trades', (req: Request, res: Response) => {
+    if (!ctx.shadowArenaService) {
+      return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
+    }
+    const query = (req.query || {}) as Record<string, string>;
+    const variantId = query.variantId ? String(query.variantId).trim() : undefined;
+    const rawLimit = query.limit !== undefined ? Number(query.limit) : 50;
+    if (!Number.isFinite(rawLimit) || rawLimit < 1 || rawLimit > 100) {
+      return sendJson(res, 400, { error: 'Invalid limit parameter (must be 1..100)' });
+    }
+    sendJson(res, 200, {
+      trades: ctx.shadowArenaService.listTrades(variantId || undefined, Math.floor(rawLimit)),
+    });
+  });
+
+  // 38. POST /api/shadow/toggle — Enable or pause a shadow variant
+  app.post('/api/shadow/toggle', (req: Request, res: Response) => {
+    if (!ctx.shadowArenaService) {
+      return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
+    }
+    const body = (req.body || {}) as { variantId?: unknown; enabled?: unknown };
+    if (typeof body.variantId !== 'string' || !body.variantId.trim() || typeof body.enabled !== 'boolean') {
+      return sendJson(res, 400, { error: 'Invalid body: variantId (string) and enabled (boolean) required' });
+    }
+    const variant = ctx.shadowArenaService.toggleVariant(body.variantId.trim(), body.enabled);
+    if (!variant) {
+      return sendJson(res, 404, { error: `Unknown shadow variant: ${body.variantId}` });
+    }
+    sendJson(res, 200, { ok: true, variant });
+  });
+
+  // 39. POST /api/shadow/reset — Global reset across all shadow variants
+  app.post('/api/shadow/reset', (_req: Request, res: Response) => {
+    if (!ctx.shadowArenaService) {
+      return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
+    }
+    const resetAt = ctx.shadowArenaService.resetAll();
+    sendJson(res, 200, { ok: true, resetAt });
   });
 
   return app;

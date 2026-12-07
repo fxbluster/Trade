@@ -23,6 +23,7 @@ import type {
   PillarHorizonEvaluation,
   PillarScorecardItem,
   PillarAttributionResponse,
+  ShadowTradeRecord,
   PillarDailyScorecardRecord,
   ConfluencePillarId,
   EconomicEvent,
@@ -120,6 +121,7 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
 
   ensureNextGenTelemetrySchema(db);
   ensurePropFirmSchema(db);
+  ensureShadowArenaSchema(db);
 
   if (dbPath !== ':memory:') {
     const dbSize = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
@@ -131,6 +133,7 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
       freshDb.exec(schemaSql);
       ensureNextGenTelemetrySchema(freshDb);
       ensurePropFirmSchema(freshDb);
+      ensureShadowArenaSchema(freshDb);
       return freshDb;
     }
     pruneTelemetryTables(db);
@@ -155,6 +158,7 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
     try { cleanDb.exec('ALTER TABLE trades ADD COLUMN initial_stop_loss REAL;'); } catch {}
     ensureNextGenTelemetrySchema(cleanDb);
     ensurePropFirmSchema(cleanDb);
+    ensureShadowArenaSchema(cleanDb);
 
     const escaped = dbPath.replace(/'/g, "''");
     cleanDb.exec(`ATTACH DATABASE '${escaped}' AS old_db;`);
@@ -171,6 +175,8 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
       'pillar_daily_scorecards',
       'propfirm_challenge_cycles',
       'propfirm_daily_snapshots',
+      'shadow_variants',
+      'shadow_trades',
     ];
     for (const tbl of fullCopyTables) {
       try {
@@ -315,6 +321,61 @@ export function ensurePropFirmSchema(db: DatabaseSync): void {
   } catch {}
 }
 
+const SHADOW_ARENA_SCHEMA_DDL = `
+  CREATE TABLE IF NOT EXISTS shadow_variants (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    started_at INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL,
+    consecutive_losses INTEGER NOT NULL DEFAULT 0,
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    last_close_at INTEGER NOT NULL DEFAULT 0,
+    last_sl_close_by_sym_json TEXT NOT NULL DEFAULT '{}'
+  );
+
+  CREATE TABLE IF NOT EXISTS shadow_trades (
+    id TEXT PRIMARY KEY,
+    variant_id TEXT NOT NULL REFERENCES shadow_variants(id) ON DELETE CASCADE,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    status TEXT NOT NULL,
+    entry_price REAL NOT NULL,
+    exit_price REAL,
+    initial_stop_loss REAL NOT NULL,
+    stop_loss REAL NOT NULL,
+    tp1 REAL NOT NULL,
+    tp2 REAL NOT NULL,
+    qty REAL NOT NULL,
+    remaining_qty REAL NOT NULL,
+    atr REAL NOT NULL,
+    tp1_hit INTEGER NOT NULL DEFAULT 0,
+    is_breakeven INTEGER NOT NULL DEFAULT 0,
+    trailing_stop_active INTEGER NOT NULL DEFAULT 0,
+    peak_price REAL NOT NULL,
+    peak_mfe REAL NOT NULL DEFAULT 0,
+    worst_price REAL NOT NULL,
+    partial_realized_pnl_usd REAL NOT NULL DEFAULT 0,
+    realized_pnl_usd REAL NOT NULL DEFAULT 0,
+    fees_usd REAL NOT NULL DEFAULT 0,
+    exit_reason TEXT,
+    score REAL NOT NULL DEFAULT 0,
+    opened_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_shadow_trades_variant_closed ON shadow_trades(variant_id, closed_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_shadow_trades_status ON shadow_trades(status);
+`;
+
+/**
+ * Idempotently creates Shadow Arena tables and indexes.
+ */
+export function ensureShadowArenaSchema(db: DatabaseSync): void {
+  db.exec(SHADOW_ARENA_SCHEMA_DDL);
+}
+
 /**
  * Prunes high-volume telemetry tables (keeping trades, propfirm cycles, and settings intact)
  * and truncates the WAL file so the persistent volume never fills up.
@@ -330,6 +391,10 @@ export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now(
     { table: 'decision_logs', col: 'timestamp', cutoff: cutoff3d },
     { table: 'audit_log', col: 'created_at', cutoff: cutoff3d },
   ];
+  try {
+    const cutoff30d = nowMs - 30 * 24 * 3600_000;
+    db.prepare("DELETE FROM shadow_trades WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at < ?").run(cutoff30d);
+  } catch {}
   for (const job of jobs) {
     try {
       db.prepare(`DELETE FROM ${job.table} WHERE ${job.col} < ?`).run(job.cutoff);
@@ -2424,6 +2489,203 @@ export class PropFirmRepo {
       snapshot.dailyHalted ? 1 : 0,
       snapshot.updatedAt
     );
+  }
+}
+
+export interface ShadowVariantDbRow {
+  id: string;
+  name: string;
+  config_json: string;
+  enabled: number;
+  started_at: number;
+  reset_at: number;
+  consecutive_losses: number;
+  cooldown_until: number;
+  last_close_at: number;
+  last_sl_close_by_sym_json: string;
+}
+
+/**
+ * Repository for isolated Shadow Arena variants and virtual trades.
+ */
+export class ShadowTradesRepo {
+  constructor(private db: DatabaseSync) {
+    ensureShadowArenaSchema(db);
+  }
+
+  public upsertVariant(row: {
+    id: string;
+    name: string;
+    config_json: string;
+    enabled: number;
+    started_at: number;
+    reset_at: number;
+  }): void {
+    this.db
+      .prepare(`
+        INSERT INTO shadow_variants (id, name, config_json, enabled, started_at, reset_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          config_json = excluded.config_json
+      `)
+      .run(row.id, row.name, row.config_json, row.enabled, row.started_at, row.reset_at);
+  }
+
+  public listVariants(): ShadowVariantDbRow[] {
+    return this.db
+      .prepare('SELECT * FROM shadow_variants ORDER BY started_at ASC, id ASC')
+      .all() as unknown as ShadowVariantDbRow[];
+  }
+
+  public getVariant(variantId: string): ShadowVariantDbRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM shadow_variants WHERE id = ?')
+      .get(variantId) as unknown as ShadowVariantDbRow | undefined;
+    return row ?? null;
+  }
+
+  public setVariantEnabled(variantId: string, enabled: boolean): boolean {
+    const res = this.db
+      .prepare('UPDATE shadow_variants SET enabled = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, variantId) as { changes?: number | bigint };
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  public updateVariantCircuitBreaker(
+    variantId: string,
+    consecutiveLosses: number,
+    cooldownUntil: number,
+    lastCloseAt: number,
+    lastSlCloseBySymJson: string
+  ): void {
+    this.db
+      .prepare(`
+        UPDATE shadow_variants
+        SET consecutive_losses = ?, cooldown_until = ?, last_close_at = ?, last_sl_close_by_sym_json = ?
+        WHERE id = ?
+      `)
+      .run(consecutiveLosses, cooldownUntil, lastCloseAt, lastSlCloseBySymJson, variantId);
+  }
+
+  public insertTrade(trade: ShadowTradeRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO shadow_trades (
+          id, variant_id, symbol, side, status, entry_price, exit_price,
+          initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+          tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
+          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score, opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        trade.id,
+        trade.variant_id,
+        trade.symbol,
+        trade.side,
+        trade.status,
+        trade.entry_price,
+        trade.exit_price,
+        trade.initial_stop_loss,
+        trade.stop_loss,
+        trade.tp1,
+        trade.tp2,
+        trade.qty,
+        trade.remaining_qty,
+        trade.atr,
+        trade.tp1_hit,
+        trade.is_breakeven,
+        trade.trailing_stop_active,
+        trade.peak_price,
+        trade.peak_mfe,
+        trade.worst_price,
+        trade.partial_realized_pnl_usd,
+        trade.realized_pnl_usd,
+        trade.fees_usd,
+        trade.exit_reason,
+        trade.score,
+        trade.opened_at,
+        trade.closed_at
+      );
+  }
+
+  public updateTrade(trade: ShadowTradeRecord): void {
+    this.db
+      .prepare(`
+        UPDATE shadow_trades SET
+          status = ?, exit_price = ?, stop_loss = ?, remaining_qty = ?,
+          tp1_hit = ?, is_breakeven = ?, trailing_stop_active = ?,
+          peak_price = ?, peak_mfe = ?, worst_price = ?,
+          partial_realized_pnl_usd = ?, realized_pnl_usd = ?, fees_usd = ?,
+          exit_reason = ?, closed_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        trade.status,
+        trade.exit_price,
+        trade.stop_loss,
+        trade.remaining_qty,
+        trade.tp1_hit,
+        trade.is_breakeven,
+        trade.trailing_stop_active,
+        trade.peak_price,
+        trade.peak_mfe,
+        trade.worst_price,
+        trade.partial_realized_pnl_usd,
+        trade.realized_pnl_usd,
+        trade.fees_usd,
+        trade.exit_reason,
+        trade.closed_at,
+        trade.id
+      );
+  }
+
+  public listOpenTrades(variantId?: string): ShadowTradeRecord[] {
+    if (variantId) {
+      return this.db
+        .prepare("SELECT * FROM shadow_trades WHERE variant_id = ? AND status != 'CLOSED' ORDER BY opened_at ASC")
+        .all(variantId) as unknown as ShadowTradeRecord[];
+    }
+    return this.db
+      .prepare("SELECT * FROM shadow_trades WHERE status != 'CLOSED' ORDER BY opened_at ASC")
+      .all() as unknown as ShadowTradeRecord[];
+  }
+
+  public listClosedTrades(variantId?: string, limit: number = 100): ShadowTradeRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, limit));
+    if (variantId) {
+      return this.db
+        .prepare("SELECT * FROM shadow_trades WHERE variant_id = ? AND status = 'CLOSED' ORDER BY closed_at DESC LIMIT ?")
+        .all(variantId, safeLimit) as unknown as ShadowTradeRecord[];
+    }
+    return this.db
+      .prepare("SELECT * FROM shadow_trades WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT ?")
+      .all(safeLimit) as unknown as ShadowTradeRecord[];
+  }
+
+  public listRecentTrades(variantId?: string, limit: number = 50): ShadowTradeRecord[] {
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    if (variantId) {
+      return this.db
+        .prepare('SELECT * FROM shadow_trades WHERE variant_id = ? ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?')
+        .all(variantId, safeLimit) as unknown as ShadowTradeRecord[];
+    }
+    return this.db
+      .prepare('SELECT * FROM shadow_trades ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?')
+      .all(safeLimit) as unknown as ShadowTradeRecord[];
+  }
+
+  public resetAll(resetAtMs: number = Date.now()): void {
+    runTransaction(this.db, () => {
+      this.db.exec('DELETE FROM shadow_trades;');
+      this.db
+        .prepare(`
+          UPDATE shadow_variants
+          SET started_at = ?, reset_at = ?, consecutive_losses = 0,
+              cooldown_until = 0, last_close_at = 0, last_sl_close_by_sym_json = '{}'
+        `)
+        .run(resetAtMs, resetAtMs);
+    });
   }
 }
 

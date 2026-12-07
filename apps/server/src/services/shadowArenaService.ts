@@ -1,0 +1,758 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  BrokerMode,
+  ConfluenceSnapshot,
+  KlineCandle,
+  ShadowBaselineStats,
+  ShadowLeaderboardResponse,
+  ShadowTradeRecord,
+  ShadowVariantConfig,
+  ShadowVariantStats,
+  TradeRecord,
+  TradeSide,
+} from '@tradeos/shared';
+import type { ShadowTradesRepo } from '../db/sqlite.js';
+import { computeSlTpLevels } from '../quant/slTpGeometry.js';
+
+function computeNetStats(netList: number[]): { profitFactor: number; maxDrawdownUsd: number } {
+  let grossWin = 0;
+  let grossLoss = 0;
+  let equity = 0;
+  let peak = 0;
+  let maxDd = 0;
+  for (const net of netList) {
+    if (net > 0) grossWin += net;
+    else if (net < 0) grossLoss += Math.abs(net);
+    equity += net;
+    if (equity > peak) peak = equity;
+    const dd = peak - equity;
+    if (dd > maxDd) maxDd = dd;
+  }
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 999 : 0;
+  return {
+    profitFactor: Number(profitFactor.toFixed(2)),
+    maxDrawdownUsd: Number(maxDd.toFixed(2)),
+  };
+}
+
+export interface ShadowTickContext {
+  symbol: string;
+  markPrice: number;
+  atr: number;
+  candle15m?: KlineCandle;
+  confluenceSnapshot: ConfluenceSnapshot | null;
+  liquidationClusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
+  eventBlackoutActive?: boolean;
+  nowMs?: number;
+}
+
+export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
+  {
+    id: 'v26_control',
+    name: 'v2.6 Control',
+    description: '1:1 shadow mirror of production v2.6 (1-slot, 1.2% guard, threshold 70)',
+    enabled: true,
+    consensusThreshold: 70,
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 1,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v27_3slot',
+    name: 'v2.7 3-Slot Tiered',
+    description: 'Tiered 3-Slot concurrency (70/82/90) with 1.2% guard',
+    enabled: true,
+    consensusThreshold: 70,
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 3,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v27_guard_09',
+    name: 'v2.7 Tight Guard 0.9%',
+    description: 'Tighter 0.9% counter-impulse anti-squeeze guard (1-slot)',
+    enabled: true,
+    consensusThreshold: 70,
+    counterImpulseGuardPct: 0.009,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 1,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v27_high_conv',
+    name: 'v2.7 High Conviction 75',
+    description: 'Higher conviction threshold >= 75 with 1.2% guard (1-slot)',
+    enabled: true,
+    consensusThreshold: 75,
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 1,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+];
+
+interface VariantRuntimeState {
+  config: ShadowVariantConfig;
+  startedAt: number;
+  resetAt: number;
+  consecutiveLosses: number;
+  cooldownUntil: number;
+  lastCloseAt: number;
+  lastSlCloseAtBySym: Map<string, number>;
+  openPositions: Map<string, ShadowTradeRecord>;
+  lastMarkPriceBySym: Map<string, number>;
+  lastPeakFlushByTradeId: Map<string, number>;
+  dirtyOpenTradeIds: Set<string>;
+  oppositeSignalStreak: Map<string, { firstSeenAt: number; ticks: number }>;
+}
+
+const CIRCUIT_BREAKER_LOSSES = 2;
+const CIRCUIT_BREAKER_COOLDOWN_MS = 60 * 60_000;
+const REENTRY_LOCKOUT_MS = 180_000;
+const SL_LOCKOUT_MS = 300_000;
+const PEAK_FLUSH_INTERVAL_MS = 5_000;
+
+/**
+ * Evaluates entry eligibility for a shadow variant from the shared ConfluenceSnapshot
+ * without creating extra ConfluenceEngine or AlphaRegistry instances.
+ */
+export function evaluateShadowSignalOverrides(
+  ctx: ShadowTickContext,
+  variant: ShadowVariantConfig
+): { eligible: boolean; side: TradeSide | null; score: number } {
+  const snap = ctx.confluenceSnapshot;
+  if (!snap) return { eligible: false, side: null, score: 0 };
+
+  let side: TradeSide | null = null;
+  if (snap.recommendedAction === 'BUY' || snap.recommendedAction === 'STRONG_BUY') {
+    side = 'BUY';
+  } else if (snap.recommendedAction === 'SELL' || snap.recommendedAction === 'STRONG_SELL') {
+    side = 'SELL';
+  }
+  if (!side) return { eligible: false, side: null, score: snap.compositeScore ?? 0 };
+
+  let score = snap.compositeScore ?? 0;
+  if (variant.pillarWeights && snap.pillars.length > 0) {
+    let wSum = 0;
+    let totalW = 0;
+    for (const p of snap.pillars) {
+      const w = variant.pillarWeights[p.id] ?? 0;
+      if (w > 0) {
+        wSum += p.score * w;
+        totalW += w;
+      }
+    }
+    if (totalW > 0) {
+      score = Number((wSum / totalW).toFixed(1));
+    }
+  }
+
+  let blockReason = snap.blockReason ?? null;
+  const openPrice = ctx.candle15m?.open ?? 0;
+  const impulsePct = openPrice > 0 ? (ctx.markPrice - openPrice) / openPrice : 0;
+  const isCounterImpulse =
+    (side === 'SELL' && impulsePct >= variant.counterImpulseGuardPct) ||
+    (side === 'BUY' && impulsePct <= -variant.counterImpulseGuardPct);
+
+  if (blockReason === 'COUNTER_IMPULSE_GUARD' && !isCounterImpulse) {
+    blockReason = null;
+  } else if (!blockReason && isCounterImpulse) {
+    blockReason = 'COUNTER_IMPULSE_GUARD';
+  }
+
+  const eligible = !blockReason && snap.consensusMet && score >= variant.consensusThreshold;
+  return { eligible, side, score };
+}
+
+/**
+ * Isolated multi-variant paper execution runner fed by live WebSocket ticks.
+ */
+export class ShadowArenaService {
+  private readonly variants = new Map<string, VariantRuntimeState>();
+  private readonly enabled: boolean;
+
+  constructor(
+    private readonly repo: ShadowTradesRepo,
+    presets: ShadowVariantConfig[] = DEFAULT_SHADOW_VARIANTS,
+    enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false'
+  ) {
+    this.enabled = enabled;
+    this.initializeVariants(presets.slice(0, 5));
+  }
+
+  private initializeVariants(presets: ShadowVariantConfig[]): void {
+    const now = Date.now();
+    for (const preset of presets) {
+      this.repo.upsertVariant({
+        id: preset.id,
+        name: preset.name,
+        config_json: JSON.stringify(preset),
+        enabled: preset.enabled ? 1 : 0,
+        started_at: now,
+        reset_at: now,
+      });
+    }
+
+    const rows = this.repo.listVariants();
+    const openTrades = this.repo.listOpenTrades();
+
+    for (const row of rows) {
+      const preset = presets.find((p) => p.id === row.id);
+      if (!preset) continue;
+
+      let slMap = new Map<string, number>();
+      try {
+        const parsed = JSON.parse(row.last_sl_close_by_sym_json || '{}') as Record<string, number>;
+        slMap = new Map(Object.entries(parsed).map(([k, v]) => [k, Number(v) || 0]));
+      } catch {
+        slMap = new Map();
+      }
+
+      const openPositions = new Map<string, ShadowTradeRecord>();
+      for (const t of openTrades) {
+        if (t.variant_id === row.id) {
+          openPositions.set(t.symbol.toUpperCase(), t);
+        }
+      }
+
+      this.variants.set(row.id, {
+        config: { ...preset, enabled: row.enabled === 1 },
+        startedAt: row.started_at,
+        resetAt: row.reset_at,
+        consecutiveLosses: row.consecutive_losses,
+        cooldownUntil: row.cooldown_until,
+        lastCloseAt: row.last_close_at,
+        lastSlCloseAtBySym: slMap,
+        openPositions,
+        lastMarkPriceBySym: new Map(),
+        lastPeakFlushByTradeId: new Map(),
+        dirtyOpenTradeIds: new Set(),
+        oppositeSignalStreak: new Map(),
+      });
+    }
+  }
+
+  public onTick(ctx: ShadowTickContext): void {
+    if (!this.enabled) return;
+    const sym = ctx.symbol.toUpperCase();
+    const markPrice = ctx.markPrice;
+    if (!Number.isFinite(markPrice) || markPrice <= 0) return;
+
+    const nowMs = ctx.nowMs ?? Date.now();
+    const atr = ctx.atr > 0 ? ctx.atr : markPrice * 0.005;
+
+    for (const state of this.variants.values()) {
+      try {
+        state.lastMarkPriceBySym.set(sym, markPrice);
+        const existing = state.openPositions.get(sym);
+        if (existing) {
+          this.manageOpenPosition(state, existing, markPrice, atr, ctx, nowMs);
+          continue;
+        }
+        if (!state.config.enabled) continue;
+        this.evaluateEntry(state, sym, markPrice, atr, ctx, nowMs);
+      } catch {
+        // Never allow shadow variant errors to affect production AutoPilot
+      }
+    }
+  }
+
+  private evaluateEntry(
+    state: VariantRuntimeState,
+    sym: string,
+    markPrice: number,
+    atr: number,
+    ctx: ShadowTickContext,
+    nowMs: number
+  ): void {
+    const cfg = state.config;
+    if (state.openPositions.size >= cfg.maxConcurrentPositions) return;
+    if (nowMs < state.cooldownUntil) return;
+
+    const symLastSl = state.lastSlCloseAtBySym.get(sym) ?? 0;
+    if (nowMs - symLastSl < SL_LOCKOUT_MS) return;
+
+    if (state.openPositions.size === 0) {
+      if (nowMs - state.lastCloseAt < REENTRY_LOCKOUT_MS) return;
+    } else {
+      const symLastClose = state.lastSlCloseAtBySym.get(`${sym}:any`) ?? 0;
+      if (nowMs - symLastClose < REENTRY_LOCKOUT_MS) return;
+    }
+
+    const { eligible, side, score } = evaluateShadowSignalOverrides(ctx, cfg);
+    if (!eligible || !side) return;
+
+    // Tiered 3-Slot Concurrency Gate matching AutoPilotManager
+    let slotMarginMultiplier = 1.0;
+    const activeCount = state.openPositions.size;
+    if (activeCount === 1) {
+      const slot2MinScore = Math.max(cfg.consensusThreshold + 12, 72);
+      if (score < slot2MinScore) return;
+      const hasProtected = Array.from(state.openPositions.values()).some(
+        (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
+      );
+      slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
+    } else if (activeCount === 2) {
+      const slot3MinScore = Math.max(cfg.consensusThreshold + 20, 80);
+      if (score < slot3MinScore) return;
+      const hasProtected = Array.from(state.openPositions.values()).some(
+        (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
+      );
+      if (!hasProtected) return;
+      slotMarginMultiplier = 0.35;
+    }
+
+    const { stopLoss, tp1, tp2 } = computeSlTpLevels({
+      anchorPrice: markPrice,
+      side,
+      atr,
+      leverage: cfg.leverage,
+      clusters: ctx.liquidationClusters,
+      useClusterTp1: Boolean(ctx.confluenceSnapshot?.macroRegime),
+      slAtrMult: cfg.slAtrMult,
+      tp1AtrMult: cfg.tp1AtrMult,
+      tp2AtrMult: cfg.tp2AtrMult,
+    });
+
+    const slDistPct = Math.abs(markPrice - stopLoss) / markPrice;
+    if (slDistPct <= 0) return;
+
+    const targetRiskUsd = Math.min(250, cfg.accountRiskUsd * slotMarginMultiplier);
+    const riskCappedNotional = targetRiskUsd / slDistPct;
+    const qty = Number((riskCappedNotional / markPrice).toFixed(4));
+    if (qty <= 0) return;
+
+    const entryFee = markPrice * qty * (cfg.feeBps / 10_000);
+    const trade: ShadowTradeRecord = {
+      id: `sh_${cfg.id}_${randomUUID().slice(0, 8)}`,
+      variant_id: cfg.id,
+      symbol: sym,
+      side,
+      status: 'OPEN',
+      entry_price: markPrice,
+      exit_price: null,
+      initial_stop_loss: stopLoss,
+      stop_loss: stopLoss,
+      tp1,
+      tp2,
+      qty,
+      remaining_qty: qty,
+      atr,
+      tp1_hit: 0,
+      is_breakeven: 0,
+      trailing_stop_active: 0,
+      peak_price: markPrice,
+      peak_mfe: 0,
+      worst_price: markPrice,
+      partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 0,
+      fees_usd: Number(entryFee.toFixed(4)),
+      exit_reason: null,
+      score,
+      opened_at: nowMs,
+      closed_at: null,
+    };
+
+    state.openPositions.set(sym, trade);
+    this.repo.insertTrade(trade);
+  }
+
+  private manageOpenPosition(
+    state: VariantRuntimeState,
+    trade: ShadowTradeRecord,
+    markPrice: number,
+    atr: number,
+    ctx: ShadowTickContext,
+    nowMs: number
+  ): void {
+    const isBuy = trade.side === 'BUY';
+    const priceDecimals = trade.entry_price < 10 ? 4 : 2;
+    const feeRate = state.config.feeBps / 10_000;
+    const tradeAtr = trade.atr > 0 ? trade.atr : atr;
+    let criticalChanged = false;
+
+    const prevWorst = trade.worst_price;
+    const newWorst = isBuy
+      ? Math.min(trade.worst_price, markPrice)
+      : Math.max(trade.worst_price, markPrice);
+    if (newWorst !== trade.worst_price) {
+      trade.worst_price = newWorst;
+      state.dirtyOpenTradeIds.add(trade.id);
+    }
+
+    // 1. Stop Loss Check
+    if (isBuy ? markPrice <= trade.stop_loss : markPrice >= trade.stop_loss) {
+      this.closeTrade(state, trade, trade.stop_loss, 'STOP_LOSS', nowMs);
+      return;
+    }
+
+    // 2. TP2 Full Runner Check
+    if (trade.tp1_hit === 1 && (isBuy ? markPrice >= trade.tp2 : markPrice <= trade.tp2)) {
+      this.closeTrade(state, trade, trade.tp2, 'TAKE_PROFIT_2', nowMs);
+      return;
+    }
+
+    const profitPerUnit = isBuy
+      ? markPrice - trade.entry_price
+      : trade.entry_price - markPrice;
+
+    // 3. Event Blackout Unwind
+    if (ctx.eventBlackoutActive && profitPerUnit < 0.5 * tradeAtr) {
+      this.closeTrade(state, trade, markPrice, 'EVENT_BLACKOUT_UNWIND', nowMs);
+      return;
+    }
+
+    // 4. TP1 (50% Partial Close + POST_TP1_ENTRY_LOCK +0.12% if tighter)
+    if (trade.tp1_hit === 0 && (isBuy ? markPrice >= trade.tp1 : markPrice <= trade.tp1)) {
+      const halfQty = Number((trade.remaining_qty * 0.5).toFixed(4));
+      if (halfQty > 0) {
+        const grossHalf = isBuy
+          ? (trade.tp1 - trade.entry_price) * halfQty
+          : (trade.entry_price - trade.tp1) * halfQty;
+        const exitFeeHalf = trade.tp1 * halfQty * feeRate;
+        trade.partial_realized_pnl_usd = Number((trade.partial_realized_pnl_usd + grossHalf).toFixed(4));
+        trade.fees_usd = Number((trade.fees_usd + exitFeeHalf).toFixed(4));
+        trade.remaining_qty = Number((trade.remaining_qty - halfQty).toFixed(4));
+        trade.tp1_hit = 1;
+        trade.status = 'PARTIALLY_CLOSED';
+        const postTp1Sl = Number(
+          (isBuy ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988).toFixed(priceDecimals)
+        );
+        if (
+          isBuy
+            ? postTp1Sl > trade.stop_loss && postTp1Sl < markPrice
+            : postTp1Sl < trade.stop_loss && postTp1Sl > markPrice
+        ) {
+          trade.stop_loss = postTp1Sl;
+        }
+        criticalChanged = true;
+      }
+    }
+
+    // 5. Breakeven Net Buffer (+0.35% at max(1.8 * atr, 0.85%))
+    if (trade.is_breakeven === 0 && profitPerUnit >= Math.max(1.8 * tradeAtr, trade.entry_price * 0.0085)) {
+      trade.is_breakeven = 1;
+      const minNetSl = Number(
+        (isBuy ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
+      );
+      if (
+        isBuy
+          ? minNetSl > trade.stop_loss && minNetSl < markPrice
+          : minNetSl < trade.stop_loss && minNetSl > markPrice
+      ) {
+        trade.stop_loss = minNetSl;
+      }
+      criticalChanged = true;
+    }
+
+    // 6. Peak MFE tracking
+    if (profitPerUnit > trade.peak_mfe) {
+      trade.peak_mfe = profitPerUnit;
+      trade.peak_price = markPrice;
+      state.dirtyOpenTradeIds.add(trade.id);
+    }
+
+    // 7. TRAILING_GIVEBACK_HALF (35% giveback above max(2.5 * atr, 1.10%))
+    const minTrailMfe = Math.max(2.5 * tradeAtr, trade.entry_price * 0.011);
+    if (trade.trailing_stop_active === 0 && trade.peak_mfe >= minTrailMfe) {
+      trade.trailing_stop_active = 1;
+      criticalChanged = true;
+    }
+    if (trade.trailing_stop_active === 1 && trade.peak_mfe >= minTrailMfe) {
+      const giveback = 0.35 * trade.peak_mfe;
+      const trigger = isBuy ? trade.peak_price - giveback : trade.peak_price + giveback;
+      if (isBuy ? markPrice <= trigger : markPrice >= trigger) {
+        this.closeTrade(state, trade, markPrice, 'TRAILING_GIVEBACK_HALF', nowMs);
+        return;
+      }
+    }
+
+    // 8. DYNAMIC_TRAILING_STOP (1.0 * atr trail when !trailingActive && (PARTIALLY_CLOSED || peakMfe >= 2.0 * atr))
+    if (trade.trailing_stop_active === 0 && (trade.tp1_hit === 1 || trade.peak_mfe >= 2.0 * tradeAtr)) {
+      const minNetFloor = Number(
+        (isBuy ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
+      );
+      const cand = Number(
+        (isBuy ? trade.peak_price - tradeAtr : trade.peak_price + tradeAtr).toFixed(priceDecimals)
+      );
+      if (isBuy) {
+        if (cand >= minNetFloor && cand > trade.stop_loss + 0.1 * tradeAtr && cand < markPrice - 0.2 * tradeAtr) {
+          trade.stop_loss = cand;
+          criticalChanged = true;
+        }
+      } else {
+        if (cand <= minNetFloor && cand < trade.stop_loss - 0.1 * tradeAtr && cand > markPrice + 0.2 * tradeAtr) {
+          trade.stop_loss = cand;
+          criticalChanged = true;
+        }
+      }
+    }
+
+    const tradeAgeMs = nowMs - trade.opened_at;
+
+    // 9. STALE_RECOVERY_EXIT (status === 'OPEN' only)
+    if (state.config.staleRecoveryEnabled && trade.status === 'OPEN' && tradeAgeMs >= 20 * 60_000) {
+      const initSlDist = Math.abs(trade.entry_price - trade.initial_stop_loss);
+      const maxAdverse = isBuy
+        ? Math.max(0, trade.entry_price - prevWorst)
+        : Math.max(0, prevWorst - trade.entry_price);
+      const feeSafeBe = isBuy ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988;
+      if (
+        maxAdverse >= Math.max(initSlDist * 0.5, trade.entry_price * 0.0015) &&
+        (isBuy ? markPrice >= feeSafeBe : markPrice <= feeSafeBe)
+      ) {
+        this.closeTrade(state, trade, markPrice, 'STALE_RECOVERY_EXIT', nowMs);
+        return;
+      }
+    }
+
+    // 10. TIME_DECAY_EXIT (status === 'OPEN' only, age >= 8h)
+    const snap = ctx.confluenceSnapshot;
+    if (trade.status === 'OPEN' && tradeAgeMs >= 8 * 3600_000 && profitPerUnit >= -trade.entry_price * 0.0025 && snap) {
+      const thesisLost =
+        !snap.consensusMet ||
+        snap.compositeScore < 55 ||
+        (isBuy && snap.consensusBias !== 'BULLISH') ||
+        (!isBuy && snap.consensusBias !== 'BEARISH');
+      if (thesisLost) {
+        this.closeTrade(state, trade, markPrice, 'TIME_DECAY_EXIT', nowMs);
+        return;
+      }
+    }
+
+    // 11. OPPOSITE_CONFLUENCE_REVERSAL (age >= 480s, opposite >= 78 sustained 60s & >= 2 ticks, 0.15% deadband)
+    if (tradeAgeMs >= 480_000 && snap && snap.consensusMet && snap.compositeScore >= 78) {
+      const isOpposite =
+        (isBuy && snap.consensusBias === 'BEARISH') ||
+        (!isBuy && snap.consensusBias === 'BULLISH');
+      const outsideDeadband = Math.abs(markPrice - trade.entry_price) / trade.entry_price >= 0.0015;
+      if (isOpposite && outsideDeadband) {
+        const streak = state.oppositeSignalStreak.get(trade.id) ?? { firstSeenAt: nowMs, ticks: 0 };
+        streak.ticks += 1;
+        state.oppositeSignalStreak.set(trade.id, streak);
+        if (nowMs - streak.firstSeenAt >= 60_000 && streak.ticks >= 2) {
+          this.closeTrade(state, trade, markPrice, 'OPPOSITE_CONFLUENCE_REVERSAL', nowMs);
+          return;
+        }
+      } else {
+        state.oppositeSignalStreak.delete(trade.id);
+      }
+    } else {
+      state.oppositeSignalStreak.delete(trade.id);
+    }
+
+    if (criticalChanged) {
+      this.repo.updateTrade(trade);
+      state.dirtyOpenTradeIds.delete(trade.id);
+      state.lastPeakFlushByTradeId.set(trade.id, nowMs);
+    } else if (state.dirtyOpenTradeIds.has(trade.id)) {
+      const lastFlush = state.lastPeakFlushByTradeId.get(trade.id) ?? 0;
+      if (nowMs - lastFlush >= PEAK_FLUSH_INTERVAL_MS) {
+        this.repo.updateTrade(trade);
+        state.dirtyOpenTradeIds.delete(trade.id);
+        state.lastPeakFlushByTradeId.set(trade.id, nowMs);
+      }
+    }
+  }
+
+  private closeTrade(
+    state: VariantRuntimeState,
+    trade: ShadowTradeRecord,
+    exitPrice: number,
+    exitReason: string,
+    nowMs: number
+  ): void {
+    const isBuy = trade.side === 'BUY';
+    const feeRate = state.config.feeBps / 10_000;
+    const grossRem = isBuy
+      ? (exitPrice - trade.entry_price) * trade.remaining_qty
+      : (trade.entry_price - exitPrice) * trade.remaining_qty;
+    const exitFeeRem = exitPrice * trade.remaining_qty * feeRate;
+
+    const totalRealized = Number((trade.partial_realized_pnl_usd + grossRem).toFixed(4));
+    const totalFees = Number((trade.fees_usd + exitFeeRem).toFixed(4));
+    const netPnl = totalRealized - totalFees;
+
+    trade.status = 'CLOSED';
+    trade.exit_price = exitPrice;
+    trade.remaining_qty = 0;
+    trade.realized_pnl_usd = totalRealized;
+    trade.fees_usd = totalFees;
+    trade.exit_reason = exitReason;
+    trade.closed_at = nowMs;
+
+    this.repo.updateTrade(trade);
+    state.openPositions.delete(trade.symbol);
+    state.dirtyOpenTradeIds.delete(trade.id);
+    state.lastPeakFlushByTradeId.delete(trade.id);
+    state.oppositeSignalStreak.delete(trade.id);
+
+    state.lastCloseAt = nowMs;
+    state.lastSlCloseAtBySym.set(`${trade.symbol}:any`, nowMs);
+    if (exitReason === 'STOP_LOSS') {
+      state.lastSlCloseAtBySym.set(trade.symbol, nowMs);
+    }
+
+    if (netPnl < 0) {
+      state.consecutiveLosses += 1;
+      if (state.consecutiveLosses >= CIRCUIT_BREAKER_LOSSES) {
+        state.cooldownUntil = nowMs + CIRCUIT_BREAKER_COOLDOWN_MS;
+      }
+    } else {
+      state.consecutiveLosses = 0;
+    }
+
+    this.repo.updateVariantCircuitBreaker(
+      state.config.id,
+      state.consecutiveLosses,
+      state.cooldownUntil,
+      state.lastCloseAt,
+      JSON.stringify(Object.fromEntries(state.lastSlCloseAtBySym))
+    );
+  }
+
+  public flushPendingState(): void {
+    for (const state of this.variants.values()) {
+      for (const tradeId of state.dirtyOpenTradeIds) {
+        const trade = Array.from(state.openPositions.values()).find((t) => t.id === tradeId);
+        if (trade) {
+          try {
+            this.repo.updateTrade(trade);
+          } catch {}
+        }
+      }
+      state.dirtyOpenTradeIds.clear();
+    }
+  }
+
+  public toggleVariant(variantId: string, enabled: boolean): ShadowVariantStats | null {
+    const state = this.variants.get(variantId);
+    if (!state) return null;
+    state.config.enabled = enabled;
+    this.repo.setVariantEnabled(variantId, enabled);
+    return this.buildVariantStats(state, Date.now());
+  }
+
+  public resetAll(nowMs: number = Date.now()): number {
+    this.repo.resetAll(nowMs);
+    for (const state of this.variants.values()) {
+      state.startedAt = nowMs;
+      state.resetAt = nowMs;
+      state.consecutiveLosses = 0;
+      state.cooldownUntil = 0;
+      state.lastCloseAt = 0;
+      state.lastSlCloseAtBySym.clear();
+      state.openPositions.clear();
+      state.dirtyOpenTradeIds.clear();
+      state.lastPeakFlushByTradeId.clear();
+      state.oppositeSignalStreak.clear();
+    }
+    return nowMs;
+  }
+
+  public listTrades(variantId?: string, limit: number = 50): ShadowTradeRecord[] {
+    return this.repo.listRecentTrades(variantId, limit);
+  }
+
+  public getLeaderboard(liveBaselineParams: {
+    brokerMode: BrokerMode;
+    liveTrades: TradeRecord[];
+  }): ShadowLeaderboardResponse {
+    const nowMs = Date.now();
+    const variantStates = Array.from(this.variants.values());
+    const startedAt =
+      variantStates.length > 0
+        ? Math.min(...variantStates.map((v) => v.startedAt))
+        : nowMs;
+
+    const baselineClosed = liveBaselineParams.liveTrades
+      .filter(
+        (t) =>
+          t.status === 'CLOSED' &&
+          t.broker_mode === liveBaselineParams.brokerMode &&
+          t.opened_at >= startedAt
+      )
+      .sort((a, b) => (a.closed_at ?? a.opened_at) - (b.closed_at ?? b.opened_at));
+
+    const scale = liveBaselineParams.brokerMode === 'LOCAL_PAPER' ? 10 : 1;
+    const baselineNetList = baselineClosed.map((t) => ((t.realized_pnl ?? 0) - (t.fees_usd ?? 0)) * scale);
+    const baselineWins = baselineNetList.filter((n) => n > 0).length;
+    const baselineLosses = baselineNetList.length - baselineWins;
+    const baselineNet = baselineNetList.reduce((acc, n) => acc + n, 0);
+    const baselineOpen = liveBaselineParams.liveTrades.filter(
+      (t) => t.status !== 'CLOSED' && t.broker_mode === liveBaselineParams.brokerMode
+    ).length;
+
+    const baselineStats = computeNetStats(baselineNetList);
+
+    const liveBaseline: ShadowBaselineStats = {
+      label: 'v2.6 Live Production',
+      brokerMode: liveBaselineParams.brokerMode,
+      trades: baselineClosed.length,
+      wins: baselineWins,
+      losses: baselineLosses,
+      winRate: baselineClosed.length > 0 ? Number(((baselineWins / baselineClosed.length) * 100).toFixed(1)) : 0,
+      profitFactor: baselineStats.profitFactor,
+      maxDrawdownUsd: baselineStats.maxDrawdownUsd,
+      netPnlUsd: Number(baselineNet.toFixed(2)),
+      openCount: baselineOpen,
+    };
+
+    const variants = variantStates.map((s) => this.buildVariantStats(s, nowMs));
+    return { startedAt, liveBaseline, variants };
+  }
+
+  private buildVariantStats(state: VariantRuntimeState, nowMs: number): ShadowVariantStats {
+    const closed = this.repo
+      .listClosedTrades(state.config.id, 500)
+      .slice()
+      .sort((a, b) => (a.closed_at ?? a.opened_at) - (b.closed_at ?? b.opened_at));
+
+    const netList = closed.map((t) => t.realized_pnl_usd - t.fees_usd);
+    const wins = netList.filter((n) => n > 0).length;
+    const losses = netList.length - wins;
+    const netPnlUsd = netList.reduce((acc, n) => acc + n, 0);
+
+    let unrealizedPnlUsd = 0;
+    for (const open of state.openPositions.values()) {
+      const mark = state.lastMarkPriceBySym.get(open.symbol) ?? open.entry_price;
+      const isBuy = open.side === 'BUY';
+      const floating = isBuy
+        ? (mark - open.entry_price) * open.remaining_qty
+        : (open.entry_price - mark) * open.remaining_qty;
+      unrealizedPnlUsd += open.partial_realized_pnl_usd + floating - open.fees_usd;
+    }
+
+    const netStats = computeNetStats(netList);
+
+    return {
+      variantId: state.config.id,
+      name: state.config.name,
+      description: state.config.description,
+      enabled: state.config.enabled,
+      trades: closed.length,
+      wins,
+      losses,
+      winRate: closed.length > 0 ? Number(((wins / closed.length) * 100).toFixed(1)) : 0,
+      profitFactor: netStats.profitFactor,
+      maxDrawdownUsd: netStats.maxDrawdownUsd,
+      netPnlUsd: Number(netPnlUsd.toFixed(2)),
+      openCount: state.openPositions.size,
+      unrealizedPnlUsd: Number(unrealizedPnlUsd.toFixed(2)),
+      cooldownActive: nowMs < state.cooldownUntil,
+      cooldownUntil: state.cooldownUntil,
+      startedAt: state.startedAt,
+      resetAt: state.resetAt,
+    };
+  }
+}

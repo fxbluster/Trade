@@ -4,7 +4,7 @@
  * giveback trailing stops, and execution risk gates.
  */
 
-import type { BrokerMode, TradeSide, TradeStatus } from './contracts.js';
+import type { BrokerMode, ConfluencePillarId, TradeSide, TradeStatus } from './contracts.js';
 
 export type ExitReason =
   | 'STOP_LOSS'
@@ -115,4 +115,91 @@ export interface TradeRecord {
   exit_reason: ExitReason | string | null;
   opened_at: number;
   closed_at: number | null;
+}
+
+export interface ShadowVariantConfig {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  consensusThreshold: number;
+  counterImpulseGuardPct: number;
+  pillarWeights?: Partial<Record<ConfluencePillarId, number>>;
+  slAtrMult?: number;
+  tp1AtrMult?: number;
+  tp2AtrMult?: number;
+  staleRecoveryEnabled: boolean;
+  maxConcurrentPositions: number;
+  leverage: number;
+  accountRiskUsd: number;
+  feeBps: number;
+}
+
+export interface ShadowTradeRecord {
+  id: string;
+  variant_id: string;
+  symbol: string;
+  side: TradeSide;
+  status: 'OPEN' | 'PARTIALLY_CLOSED' | 'CLOSED';
+  entry_price: number;
+  exit_price: number | null;
+  initial_stop_loss: number;
+  stop_loss: number;
+  tp1: number;
+  tp2: number;
+  qty: number;
+  remaining_qty: number;
+  atr: number;
+  tp1_hit: number;
+  is_breakeven: number;
+  trailing_stop_active: number;
+  peak_price: number;
+  peak_mfe: number;
+  worst_price: number;
+  partial_realized_pnl_usd: number;
+  realized_pnl_usd: number;
+  fees_usd: number;
+  exit_reason: string | null;
+  score: number;
+  opened_at: number;
+  closed_at: number | null;
+}
+
+export interface ShadowVariantStats {
+  variantId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  netPnlUsd: number;
+  openCount: number;
+  unrealizedPnlUsd: number;
+  cooldownActive: boolean;
+  cooldownUntil: number;
+  startedAt: number;
+  resetAt: number;
+}
+
+export interface ShadowBaselineStats {
+  label: string;
+  brokerMode: BrokerMode;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  netPnlUsd: number;
+  openCount: number;
+}
+
+export interface ShadowLeaderboardResponse {
+  startedAt: number;
+  liveBaseline: ShadowBaselineStats;
+  variants: ShadowVariantStats[];
 }

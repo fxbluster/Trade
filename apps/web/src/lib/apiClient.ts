@@ -18,6 +18,9 @@ import type {
   PnlSummaryResponse,
   PropFirmStatusResponse,
   PropFirmCertificateResponse,
+  ShadowLeaderboardResponse,
+  ShadowTradeRecord,
+  ShadowVariantStats,
 } from '@tradeos/shared';
 
 const SESSION_TOKEN_STORAGE_KEY = 'tradeos_session_token';
@@ -430,6 +433,30 @@ export const apiClient = {
   async resetAutoPilotCooldown(): Promise<{ ok: boolean; state?: string }> {
     return request<{ ok: boolean; state?: string }>('/api/autopilot/reset-cooldown', {
       method: 'POST',
+    });
+  },
+
+  async getShadowLeaderboard(): Promise<ShadowLeaderboardResponse> {
+    return request<ShadowLeaderboardResponse>('/api/shadow/leaderboard');
+  },
+
+  async getShadowTrades(variantId?: string, limit: number = 50): Promise<{ trades: ShadowTradeRecord[] }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (variantId) params.set('variantId', variantId);
+    return request<{ trades: ShadowTradeRecord[] }>(`/api/shadow/trades?${params.toString()}`);
+  },
+
+  async toggleShadowVariant(variantId: string, enabled: boolean): Promise<{ ok: boolean; variant: ShadowVariantStats }> {
+    return request<{ ok: boolean; variant: ShadowVariantStats }>('/api/shadow/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ variantId, enabled }),
+    });
+  },
+
+  async resetShadowArena(): Promise<{ ok: boolean; resetAt: number }> {
+    return request<{ ok: boolean; resetAt: number }>('/api/shadow/reset', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 

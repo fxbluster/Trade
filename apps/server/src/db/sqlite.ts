@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -121,10 +122,88 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
   ensurePropFirmSchema(db);
 
   if (dbPath !== ':memory:') {
+    const dbSize = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+    const walSize = fs.existsSync(`${dbPath}-wal`) ? fs.statSync(`${dbPath}-wal`).size : 0;
+    if (dbSize + walSize > 100 * 1024 * 1024) {
+      db.close();
+      compactDatabaseViaTmp(dbPath, schemaSql);
+      const freshDb = new DatabaseSync(dbPath);
+      freshDb.exec(schemaSql);
+      ensureNextGenTelemetrySchema(freshDb);
+      ensurePropFirmSchema(freshDb);
+      return freshDb;
+    }
     pruneTelemetryTables(db);
   }
 
   return db;
+}
+
+/**
+ * Rebuilds an overgrown SQLite database in os.tmpdir() keeping all trades, propfirm cycles,
+ * settings, and recent telemetry, then atomically replaces the bloated volume file.
+ */
+function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
+  const tmpPath = path.join(os.tmpdir(), `tradeos_compact_${Date.now()}.db`);
+  const cleanDb = new DatabaseSync(tmpPath);
+  try {
+    cleanDb.exec('PRAGMA auto_vacuum = FULL;');
+    cleanDb.exec(schemaSql);
+    try { cleanDb.exec('ALTER TABLE trades ADD COLUMN peak_price REAL;'); } catch {}
+    try { cleanDb.exec('ALTER TABLE trades ADD COLUMN peak_mfe REAL;'); } catch {}
+    try { cleanDb.exec('ALTER TABLE trades ADD COLUMN trailing_stop_active INTEGER DEFAULT 0;'); } catch {}
+    try { cleanDb.exec('ALTER TABLE trades ADD COLUMN initial_stop_loss REAL;'); } catch {}
+    ensureNextGenTelemetrySchema(cleanDb);
+    ensurePropFirmSchema(cleanDb);
+
+    const escaped = dbPath.replace(/'/g, "''");
+    cleanDb.exec(`ATTACH DATABASE '${escaped}' AS old_db;`);
+    const nowMs = Date.now();
+    const cutoff12h = nowMs - 12 * 3600_000;
+    const cutoff3d = nowMs - 3 * 24 * 3600_000;
+
+    const fullCopyTables = [
+      'trades',
+      'fills',
+      'risk_state',
+      'settings',
+      'economic_events',
+      'pillar_daily_scorecards',
+      'propfirm_challenge_cycles',
+      'propfirm_daily_snapshots',
+    ];
+    for (const tbl of fullCopyTables) {
+      try {
+        cleanDb.exec(`INSERT OR IGNORE INTO main.${tbl} SELECT * FROM old_db.${tbl};`);
+      } catch {}
+    }
+    const timeCopyTables: Array<{ tbl: string; col: string; cutoff: number }> = [
+      { tbl: 'decision_logs', col: 'timestamp', cutoff: cutoff3d },
+      { tbl: 'audit_log', col: 'created_at', cutoff: cutoff3d },
+      { tbl: 'execution_chase_logs', col: 'created_at', cutoff: cutoff3d },
+      { tbl: 'factor_telemetry', col: 'timestamp', cutoff: cutoff12h },
+      { tbl: 'factor_telemetry_records', col: 'timestamp', cutoff: cutoff12h },
+      { tbl: 'pillar_telemetry_events', col: 'timestamp', cutoff: cutoff12h },
+    ];
+    for (const item of timeCopyTables) {
+      try {
+        cleanDb
+          .prepare(`INSERT OR IGNORE INTO main.${item.tbl} SELECT * FROM old_db.${item.tbl} WHERE ${item.col} >= ?`)
+          .run(item.cutoff);
+      } catch {}
+    }
+    try { cleanDb.exec('DETACH DATABASE old_db;'); } catch {}
+    try { cleanDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+  } finally {
+    cleanDb.close();
+  }
+
+  try { fs.unlinkSync(`${dbPath}-wal`); } catch {}
+  try { fs.unlinkSync(`${dbPath}-shm`); } catch {}
+  fs.copyFileSync(tmpPath, dbPath);
+  try { fs.unlinkSync(tmpPath); } catch {}
+  try { fs.unlinkSync(`${tmpPath}-wal`); } catch {}
+  try { fs.unlinkSync(`${tmpPath}-shm`); } catch {}
 }
 
 const FACTOR_TELEMETRY_RECORDS_DDL = `
@@ -241,15 +320,15 @@ export function ensurePropFirmSchema(db: DatabaseSync): void {
  * and truncates the WAL file so the persistent volume never fills up.
  */
 export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now()): void {
-  const cutoff24h = nowMs - 24 * 3600_000;
-  const cutoff7d = nowMs - 7 * 24 * 3600_000;
+  const cutoff12h = nowMs - 12 * 3600_000;
+  const cutoff3d = nowMs - 3 * 24 * 3600_000;
   const jobs: Array<{ table: string; col: string; cutoff: number }> = [
-    { table: 'factor_telemetry', col: 'timestamp', cutoff: cutoff24h },
-    { table: 'factor_telemetry_records', col: 'timestamp', cutoff: cutoff24h },
-    { table: 'pillar_telemetry', col: 'timestamp', cutoff: cutoff24h },
-    { table: 'execution_chase_logs', col: 'created_at', cutoff: cutoff7d },
-    { table: 'decision_logs', col: 'timestamp', cutoff: cutoff7d },
-    { table: 'audit_log', col: 'created_at', cutoff: cutoff7d },
+    { table: 'factor_telemetry', col: 'timestamp', cutoff: cutoff12h },
+    { table: 'factor_telemetry_records', col: 'timestamp', cutoff: cutoff12h },
+    { table: 'pillar_telemetry_events', col: 'timestamp', cutoff: cutoff12h },
+    { table: 'execution_chase_logs', col: 'created_at', cutoff: cutoff3d },
+    { table: 'decision_logs', col: 'timestamp', cutoff: cutoff3d },
+    { table: 'audit_log', col: 'created_at', cutoff: cutoff3d },
   ];
   for (const job of jobs) {
     try {

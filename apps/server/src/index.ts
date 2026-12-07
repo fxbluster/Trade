@@ -61,6 +61,7 @@ import { PropFirmRiskGuard } from './quant/propFirmRiskGuard.js';
 import { AlertNotifier } from './services/alertNotifier.js';
 import { TradeManager } from './services/tradeManager.js';
 import { AutoPilotManager } from './services/autoPilotManager.js';
+import { MarketRecorderService } from './services/marketRecorderService.js';
 import { PnlService } from './services/pnlService.js';
 import { WsHub } from './api/wsHub.js';
 import { registerRoutes } from './api/routes.js';
@@ -107,6 +108,7 @@ export async function bootstrapServer(): Promise<{
   factorTelemetryRepo?: FactorTelemetryRepo;
   executionChaseLogsRepo?: ExecutionChaseLogsRepo;
   propFirmRiskGuard: PropFirmRiskGuard;
+  marketRecorder: MarketRecorderService;
   close: () => Promise<void>;
 }> {
   // 1. Initialize SQLite WAL Database Engine
@@ -358,6 +360,37 @@ export async function bootstrapServer(): Promise<{
   const noiseBandEngine = defaultQuantCtx.noiseBandEngine;
   const alphaRegistry = defaultQuantCtx.alphaRegistry;
   const confluenceEngine = defaultQuantCtx.confluenceEngine;
+
+  const marketRecorder = new MarketRecorderService({
+    dir: path.join(path.dirname(DB_PATH), 'market-recorder'),
+    sliceMs: 10_000,
+    retentionDays: 5,
+    maxTotalBytes: 25 * 1024 * 1024,
+    depthLevels: 10,
+    enabled: process.env.NODE_ENV !== 'test',
+    getContextSnapshot: (sym) => {
+      const depth = latestDepthMap.get(sym);
+      const qCtx = symbolQuantRegistry.get(sym);
+      const toPairs = (lvls?: Array<unknown>): Array<[number, number]> | undefined =>
+        lvls
+          ?.slice(0, 10)
+          .map((l): [number, number] =>
+            Array.isArray(l)
+              ? [Number(l[0]), Number(l[1])]
+              : [Number((l as any).price), Number((l as any).qty ?? (l as any).quantity ?? 0)]
+          )
+          .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q));
+      return {
+        markPrice: markPriceMap.get(sym) ?? null,
+        fundingRate: fundingRateMap.get(sym)?.rate ?? null,
+        bids: toPairs(depth?.bids),
+        asks: toPairs(depth?.asks),
+        vpin: qCtx?.confluenceEngine.orderFlowEngine.getMicrostructureMetrics().vpin ?? null,
+        cvd: qCtx?.cvdEngine.getSnapshot().cvd ?? null,
+      };
+    },
+  });
+  marketRecorder.start();
 
   // Strategy Decay Engine & CUSUM drift detection (v2.21 empirical 71% core + 29% CVD/L2/Sentiment)
   const strategyDecayEngine = new StrategyDecayEngine();
@@ -940,6 +973,7 @@ export async function bootstrapServer(): Promise<{
       event.time,
       event.price
     );
+    marketRecorder.recordAggTrade(sym, event.price, event.qty, event.isBuyerMaker, event.time);
   });
 
   streamsManager.onUserData((event) => {
@@ -988,6 +1022,7 @@ export async function bootstrapServer(): Promise<{
     getConfluenceEngine: (sym) => symbolQuantRegistry.get(sym)?.confluenceEngine,
     watchlistSymbols,
     autoPilotManager,
+    marketRecorder,
     activeSymbol,
     getActiveSymbol: () => activeSymbol,
     getMarkPrice: (sym) => markPriceMap.get(sym) || 0,
@@ -1239,6 +1274,9 @@ export async function bootstrapServer(): Promise<{
       sentimentHarvester.stop();
     } catch {}
     try {
+      await marketRecorder.stop();
+    } catch {}
+    try {
       await streamsManager.stop();
     } catch {}
     try {
@@ -1275,6 +1313,7 @@ export async function bootstrapServer(): Promise<{
     factorTelemetryRepo,
     executionChaseLogsRepo,
     propFirmRiskGuard,
+    marketRecorder,
     close,
   };
 }

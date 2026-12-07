@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import polka, { type PolkaInstance, type Request, type Response } from 'polka';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -43,6 +44,7 @@ import {
 import { generateMentorBrief } from '../quant/sokratMentor.js';
 import { scanMarket } from '../quant/scanner.js';
 import { promptGeminiMentor } from '../services/geminiClient.js';
+import type { MarketRecorderService } from '../services/marketRecorderService.js';
 import {
   validateHost,
   validateOrigin,
@@ -82,6 +84,7 @@ export interface AppContext {
   pillarAttributionService?: PillarAttributionService;
   pnlService?: PnlService;
   propFirmRiskGuard?: PropFirmRiskGuard;
+  marketRecorder?: MarketRecorderService;
   getPropFirmWalletBalance?: () => number;
   activeSymbol?: string;
   getActiveSymbol?: () => string;
@@ -1277,6 +1280,38 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     ctx.db.prepare(`UPDATE trades SET ${updates.join(', ')} WHERE id = ?`).run(...values, tradeId);
     const updated = ctx.db.prepare('SELECT * FROM trades WHERE id = ?').get(tradeId);
     sendJson(res, 200, { ok: true, trade: updated });
+  });
+
+  // 34. GET /api/recorder/status — Live 10s Market Snapshot Recorder status
+  app.get('/api/recorder/status', (_req: Request, res: Response) => {
+    if (!ctx.marketRecorder) {
+      return sendJson(res, 503, { error: 'MarketRecorder not initialized' });
+    }
+    sendJson(res, 200, ctx.marketRecorder.getStatus());
+  });
+
+  // 35. GET /api/recorder/download/:filename — Download recorded daily JSONL / JSONL.GZ file
+  app.get('/api/recorder/download/:filename', (req: Request, res: Response) => {
+    if (!ctx.marketRecorder) {
+      return sendJson(res, 503, { error: 'MarketRecorder not initialized' });
+    }
+    const filename = String(req.params?.filename || '').trim();
+    const filePath = ctx.marketRecorder.resolveDownloadFile(filename);
+    if (!filePath) {
+      return sendJson(res, 404, { error: 'Recorded file not found' });
+    }
+    try {
+      res.statusCode = 200;
+      res.setHeader(
+        'Content-Type',
+        filename.endsWith('.gz') ? 'application/gzip' : 'application/x-ndjson; charset=utf-8'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      fs.createReadStream(filePath).pipe(res);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: `Failed to stream recorded file: ${msg}` });
+    }
   });
 
   return app;

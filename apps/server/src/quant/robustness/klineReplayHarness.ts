@@ -1025,6 +1025,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
       isBarEnd: boolean;
       barHigh: number;
       barLow: number;
+      barVolume: number;
       depth?: { bids: Array<[number, number]>; asks: Array<[number, number]> };
     }
     const timeline: EventItem[] = [];
@@ -1056,12 +1057,14 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
           }
           let rHigh = bar.open;
           let rLow = bar.open;
+          let rVol = 0;
           for (let s = 0; s < ex.slices1m.length; s++) {
             const sl = ex.slices1m[s]!;
             const slHigh = sl.h ?? sl.p;
             const slLow = sl.l ?? sl.p;
             if (slHigh > rHigh) rHigh = slHigh;
             if (slLow < rLow) rLow = slLow;
+            rVol += sl.buyQty + sl.sellQty;
             timeline.push({
               ts: sl.t,
               symbol: sym,
@@ -1074,6 +1077,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
               isBarEnd: s === ex.slices1m.length - 1,
               barHigh: s === ex.slices1m.length - 1 ? bar.high : rHigh,
               barLow: s === ex.slices1m.length - 1 ? bar.low : rLow,
+              barVolume: s === ex.slices1m.length - 1 ? bar.volume : rVol,
               ...(depthByMin.has(sl.t) ? { depth: depthByMin.get(sl.t) } : {}),
             });
           }
@@ -1090,6 +1094,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             isBarEnd: true,
             barHigh: bar.high,
             barLow: bar.low,
+            barVolume: bar.volume,
           });
         }
       }
@@ -1117,6 +1122,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         worstPrice: number;
         peakPrice: number;
         peakMfe: number;
+        isBreakeven: boolean;
         trailingActive: boolean;
         telemetry?: ReplayTrade['telemetry'];
       }
@@ -1125,6 +1131,8 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
     const trades: ReplayTrade[] = [];
     let consecutiveLosses = 0;
     let cooldownUntil = 0;
+    const lastSlCloseAtBySym = new Map<string, number>();
+    const lastCloseAtBySym = new Map<string, number>();
     let lastCloseAt = 0;
 
     for (const ev of timeline) {
@@ -1136,7 +1144,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
       while (st.h1Idx < st.candles1h.length) {
         const c1h = st.candles1h[st.h1Idx]!;
         const c1hMs = c1h.time > 1e11 ? c1h.time : c1h.time * 1000;
-        if (c1hMs <= ev.ts) {
+        if (c1hMs + 3_600_000 <= ev.ts) {
           st.engine.mtfManager.updateCandle(st.symbol, '1h', c1h);
           st.h1Idx++;
         } else {
@@ -1232,6 +1240,21 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
               resolvedReason = 'TRAILING_GIVEBACK_HALF';
             }
           }
+          if (!resolvedReason && !open.isBreakeven && barMfe >= Math.max(1.8 * open.atr, open.entryPrice * 0.0085)) {
+            open.isBreakeven = true;
+            const minNetProfitSl = Number(
+              (open.side === 'BUY' ? open.entryPrice * 1.0035 : open.entryPrice * 0.9965).toFixed(4)
+            );
+            if (open.side === 'BUY') {
+              if (minNetProfitSl > open.stopLoss && minNetProfitSl < ev.price) {
+                open.stopLoss = minNetProfitSl;
+              }
+            } else {
+              if (minNetProfitSl < open.stopLoss && minNetProfitSl > ev.price) {
+                open.stopLoss = minNetProfitSl;
+              }
+            }
+          }
           if (!resolvedReason && !open.trailingActive && open.peakMfe >= 2.0 * open.atr) {
             const minNetProfitSl =
               open.side === 'BUY' ? open.entryPrice * 1.0035 : open.entryPrice * 0.9965;
@@ -1267,7 +1290,10 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             maxAdverseDist >= Math.max(slDist * 0.5, open.entryPrice * 0.0015) &&
             (open.side === 'BUY' ? ev.high >= feeSafeBePrice : ev.low <= feeSafeBePrice)
           ) {
-            rawExit = ev.price;
+            rawExit =
+              open.side === 'BUY'
+                ? Math.max(ev.price, feeSafeBePrice)
+                : Math.min(ev.price, feeSafeBePrice);
             resolvedReason = 'STALE_RECOVERY_EXIT';
           }
         }
@@ -1351,6 +1377,10 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
           });
           openTrades.delete(st.symbol);
           lastCloseAt = ev.ts;
+          lastCloseAtBySym.set(st.symbol, ev.ts);
+          if (resolvedReason === 'STOP_LOSS') {
+            lastSlCloseAtBySym.set(st.symbol, ev.ts);
+          }
           if (pnlUsd < 0) {
             consecutiveLosses++;
             if (consecutiveLosses >= circuitBreakerConsecutiveLosses) {
@@ -1365,13 +1395,22 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
 
       if (ev.barIdx < lookback) continue;
       if (openTrades.size >= maxConcurrentPositions) continue;
-      if (ev.ts < cooldownUntil || ev.ts - lastCloseAt < reentryLockoutMs) continue;
+      if (ev.ts < cooldownUntil) continue;
+      const symLastSl = lastSlCloseAtBySym.get(st.symbol) ?? 0;
+      if (ev.ts - symLastSl < 300_000) continue;
+      if (openTrades.size === 0) {
+        if (ev.ts - lastCloseAt < reentryLockoutMs) continue;
+      } else {
+        const symLastClose = lastCloseAtBySym.get(st.symbol) ?? 0;
+        if (ev.ts - symLastClose < reentryLockoutMs) continue;
+      }
 
       const progressiveBar: KlineCandle = {
         ...bar,
         high: ev.barHigh,
         low: ev.barLow,
         close: ev.price,
+        volume: ev.barVolume,
       };
       const windowSlice = st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx);
       windowSlice.push(progressiveBar);
@@ -1408,13 +1447,24 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         spotPrice: fullMatrixActive ? ev.price : undefined,
       });
 
-      const isBlocked = Boolean(
-        snapshot.blockReason ||
-          (snapshot.macroVetoActive && snapshot.consensusBias === 'BULLISH') ||
-          snapshot.noiseBandActive ||
-          snapshot.eventBlackoutActive
-      );
+      const isBlocked = Boolean(!snapshot.consensusMet || snapshot.blockReason);
       if (isBlocked || snapshot.compositeScore < consensusThreshold) continue;
+
+      // [ARCH-09] Tiered 3-Slot Concurrency Gate parity
+      let slotMarginMultiplier = 1.0;
+      const activeCount = openTrades.size;
+      if (activeCount === 1) {
+        const slot2MinScore = Math.max(consensusThreshold + 12, 72);
+        if (snapshot.compositeScore < slot2MinScore) continue;
+        const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
+        slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
+      } else if (activeCount === 2) {
+        const slot3MinScore = Math.max(consensusThreshold + 20, 80);
+        if (snapshot.compositeScore < slot3MinScore) continue;
+        const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
+        if (!hasProtected) continue;
+        slotMarginMultiplier = 0.35;
+      }
 
       const side: TradeSide | null =
         snapshot.consensusBias === 'BULLISH'
@@ -1441,7 +1491,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
       });
       const stopDist = Math.abs(entryPrice - stopLoss);
       if (stopDist <= 0) continue;
-      const qty = Number((accountRiskUsd / (stopDist + entryPrice * costRatePerSide * 2)).toFixed(4));
+      const qty = Number(((accountRiskUsd * slotMarginMultiplier) / (stopDist + entryPrice * costRatePerSide * 2)).toFixed(4));
       if (qty <= 0) continue;
 
       openTrades.set(st.symbol, {
@@ -1462,6 +1512,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
         worstPrice: Number(entryPrice.toFixed(4)),
         peakPrice: Number(entryPrice.toFixed(4)),
         peakMfe: 0,
+        isBreakeven: false,
         trailingActive: false,
         telemetry: {
           compositeScore: snapshot.compositeScore,

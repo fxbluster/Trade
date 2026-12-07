@@ -109,7 +109,11 @@ export class PillarAttributionService {
   public flush(): number[] {
     if (this.queue.length === 0) return [];
     const batch = this.queue.splice(0, this.queue.length);
-    return this.repo.insertBatch(batch);
+    try {
+      return this.repo.insertBatch(batch);
+    } catch {
+      return [];
+    }
   }
 
   /**

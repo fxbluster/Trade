@@ -120,6 +120,10 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
   ensureNextGenTelemetrySchema(db);
   ensurePropFirmSchema(db);
 
+  if (dbPath !== ':memory:') {
+    pruneTelemetryTables(db);
+  }
+
   return db;
 }
 
@@ -233,6 +237,34 @@ export function ensurePropFirmSchema(db: DatabaseSync): void {
 }
 
 /**
+ * Prunes high-volume telemetry tables (keeping trades, propfirm cycles, and settings intact)
+ * and truncates the WAL file so the persistent volume never fills up.
+ */
+export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now()): void {
+  const cutoff24h = nowMs - 24 * 3600_000;
+  const cutoff7d = nowMs - 7 * 24 * 3600_000;
+  const jobs: Array<{ table: string; col: string; cutoff: number }> = [
+    { table: 'factor_telemetry', col: 'timestamp', cutoff: cutoff24h },
+    { table: 'factor_telemetry_records', col: 'timestamp', cutoff: cutoff24h },
+    { table: 'pillar_telemetry', col: 'timestamp', cutoff: cutoff24h },
+    { table: 'execution_chase_logs', col: 'created_at', cutoff: cutoff7d },
+    { table: 'decision_logs', col: 'timestamp', cutoff: cutoff7d },
+    { table: 'audit_log', col: 'created_at', cutoff: cutoff7d },
+  ];
+  for (const job of jobs) {
+    try {
+      db.prepare(`DELETE FROM ${job.table} WHERE ${job.col} < ?`).run(job.cutoff);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Non-fatal if table doesn't exist yet
+    }
+  }
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {}
+}
+
+/**
  * Executes a function within an IMMEDIATE transaction with automatic rollback on error.
  */
 export function runTransaction<T>(db: DatabaseSync, fn: () => T): T {
@@ -242,7 +274,13 @@ export function runTransaction<T>(db: DatabaseSync, fn: () => T): T {
     db.exec('COMMIT;');
     return result;
   } catch (err) {
-    db.exec('ROLLBACK;');
+    try {
+      if ((db as unknown as { isTransaction?: boolean }).isTransaction !== false) {
+        db.exec('ROLLBACK;');
+      }
+    } catch {
+      // Ignore if SQLite already auto-rolled back on SQLITE_FULL/BUSY
+    }
     TradesRepo.invalidateActiveCacheForDb(db);
     throw err;
   }

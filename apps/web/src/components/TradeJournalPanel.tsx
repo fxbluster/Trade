@@ -153,12 +153,13 @@ export const TradeJournalPanel: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedMilestoneGroups, setExpandedMilestoneGroups] = useState<Record<string, boolean>>({});
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<string>(STRATEGY_MILESTONES[0]?.version ?? 'ALL');
 
   const fetchJournal = async () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const data = await apiClient.getJournal(50, 0);
+      const data = await apiClient.getJournal(500, 0);
       setJournal(data);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to load trade journal');
@@ -171,26 +172,103 @@ export const TradeJournalPanel: React.FC = () => {
     fetchJournal();
   }, []);
 
-  const trades = journal?.trades || [];
+  const allTrades = journal?.trades || [];
+  const selectedIdx = STRATEGY_MILESTONES.findIndex((m) => m.version === selectedVersion);
+  const trades =
+    selectedVersion === 'ALL' || selectedIdx < 0
+      ? allTrades
+      : allTrades.filter((t) => {
+          const ts = t.opened_at || t.closed_at || 0;
+          const minTs = STRATEGY_MILESTONES[selectedIdx].timestampMs;
+          const maxTs = selectedIdx === 0 ? Infinity : STRATEGY_MILESTONES[selectedIdx - 1].timestampMs;
+          return ts >= minTs && ts < maxTs;
+        });
+
   const totalFees = trades.reduce((acc, t) => acc + (t.fees_usd || 0), 0);
   const totalNetPnl = trades.reduce((acc, t) => acc + ((t.realized_pnl || 0) - (t.fees_usd || 0)), 0);
 
+  const computedStats = (() => {
+    if (selectedVersion === 'ALL' && journal && trades.length === journal.totalTrades) {
+      return {
+        winRate: journal.winRate,
+        profitFactor: journal.profitFactor,
+        maxDrawdown: journal.maxDrawdown,
+        maxDrawdownUsd: journal.maxDrawdownUsd ?? 0,
+        kellyCriterion: journal.kellyCriterion,
+        totalTrades: journal.totalTrades,
+      };
+    }
+    const n = trades.length;
+    if (n === 0) {
+      return { winRate: 0, profitFactor: 0, maxDrawdown: 0, maxDrawdownUsd: 0, kellyCriterion: 0, totalTrades: 0 };
+    }
+    let wins = 0;
+    let gw = 0;
+    let gl = 0;
+    const chrono = [...trades].sort((a, b) => (a.closed_at || a.opened_at || 0) - (b.closed_at || b.opened_at || 0));
+    let eq = 0;
+    let peak = 0;
+    let maxDdUsd = 0;
+    for (const t of chrono) {
+      const net = (t.realized_pnl || 0) - (t.fees_usd || 0);
+      if (net > 0) {
+        wins++;
+        gw += net;
+      } else {
+        gl += Math.abs(net);
+      }
+      eq += net;
+      if (eq > peak) peak = eq;
+      const dd = peak - eq;
+      if (dd > maxDdUsd) maxDdUsd = dd;
+    }
+    const wrFrac = wins / n;
+    const pf = gl > 0 ? gw / gl : gw > 0 ? 99.99 : 0;
+    const avgW = wins > 0 ? gw / wins : 0;
+    const losses = n - wins;
+    const avgL = losses > 0 ? gl / losses : 0;
+    const kelly = avgW > 0 && avgL > 0 ? Math.max(0, wrFrac - (1 - wrFrac) / (avgW / avgL)) : 0;
+    return {
+      winRate: wrFrac * 100,
+      profitFactor: pf,
+      maxDrawdown: maxDdUsd / 50000,
+      maxDrawdownUsd: maxDdUsd,
+      kellyCriterion: kelly,
+      totalTrades: n,
+    };
+  })();
+
   return (
     <div className="flex flex-col h-full bg-[#080c14] border border-[#151d2c] rounded-lg p-3 font-mono text-xs select-none">
-      {/* Top Bar with Refresh */}
-      <div className="flex items-center justify-between pb-2 mb-3 border-b border-[#151d2c]">
+      {/* Top Bar with Version Selector & Refresh */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b border-[#151d2c]">
         <div className="flex items-center space-x-2">
           <BookOpen className="w-4 h-4 text-[#2962ff]" />
           <span className="font-bold text-[#e6edf3]">Verified Trade Journal & Quant Analytics</span>
         </div>
-        <button
-          onClick={fetchJournal}
-          disabled={isLoading}
-          className="flex items-center space-x-1 px-2.5 py-1 rounded bg-[#151d2c] text-[#7d8590] hover:text-[#e6edf3] transition-colors"
-        >
-          <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center space-x-2">
+          <select
+            aria-label="Strategiya versiyası"
+            value={selectedVersion}
+            onChange={(e) => setSelectedVersion(e.target.value)}
+            className="px-2.5 py-1 rounded bg-[#0d1422] border border-[#2962ff]/40 text-[#e6edf3] text-xs font-mono focus:outline-none focus:border-[#2962ff] cursor-pointer"
+          >
+            {STRATEGY_MILESTONES.map((m, idx) => (
+              <option key={m.version} value={m.version}>
+                {m.version}{idx === 0 ? ' (Aktiv)' : ''} — {m.timeLabel}
+              </option>
+            ))}
+            <option value="ALL">Hamısı (Ümumi)</option>
+          </select>
+          <button
+            onClick={fetchJournal}
+            disabled={isLoading}
+            className="flex items-center space-x-1 px-2.5 py-1 rounded bg-[#151d2c] text-[#7d8590] hover:text-[#e6edf3] transition-colors"
+          >
+            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -207,7 +285,7 @@ export const TradeJournalPanel: React.FC = () => {
             <Award className="w-3 h-3 text-[#f0b90b]" />
           </div>
           <div className="text-base font-bold text-[#e6edf3] mt-0.5">
-            {journal ? `${journal.winRate.toFixed(1)}%` : '--'}
+            {journal ? `${computedStats.winRate.toFixed(1)}%` : '--'}
           </div>
         </div>
 
@@ -217,7 +295,7 @@ export const TradeJournalPanel: React.FC = () => {
             <TrendingUp className="w-3 h-3 text-[#0ecb81]" />
           </div>
           <div className="text-base font-bold text-[#e6edf3] mt-0.5">
-            {journal ? journal.profitFactor.toFixed(2) : '--'}
+            {journal ? computedStats.profitFactor.toFixed(2) : '--'}
           </div>
         </div>
 
@@ -229,9 +307,9 @@ export const TradeJournalPanel: React.FC = () => {
           <div className="text-base font-bold text-[#f6465d] mt-0.5" data-testid="journal-max-drawdown">
             {journal ? (
               <>
-                <span>{`${(journal.maxDrawdown * 100).toFixed(1)}%`}</span>
+                <span>{`${(computedStats.maxDrawdown * 100).toFixed(1)}%`}</span>
                 <span className="text-xs font-normal text-[#7d8590] ml-1.5">
-                  {`(-$${(journal.maxDrawdownUsd ?? 0).toFixed(2)})`}
+                  {`(-$${computedStats.maxDrawdownUsd.toFixed(2)})`}
                 </span>
               </>
             ) : (
@@ -246,7 +324,7 @@ export const TradeJournalPanel: React.FC = () => {
             <PieChart className="w-3 h-3 text-[#2962ff]" />
           </div>
           <div className="text-base font-bold text-[#e6edf3] mt-0.5">
-            {journal ? `${(journal.kellyCriterion * 100).toFixed(1)}%` : '--'}
+            {journal ? `${(computedStats.kellyCriterion * 100).toFixed(1)}%` : '--'}
           </div>
         </div>
 
@@ -256,7 +334,7 @@ export const TradeJournalPanel: React.FC = () => {
             <Shield className="w-3 h-3 text-[#7d8590]" />
           </div>
           <div className="text-base font-bold text-[#e6edf3] mt-0.5">
-            {journal ? journal.totalTrades : '--'}
+            {journal ? computedStats.totalTrades : '--'}
           </div>
         </div>
 
@@ -312,7 +390,7 @@ export const TradeJournalPanel: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#151d2c]/40">
               {(() => {
-                let milestoneIdx = 0;
+                let milestoneIdx = selectedVersion === 'ALL' || selectedIdx < 0 ? 0 : selectedIdx;
                 const rows: React.ReactNode[] = [];
                 for (const t of trades) {
                   const tradeTs = t.opened_at || t.closed_at || 0;

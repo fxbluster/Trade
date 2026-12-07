@@ -22,6 +22,7 @@ import {
 } from './config.js';
 import {
   initializeDatabase,
+  pruneTelemetryTables,
   TradesRepo,
   RiskStateRepo,
   SettingsRepo,
@@ -209,6 +210,7 @@ export async function bootstrapServer(): Promise<{
   let lastWalletBalanceUsd = 0;
   let lastSyncedBrokerRealizedPnlUsd: number | null = null;
   let lastPropFirmEvalAt = 0;
+  let lastTelemetryPruneAt = Date.now();
   const markPriceMap = new Map<string, number>(watchlistSymbols.map((s) => [s, 0]));
   const fundingRateMap = new Map<string, { rate: number | null; nextTime: number | null }>();
   const candleHistoryMap = new Map<string, KlineCandle[]>();
@@ -729,30 +731,38 @@ export async function bootstrapServer(): Promise<{
     }
 
     const atr = ind15m?.atr14 || ind?.atr14 || (markPriceMap.get(sym) || event.markPrice || 100) * 0.005;
-    decisionAuditService.evaluateSnapshot(confluenceSnapshot, atr, event.markPrice);
-    if (confluenceSnapshot.telemetryEvent) {
-      const te = confluenceSnapshot.telemetryEvent;
-      if (te.compositeScore < 70) {
-        decisionAuditService.recordFactorTelemetry({
-          ...te,
-          triggerType: 'SUB_THRESHOLD_IMPULSE',
-        });
-      } else if (!autoPilotManager.getConfig().enabled || !confluenceSnapshot.consensusMet) {
-        const key = `${te.symbol}:${te.consensusSide}`;
-        const nowTs = Date.now();
-        if (nowTs - (lastTickTelemetryAt.get(key) ?? 0) >= 180_000) {
-          lastTickTelemetryAt.set(key, nowTs);
-          decisionAuditService.recordFactorTelemetry(te);
+    if (Date.now() - lastTelemetryPruneAt >= 6 * 3600_000) {
+      lastTelemetryPruneAt = Date.now();
+      try { pruneTelemetryTables(db, lastTelemetryPruneAt); } catch {}
+    }
+    try {
+      decisionAuditService.evaluateSnapshot(confluenceSnapshot, atr, event.markPrice);
+      if (confluenceSnapshot.telemetryEvent) {
+        const te = confluenceSnapshot.telemetryEvent;
+        if (te.compositeScore < 70) {
+          decisionAuditService.recordFactorTelemetry({
+            ...te,
+            triggerType: 'SUB_THRESHOLD_IMPULSE',
+          });
+        } else if (!autoPilotManager.getConfig().enabled || !confluenceSnapshot.consensusMet) {
+          const key = `${te.symbol}:${te.consensusSide}`;
+          const nowTs = Date.now();
+          if (nowTs - (lastTickTelemetryAt.get(key) ?? 0) >= 180_000) {
+            lastTickTelemetryAt.set(key, nowTs);
+            decisionAuditService.recordFactorTelemetry(te);
+          }
         }
       }
+      pillarAttributionService.evaluateTick(
+        sym,
+        event.markPrice,
+        atr,
+        confluenceSnapshot,
+        latestCandle
+      );
+    } catch {
+      // Telemetry DB write must never block AutoPilot execution
     }
-    pillarAttributionService.evaluateTick(
-      sym,
-      event.markPrice,
-      atr,
-      confluenceSnapshot,
-      latestCandle
-    );
 
     // Autonomous Auto-Pilot Tick Evaluation & Live Prop Firm Equity Watchdog
     autoPilotManager

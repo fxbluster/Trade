@@ -469,12 +469,20 @@ export const TradeJournalPanel: React.FC = () => {
                   const isNetWin = netPnl >= 0;
                   const priceDecimals = t.entry_price < 10 ? 4 : 2;
                   const dateStr = t.closed_at
-                    ? new Date(t.closed_at).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+                    ? new Date(t.closed_at).toLocaleString('az-AZ', {
+                        timeZone: 'Asia/Baku',
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: false,
+                      })
                     : '--';
 
                   rows.push(
                     <tr key={t.id} className="hover:bg-[#151d2c]/30 transition-colors">
-                      <td className="py-2 px-2 text-[#7d8590]">{dateStr}</td>
+                      <td className="py-2 px-2 text-[#7d8590] whitespace-nowrap">{dateStr}</td>
                       <td className="py-2 px-2 font-semibold text-[#e6edf3]">{t.symbol}</td>
                       <td className="py-2 px-2">
                         <span className={`font-bold ${isLong ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>

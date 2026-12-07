@@ -555,7 +555,7 @@ export function runKlineReplay(config: KlineReplayConfig): KlineReplayResult {
             maxAdverseDist >= Math.max(slDist * 0.5, openTrade.entryPrice * 0.0015) &&
             recoveredToFeeSafeBe
           ) {
-            rawExit = feeSafeBePrice;
+            rawExit = bar.close;
             resolvedReason = 'STALE_RECOVERY_EXIT';
           }
         }
@@ -1267,7 +1267,7 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             maxAdverseDist >= Math.max(slDist * 0.5, open.entryPrice * 0.0015) &&
             (open.side === 'BUY' ? ev.high >= feeSafeBePrice : ev.low <= feeSafeBePrice)
           ) {
-            rawExit = feeSafeBePrice;
+            rawExit = ev.price;
             resolvedReason = 'STALE_RECOVERY_EXIT';
           }
         }

@@ -179,7 +179,7 @@ export class ConfluenceEngine {
    */
   public evaluate(data: ConfluenceMarketData): ConfluenceSnapshot {
     const { symbol, currentPrice, indicators, cvd, recentHigh, recentLow } = data;
-    const now = Date.now();
+    const now = data.timestamp ?? Date.now();
 
     // 1. Pillar: MACRO_REGIME (25% Bayesian weight, hard directional veto)
     const p1Macro = this.mtfManager.evaluatePillar(symbol, currentPrice, now);

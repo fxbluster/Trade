@@ -21,3 +21,8 @@
 ## `[KEY: MAKER_GTX]` `[KEY: ADVERSE_SELECTION]` `[KEY: RISK_035]` — İcra & Risk
 * **Komissiya Pariteti:** Canlı `Maker GTX` (`2 bps`, `0` sürüşmə) ilə `+$6,837` (`PF 1.453`). `15%` qazanc dolmasa belə `PF 1.276` (`+$4,170`).
 * **Risk:** `0.35%` (`$175` virtual / `$17.50` real) və `8 saat` `TIME_DECAY_EXIT`.
+
+## `[KEY: SHADOW_ARENA]` `[KEY: MULTI_SLOT]` `[KEY: PATH_DEPENDENCY]` `[KEY: RECORDER_10S]` — Kölgə Yarışı & 1:1 Paritet
+* **Raund #1 (`shadow-arena-r1`, `2026-12-08`):** Canlı `v2.6` **`+$652.08`** (`PF 4.69`, `87.5%` WR, 8 trade) qazandığı 19.5 saatda `v26_control` / `v27_guard_09` / `v27_high_conv` **`+$17.37`** (`PF 1.05`, 6 trade), **`v27_3slot`** isə **`-$492.09`** (`PF 0.23`, `MDD $543.90`) etdi.
+* **Dərs 1 (Multi-Slot):** Şərtsiz `3-slot` korrelyasiyalı zərəri artırır (`REJECTED`). Növbəti sınaq: yalnız 1-ci mövqe `BE`/`TP1` qorumasına keçəndə 2-ci slota icazə (`Protected 2-Slot`).
+* **Dərs 2 (Yol Asılılığı & Paritet):** `1-slot` sistemdə `6 saat` ilişən 1 zərərli mövqe sonraki 3 qazanclı fürsəti bloklaya bilir; `10s MarketRecorder` + `ConfluenceEngine` `data.timestamp` düzəlişi (`ecd2030`) ilə tam paritet quruldu.

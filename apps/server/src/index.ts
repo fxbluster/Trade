@@ -369,10 +369,13 @@ export async function bootstrapServer(): Promise<{
 
   const marketRecorder = new MarketRecorderService({
     dir: path.join(path.dirname(DB_PATH), 'market-recorder'),
-    sliceMs: 10_000,
-    retentionDays: 5,
-    maxTotalBytes: 25 * 1024 * 1024,
+    sliceMs: 1_000,
+    depthIntervalMs: 5_000,
+    retentionDays: process.env.RECORDER_R2_URL ? 3 : 14,
+    maxTotalBytes: 100 * 1024 * 1024,
     depthLevels: 10,
+    cloudUrl: process.env.RECORDER_R2_URL,
+    cloudKey: process.env.RECORDER_R2_KEY,
     enabled: process.env.NODE_ENV !== 'test',
     getContextSnapshot: (sym) => {
       const depth = latestDepthMap.get(sym);

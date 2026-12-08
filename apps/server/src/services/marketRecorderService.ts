@@ -4,20 +4,25 @@ import * as zlib from 'node:zlib';
 
 export interface RecorderContextSnapshot {
   markPrice?: number | null;
+  spotPrice?: number | null;
   fundingRate?: number | null;
   bids?: Array<[number, number]>;
   asks?: Array<[number, number]>;
   vpin?: number | null;
   cvd?: number | null;
+  eventBlackout?: boolean;
 }
 
 export interface MarketRecorderOptions {
   dir: string;
   sliceMs?: number;
+  depthIntervalMs?: number;
   retentionDays?: number;
   maxTotalBytes?: number;
   depthLevels?: number;
   enabled?: boolean;
+  cloudUrl?: string;
+  cloudKey?: string;
   getContextSnapshot?: (symbol: string) => RecorderContextSnapshot | null | undefined;
 }
 
@@ -30,11 +35,15 @@ export interface RecordedMarketSliceLine {
   b: number;
   q: number;
   m?: number;
+  sp?: number;
   f?: number;
+  bb?: number;
+  ba?: number;
   bids?: Array<[number, number]>;
   asks?: Array<[number, number]>;
   vpin?: number;
   cvd?: number;
+  eb?: boolean;
 }
 
 interface ActiveBucket {
@@ -61,28 +70,34 @@ export interface RecorderStatus {
   maxTotalBytes: number;
   totalBytes: number;
   totalLinesRecorded: number;
+  cloudSyncEnabled: boolean;
+  cloudUploadedCount: number;
   files: RecorderFileInfo[];
 }
 
 const VALID_FILENAME_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl(\.gz)?$/;
 
 /**
- * Lightweight 10-second Live Market Snapshot Recorder.
- * Captures real-time aggTrade buckets, top-N orderbook depth, markPrice, fundingRate,
- * VPIN, and CVD into daily JSONL files (auto-gzipped on day rollover) with a strict
- * disk-size ceiling so Railway's 500MB volume is never exhausted.
+ * Lightweight 1-second Smart Live Market Snapshot Recorder with Cloudflare R2 Cloud Archive.
+ * Captures real-time aggTrade buckets, L1 bestBid/bestAsk (1s), Top-N orderbook depth (5s),
+ * markPrice, spotPrice, fundingRate, VPIN, CVD, and eventBlackout into daily JSONL files
+ * (auto-gzipped + uploaded to Cloudflare R2 on day rollover).
  */
 export class MarketRecorderService {
   private readonly dir: string;
   private readonly sliceMs: number;
+  private readonly depthIntervalMs: number;
   private readonly retentionDays: number;
   private readonly maxTotalBytes: number;
   private readonly depthLevels: number;
   private readonly enabled: boolean;
+  private readonly cloudUrl?: string;
+  private readonly cloudKey?: string;
   private readonly getContextSnapshot?: (symbol: string) => RecorderContextSnapshot | null | undefined;
 
   private readonly activeBuckets = new Map<string, ActiveBucket>();
   private readonly pendingLinesByDate = new Map<string, string[]>();
+  private readonly uploadedCloudFiles = new Set<string>();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private isFlushing = false;
   private lastMaintainDate = '';
@@ -90,11 +105,14 @@ export class MarketRecorderService {
 
   constructor(options: MarketRecorderOptions) {
     this.dir = options.dir;
-    this.sliceMs = Math.max(1_000, options.sliceMs ?? 10_000);
-    this.retentionDays = Math.max(1, options.retentionDays ?? 5);
-    this.maxTotalBytes = Math.max(1024 * 1024, options.maxTotalBytes ?? 25 * 1024 * 1024);
+    this.sliceMs = Math.max(1_000, options.sliceMs ?? 1_000);
+    this.depthIntervalMs = Math.max(this.sliceMs, options.depthIntervalMs ?? 5_000);
+    this.retentionDays = Math.max(1, options.retentionDays ?? 14);
+    this.maxTotalBytes = Math.max(1024 * 1024, options.maxTotalBytes ?? 100 * 1024 * 1024);
     this.depthLevels = Math.max(1, options.depthLevels ?? 10);
     this.enabled = options.enabled ?? true;
+    this.cloudUrl = options.cloudUrl?.replace(/\/+$/, '');
+    this.cloudKey = options.cloudKey;
     this.getContextSnapshot = options.getContextSnapshot;
 
     if (this.enabled) {
@@ -213,20 +231,32 @@ export class MarketRecorderService {
       if (typeof snap.markPrice === 'number' && Number.isFinite(snap.markPrice) && snap.markPrice > 0) {
         lineObj.m = snap.markPrice;
       }
+      if (typeof snap.spotPrice === 'number' && Number.isFinite(snap.spotPrice) && snap.spotPrice > 0) {
+        lineObj.sp = snap.spotPrice;
+      }
       if (typeof snap.fundingRate === 'number' && Number.isFinite(snap.fundingRate)) {
         lineObj.f = snap.fundingRate;
       }
       if (Array.isArray(snap.bids) && snap.bids.length > 0) {
-        lineObj.bids = snap.bids.slice(0, this.depthLevels);
+        lineObj.bb = snap.bids[0]![0];
+        if (bucket.sliceTs % this.depthIntervalMs === 0) {
+          lineObj.bids = snap.bids.slice(0, this.depthLevels);
+        }
       }
       if (Array.isArray(snap.asks) && snap.asks.length > 0) {
-        lineObj.asks = snap.asks.slice(0, this.depthLevels);
+        lineObj.ba = snap.asks[0]![0];
+        if (bucket.sliceTs % this.depthIntervalMs === 0) {
+          lineObj.asks = snap.asks.slice(0, this.depthLevels);
+        }
       }
       if (typeof snap.vpin === 'number' && Number.isFinite(snap.vpin)) {
         lineObj.vpin = Number(snap.vpin.toFixed(4));
       }
       if (typeof snap.cvd === 'number' && Number.isFinite(snap.cvd)) {
         lineObj.cvd = Number(snap.cvd.toFixed(4));
+      }
+      if (snap.eventBlackout) {
+        lineObj.eb = true;
       }
     }
 
@@ -299,6 +329,30 @@ export class MarketRecorderService {
         }
       }
 
+      // 1b. Upload closed .jsonl.gz archives to Cloudflare R2 (if configured)
+      if (this.cloudUrl && this.cloudKey) {
+        const gzFiles = this.listFilesSync().filter((f) => f.compressed && !this.uploadedCloudFiles.has(f.name));
+        for (const f of gzFiles) {
+          try {
+            const buf = await fs.promises.readFile(path.join(this.dir, f.name));
+            const res = await fetch(`${this.cloudUrl}/files/${f.name}`, {
+              method: 'PUT',
+              headers: {
+                'X-Recorder-Key': this.cloudKey,
+                'Content-Type': 'application/gzip',
+              },
+              body: buf,
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (res.ok) {
+              this.uploadedCloudFiles.add(f.name);
+            }
+          } catch {
+            // Retry on next maintenance cycle
+          }
+        }
+      }
+
       // 2. Enforce retentionDays & maxTotalBytes (oldest-first deletion)
       const files = this.listFilesSync();
       while (files.length > this.retentionDays) {
@@ -348,6 +402,8 @@ export class MarketRecorderService {
       maxTotalBytes: this.maxTotalBytes,
       totalBytes,
       totalLinesRecorded: this.totalLinesRecorded,
+      cloudSyncEnabled: Boolean(this.cloudUrl && this.cloudKey),
+      cloudUploadedCount: this.uploadedCloudFiles.size,
       files,
     };
   }

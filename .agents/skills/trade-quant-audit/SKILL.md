@@ -59,29 +59,32 @@ Audit zamanı bu canlı qaydaları nəzərə al:
 
 ---
 
-## 4. Tərəfsiz EGM Audit Metodologiyası (5 Ox)
+## 4. Tərəfsiz EGM Audit Metodologiyası (Məcburi Tam-Əhatəli Protokol — İstifadəçi Demədən Avtomatik İcra Et)
 
-İstifadəçi ilə danışarkən və loqları yoxlayarkən bu 5 ox üzrə amansız və tərəfsiz ol:
+Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əməliyyata baxmaq QADAĞANDIR**. İstifadəçi xatırlatmadan aşağıdakı **5 oxu tam əhatəli** icra et:
 
-1. **Bazar Həqiqəti vs Model Reaksiyası (4 Coin Üzrə Qaçan Dalğalar):**
-   * Son şamlarda (`/api/klines?symbol=...`) **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** hara getdi?
-   * Sistem bu vaxt nə edirdi (`/api/audit/daily`, `/api/confluence?symbol=...`)? Niyə əmr açmadı (`BLOCKED_NOISE_BAND`, `SUB_THRESHOLD_IMPULSE`, `BLOCKED_EVENT_BLACKOUT`, `POSITION_OPEN` və s.)?
-2. **Kvant Faktorları, Sütunlar və MGS Alpha Telemetriyası:**
-   * `/api/audit/pillars` üzrə hansı coində hansı sütunun hit-rate-i yüksəkdir, hansı gecikdi və ya yalan siqnal verdi?
-   * `NoiseBand` həddi (`0.5×`) real bazarda çox sıx və ya çox boşdurmu?
-   * **MƏCBURİ TƏK-TƏK ƏMƏLİYYAT TƏFTİŞİ (`decision_logs` vs `journal`):** Son bağlanan zərərli (xüsusən `peak_mfe = 0` və ya tam `SL` vurmuş) əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` içindən tapıb **hər birini tək-tək** yoxla:
-     - `pillars_json` (7 Sütun) ilə `factor_telemetry_json` (MGS faktorları) nəticələrini yan-yana müqayisə et (məs: sütunda `100` / `20x` deyən `ORDER_FLOW_L2` MGS-də `NEUTRAL` qalıbmı, yaxud sütunda `NEUTRAL` olan `NATIVE_SMC` / `CVD` MGS-də `±1.0` olubmu?).
+1. **Aktiv Versiya İzolyasiyası (`Active Version Only` — Köhnə Versiyaları Qarışdırma!):**
+   * Əvvəlcə `apps/web/src/components/TradeJournalPanel.tsx` (`STRATEGY_MILESTONES`) və ya `git log` üzərindən hazırkı canlı versiyanın (`v2.6`, `v2.X`) deploy `timestampMs`-ni götür.
+   * `/api/journal?limit=500` cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma (əgər dövrələr üzrə müqayisə verirsənsə, aktiv versiyanı mütləq ayrı cədvəldə göstər).
+   * Aktiv versiyanın **bütün** qapalı əməliyyatları üzrə `count`, `W/L`, `WR`, `PF`, `Brüt`, `Komissiya`, `Xalis PnL`, `Max DD` (real & `$50K`), `Ort. Qazanc / Zərər`, **Coinlər üzrə**, **İstiqamət (`BUY/SELL`) üzrə** və **`exit_reason` üzrə** tam cədvəl çıxar.
+2. **Bazar Həqiqəti vs Model Reaksiyası (48 Saatlıq Qaçırılan Dalğalar):**
+   * Son `48 saat` (`192 × 15m` şam, `/api/klines?symbol=...&interval=15m&limit=192`) ərzində **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** üzrə bütün **`1h >= 1.5%`** dalğaları çıxar.
+   * Hər dalğanı aktiv versiyanın açıq mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və dəqiq sayını göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.
+   * `audit/daily` içindən `sub_threshold_impulses`, `blocked_setups` və bütün `FAILED` / `ABORTED` Maker Chase əməliyyatlarını çıxar.
+   * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `type: "deploy"`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `COUNTER_IMPULSE`, `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
+3. **Kvant Faktorları, Sütunlar və MGS Alpha Telemetriyası:**
+   * `/api/audit/pillars` üzrə hər coində sütun hit-rate-ini, `NoiseBand` vəziyyətini və `factor_attribution_summary` (`IC`, `IR`, `effectiveWeight`) rəqəmlərini çıxar.
+   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal`):** Aktiv versiyada tam `SL` vurmuş və ya `peak_mfe = 0` olan zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` içindən tapıb **hər birini tək-tək** yoxla:
+     - `pillars_json` (7 Sütun) ilə `factor_telemetry_json` (MGS faktorları) nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz).
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
-3. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu (`v2.20 Dual-Horizon & Fee-Drag`):**
-   * `/api/journal` və `/api/pnl/summary` üzrə Maker (`GTX`) vs Taker sürüşməsi və komissiya yükü nə qədərdir? **Xəbərdarlıq həddi:** `fees_usd / |gross_pnl| > 0.35` (və ya `expectedFeeToTp1Pct > 10%`) olarsa, bunu `[DEF-XX]` kimi işarələ.
-   * `decision_logs.sizing_breakdown_json` içində `horizonMode === 'DUAL_15M_1M'`, `atr15m` və `slPct >= 1.00%` / `tp1Pct >= 1.00%` olmasını yoxla; `1m` ATR ilə `0.50%` SL-ə düşən köhnə rejimə qayıdış varsa xəbərdarlıq et.
-   * `OPPOSITE_CONFLUENCE_REVERSAL` çıxışlarının saxlanma müddətini yoxla: `v2.20` üzrə minimum **`480 san` (8 dəq)** gözləmə və `>= 78` əks xal (`60 san` davamlı) qorunmalıdır; `0.15%` deadband içində səbəbsiz bağlanma olmamalıdır.
-   * `AlphaRegistry` faktorları (`MACRO_REGIME`, `NATIVE_SMC`, `MOMENTUM_RVOL`, `LIQ_CLUSTERS`, `CVD_ABSORPTION`, `ORDER_FLOW_L2`, `SENTIMENT_MACRO`) üzrə `15m`/`1h` IC/IR sağlamlığını yoxla.
-   * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (panel xarici / yetim) pozisiya qalıbmı?
-4. **Risk, Prop-Firm Limitləri və Qazancın Qorunması:**
-   * Upcomers `$50K` günlük/trailing limitlərinə yaxınlaşma oldumu? Breakeven və Trailing Stop pik qazancı qorudumu?
-5. **Raporun Hazırlanması (Mühəndisə / Swarm-a Ötürüləcək Format):**
-   * Aşkar edilən hər bir məntiq səhvini və ya arxitektura təklifini aydın bəndlərlə (`[DEF-XX]` və ya `[ARCH-XX]`) formulə et.
+4. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu (`DUAL_15M_1M` & Fee-Drag):**
+   * Saf aktiv versiyada `fees_usd / |gross_pnl|` nisbətini hesabla (**Xəbərdarlıq həddi:** `> 0.35` və ya `expectedFeeToTp1Pct > 10%` olarsa `[DEF-XX]` kimi işarələ).
+   * `decision_logs.sizing_breakdown_json` içində `horizonMode === 'DUAL_15M_1M'`, `slPct >= 1.00%` / `tp1Pct >= 1.00%` olmasını yoxla.
+   * `OPPOSITE_CONFLUENCE_REVERSAL` çıxışlarının saxlanma müddətini yoxla (minimum `480 san`, `>= 78` əks xal).
+   * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (yetim) pozisiya qalıbmı?
+5. **Risk, Prop-Firm Limitləri və Raporun Hazırlanması:**
+   * Upcomers `$50K` günlük/trailing limitlərinə yaxınlaşmanı və Breakeven / Trailing / `STALE_RECOVERY_EXIT` performansını yoxla.
+   * Aşkar edilən hər bir məntiq səhvini və ya arxitektura təklifini `[DEF-XX]` və `[ARCH-XX]` bəndləri ilə formulə et.
 
 ---
 

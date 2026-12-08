@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient } from '../lib/apiClient';
 import { formatUsd } from '../lib/formatters';
+import { useMarketStore } from '../store/useMarketStore';
 import type { JournalSummary, TradeRecord } from '@tradeos/shared';
 import { BookOpen, RefreshCw, TrendingUp, TrendingDown, Award, PieChart, Shield, ChevronDown, ChevronUp, CandlestickChart } from 'lucide-react';
 import { TradeReplayModal } from './TradeReplayModal';
@@ -154,13 +155,20 @@ export const TradeJournalPanel: React.FC = () => {
   const [expandedMilestoneGroups, setExpandedMilestoneGroups] = useState<Record<string, boolean>>({});
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string>(STRATEGY_MILESTONES[0]?.version ?? 'ALL');
+  const [shadowStartedAt, setShadowStartedAt] = useState<number | null>(null);
+  const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
+  const activeCycle = propFirmStatus?.cycle ?? null;
 
   const fetchJournal = async () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const data = await apiClient.getJournal(500, 0);
+      const [data, lb] = await Promise.all([
+        apiClient.getJournal(500, 0),
+        apiClient.getShadowLeaderboard().catch(() => null),
+      ]);
       setJournal(data);
+      if (lb?.startedAt) setShadowStartedAt(lb.startedAt);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to load trade journal');
     } finally {
@@ -175,7 +183,11 @@ export const TradeJournalPanel: React.FC = () => {
   const allTrades = journal?.trades || [];
   const selectedIdx = STRATEGY_MILESTONES.findIndex((m) => m.version === selectedVersion);
   const trades =
-    selectedVersion === 'ALL' || selectedIdx < 0
+    selectedVersion === 'CYCLE_ACTIVE' && activeCycle?.startedAt
+      ? allTrades.filter((t) => (t.opened_at || t.closed_at || 0) >= activeCycle.startedAt)
+      : selectedVersion === 'SHADOW_WINDOW' && shadowStartedAt
+      ? allTrades.filter((t) => (t.opened_at || t.closed_at || 0) >= shadowStartedAt)
+      : selectedVersion === 'ALL' || selectedIdx < 0
       ? allTrades
       : allTrades.filter((t) => {
           const ts = t.opened_at || t.closed_at || 0;
@@ -253,6 +265,16 @@ export const TradeJournalPanel: React.FC = () => {
             onChange={(e) => setSelectedVersion(e.target.value)}
             className="px-2.5 py-1 rounded bg-[#0d1422] border border-[#2962ff]/40 text-[#e6edf3] text-xs font-mono focus:outline-none focus:border-[#2962ff] cursor-pointer"
           >
+            {activeCycle && (
+              <option value="CYCLE_ACTIVE">
+                Dövrə #{activeCycle.cycleNumber} (Aktiv Fon)
+              </option>
+            )}
+            {shadowStartedAt && (
+              <option value="SHADOW_WINDOW">
+                Kölgə Yarışı Pəncərəsi
+              </option>
+            )}
             {STRATEGY_MILESTONES.map((m, idx) => (
               <option key={m.version} value={m.version}>
                 {m.version}{idx === 0 ? ' (Aktiv)' : ''} — {m.timeLabel}
@@ -391,9 +413,79 @@ export const TradeJournalPanel: React.FC = () => {
             <tbody className="divide-y divide-[#151d2c]/40">
               {(() => {
                 let milestoneIdx = selectedVersion === 'ALL' || selectedIdx < 0 ? 0 : selectedIdx;
+                let insertedShadow = !shadowStartedAt;
+                let insertedCycle = !activeCycle?.startedAt;
+                const formatShortMarker = (ms: number) => {
+                  const d = new Date(ms);
+                  const dd = String(d.getDate()).padStart(2, '0');
+                  const mm = String(d.getMonth() + 1).padStart(2, '0');
+                  const hh = String(d.getHours()).padStart(2, '0');
+                  const min = String(d.getMinutes()).padStart(2, '0');
+                  return `${dd}.${mm} ${hh}:${min}`;
+                };
+                const pushShadowRow = (rowsArr: React.ReactNode[]) => {
+                  if (!shadowStartedAt) return;
+                  rowsArr.push(
+                    <tr
+                      key="marker-shadow-arena"
+                      data-testid="shadow-arena-marker-row"
+                      className="bg-[#f0b90b]/15 border-y border-[#f0b90b]/50"
+                    >
+                      <td colSpan={11} className="py-1.5 px-2 text-[10px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2">
+                            <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/25 text-[#f0b90b] font-bold border border-[#f0b90b]/50">
+                              KÖLGƏ YARIŞI
+                            </span>
+                            <span className="text-[#e6edf3] font-semibold">
+                              Canlı vs Kölgə Yarışı Başlanğıcı ({formatShortMarker(shadowStartedAt)})
+                            </span>
+                          </div>
+                          <span className="text-[#f0b90b] font-semibold">
+                            ▲ Yuxarıdakılar Kölgə Yarışı ilə 1-ə-1 eyni pəncərədir
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                };
+                const pushCycleRow = (rowsArr: React.ReactNode[]) => {
+                  if (!activeCycle?.startedAt) return;
+                  rowsArr.push(
+                    <tr
+                      key={`marker-cycle-${activeCycle.cycleNumber}`}
+                      data-testid="active-cycle-marker-row"
+                      className="bg-[#8b5cf6]/15 border-y border-[#8b5cf6]/50"
+                    >
+                      <td colSpan={11} className="py-1.5 px-2 text-[10px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2">
+                            <span className="px-1.5 py-0.5 rounded bg-[#8b5cf6]/25 text-[#c4b5fd] font-bold border border-[#8b5cf6]/50">
+                              DÖVRƏ #{activeCycle.cycleNumber}
+                            </span>
+                            <span className="text-[#e6edf3] font-semibold">
+                              Aktiv Fon Hesabı Başlanğıcı ({formatShortMarker(activeCycle.startedAt)})
+                            </span>
+                          </div>
+                          <span className="text-[#c4b5fd] font-semibold">
+                            ▲ Yuxarıdakılar hazırkı Dövrə #{activeCycle.cycleNumber}-də açılıb
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                };
                 const rows: React.ReactNode[] = [];
                 for (const t of trades) {
                   const tradeTs = t.opened_at || t.closed_at || 0;
+                  if (!insertedShadow && shadowStartedAt && shadowStartedAt >= tradeTs) {
+                    pushShadowRow(rows);
+                    insertedShadow = true;
+                  }
+                  if (!insertedCycle && activeCycle?.startedAt && activeCycle.startedAt >= tradeTs) {
+                    pushCycleRow(rows);
+                    insertedCycle = true;
+                  }
                   const group: StrategyMilestone[] = [];
                   while (
                     milestoneIdx < STRATEGY_MILESTONES.length &&
@@ -518,6 +610,12 @@ export const TradeJournalPanel: React.FC = () => {
                       </td>
                     </tr>
                   );
+                }
+                if (!insertedShadow && selectedVersion !== 'CYCLE_ACTIVE') {
+                  pushShadowRow(rows);
+                }
+                if (!insertedCycle && selectedVersion !== 'SHADOW_WINDOW') {
+                  pushCycleRow(rows);
                 }
                 return rows;
               })()}

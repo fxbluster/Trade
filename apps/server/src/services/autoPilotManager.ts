@@ -88,6 +88,7 @@ export interface AutoPilotManagerOptions {
   getSymbolQuantContext?: (symbol: string) => SymbolQuantContextLike | undefined;
   forEachQuantContext?: (cb: (ctx: SymbolQuantContextLike) => void) => void;
   watchlistSymbols?: string[];
+  shouldDeferEntry?: (symbol: string, score: number) => boolean;
 }
 
 /**
@@ -117,6 +118,7 @@ export class AutoPilotManager {
   private getSymbolQuantContextFn?: (symbol: string) => SymbolQuantContextLike | undefined;
   private forEachQuantContextFn?: (cb: (ctx: SymbolQuantContextLike) => void) => void;
   private watchlistSymbols?: string[];
+  private shouldDeferEntryFn?: (symbol: string, score: number) => boolean;
 
   private tradesRepo: TradesRepo;
   private settingsRepo: SettingsRepo;
@@ -190,6 +192,7 @@ export class AutoPilotManager {
     this.getSymbolQuantContextFn = options.getSymbolQuantContext;
     this.forEachQuantContextFn = options.forEachQuantContext;
     this.watchlistSymbols = options.watchlistSymbols ? [...options.watchlistSymbols] : undefined;
+    this.shouldDeferEntryFn = options.shouldDeferEntry;
     this.adaptiveSizingEngine = options.adaptiveSizingEngine;
     this.propFirmRiskGuard = options.propFirmRiskGuard;
     this.chasingExecutionEngine = options.chasingExecutionEngine;
@@ -869,6 +872,10 @@ export class AutoPilotManager {
     }
 
     if (!side) return;
+
+    if (this.shouldDeferEntryFn?.(sym, snapshot.compositeScore ?? 0)) {
+      return;
+    }
 
     // [ARCH-09] Tiered 3-Slot Concurrency Gate across distinct symbols
     let slotMarginMultiplier = 1.0;

@@ -1135,46 +1135,90 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
     const lastCloseAtBySym = new Map<string, number>();
     let lastCloseAt = 0;
 
-    for (const ev of timeline) {
-      const st = states.get(ev.symbol)!;
-      const bar = st.candles15m[ev.barIdx]!;
-      const barMs = bar.time > 1e11 ? bar.time : bar.time * 1000;
-      const ex = st.matrixExtras[String(barMs)];
+    const computeDepthFillPrice = (
+      side: TradeSide,
+      targetQty: number,
+      fallbackPrice: number,
+      depth?: {
+        bids: Array<{ price: number; qty: number } | [number, number]>;
+        asks: Array<{ price: number; qty: number } | [number, number]>;
+      }
+    ): number => {
+      if (!depth) return fallbackPrice;
+      const levels = side === 'BUY' ? depth.asks : depth.bids;
+      if (!levels || levels.length === 0) return fallbackPrice;
+      let rem = targetQty;
+      let cost = 0;
+      let filled = 0;
+      for (const lvl of levels) {
+        const lvlPrice = Array.isArray(lvl) ? lvl[0] : lvl.price;
+        const lvlQty = Array.isArray(lvl) ? lvl[1] : lvl.qty;
+        if (lvlPrice <= 0 || lvlQty <= 0) continue;
+        const take = Math.min(rem, lvlQty);
+        cost += take * lvlPrice;
+        filled += take;
+        rem -= take;
+        if (rem <= 1e-9) break;
+      }
+      if (filled <= 0) return fallbackPrice;
+      if (rem > 1e-9) {
+        cost += rem * fallbackPrice;
+        filled += rem;
+      }
+      return cost / filled;
+    };
 
-      while (st.h1Idx < st.candles1h.length) {
-        const c1h = st.candles1h[st.h1Idx]!;
-        const c1hMs = c1h.time > 1e11 ? c1h.time : c1h.time * 1000;
-        if (c1hMs + 3_600_000 <= ev.ts) {
-          st.engine.mtfManager.updateCandle(st.symbol, '1h', c1h);
-          st.h1Idx++;
-        } else {
-          break;
-        }
+    let idx = 0;
+    while (idx < timeline.length) {
+      const batchTs = timeline[idx]!.ts;
+      const batch: EventItem[] = [];
+      while (idx < timeline.length && timeline[idx]!.ts === batchTs) {
+        batch.push(timeline[idx]!);
+        idx++;
       }
 
-      if (ev.buyQty > 0) {
-        st.cvdEngine.processTrade({ p: ev.price, q: ev.buyQty, m: false, T: ev.ts });
-        st.engine.orderFlowEngine.processTrade(ev.buyQty, false, ev.ts, ev.price);
-      }
-      if (ev.sellQty > 0) {
-        st.cvdEngine.processTrade({ p: ev.price, q: ev.sellQty, m: true, T: ev.ts });
-        st.engine.orderFlowEngine.processTrade(ev.sellQty, true, ev.ts, ev.price);
-      }
-      if (ev.depth) {
-        st.engine.orderFlowEngine.updateDepth(ev.depth.bids, ev.depth.asks);
-      }
-      if (ev.isBarEnd) {
-        st.engine.mtfManager.updateCandle(st.symbol, '15m', bar);
-        if (ev.barIdx >= 20) {
-          st.engine.smcEngine.onCandleClosed(st.symbol, '15m', st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx + 1));
-        }
-        if (!ev.depth && ex && (ex.bids.length > 0 || ex.asks.length > 0)) {
-          st.engine.orderFlowEngine.updateDepth(ex.bids, ex.asks);
-        }
-      }
+      // Phase A: Update market feeds & manage existing open positions for this timestamp
+      const entryPool: EventItem[] = [];
+      for (const ev of batch) {
+        const st = states.get(ev.symbol)!;
+        const bar = st.candles15m[ev.barIdx]!;
+        const barMs = bar.time > 1e11 ? bar.time : bar.time * 1000;
+        const ex = st.matrixExtras[String(barMs)];
 
-      const open = openTrades.get(st.symbol);
-      if (open) {
+        while (st.h1Idx < st.candles1h.length) {
+          const c1h = st.candles1h[st.h1Idx]!;
+          const c1hMs = c1h.time > 1e11 ? c1h.time : c1h.time * 1000;
+          if (c1hMs + 3_600_000 <= ev.ts) {
+            st.engine.mtfManager.updateCandle(st.symbol, '1h', c1h);
+            st.h1Idx++;
+          } else {
+            break;
+          }
+        }
+
+        if (ev.buyQty > 0) {
+          st.cvdEngine.processTrade({ p: ev.price, q: ev.buyQty, m: false, T: ev.ts });
+          st.engine.orderFlowEngine.processTrade(ev.buyQty, false, ev.ts, ev.price);
+        }
+        if (ev.sellQty > 0) {
+          st.cvdEngine.processTrade({ p: ev.price, q: ev.sellQty, m: true, T: ev.ts });
+          st.engine.orderFlowEngine.processTrade(ev.sellQty, true, ev.ts, ev.price);
+        }
+        if (ev.depth) {
+          st.engine.orderFlowEngine.updateDepth(ev.depth.bids, ev.depth.asks);
+        }
+        if (ev.isBarEnd) {
+          st.engine.mtfManager.updateCandle(st.symbol, '15m', bar);
+          if (ev.barIdx >= 20) {
+            st.engine.smcEngine.onCandleClosed(st.symbol, '15m', st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx + 1));
+          }
+          if (!ev.depth && ex && (ex.bids.length > 0 || ex.asks.length > 0)) {
+            st.engine.orderFlowEngine.updateDepth(ex.bids, ex.asks);
+          }
+        }
+
+        const open = openTrades.get(st.symbol);
+        if (open) {
         const prevWorst = open.worstPrice;
         open.worstPrice =
           open.side === 'BUY'
@@ -1390,143 +1434,180 @@ export function runMultiSymbolPortfolioReplay(config: MultiSymbolPortfolioConfig
             consecutiveLosses = 0;
           }
         }
-        continue;
+          continue;
+        }
+        entryPool.push(ev);
       }
 
-      if (ev.barIdx < lookback) continue;
-      if (openTrades.size >= maxConcurrentPositions) continue;
-      if (ev.ts < cooldownUntil) continue;
-      const symLastSl = lastSlCloseAtBySym.get(st.symbol) ?? 0;
-      if (ev.ts - symLastSl < 300_000) continue;
-      if (openTrades.size === 0) {
-        if (ev.ts - lastCloseAt < reentryLockoutMs) continue;
-      } else {
-        const symLastClose = lastCloseAtBySym.get(st.symbol) ?? 0;
-        if (ev.ts - symLastClose < reentryLockoutMs) continue;
+      // Phase B: Evaluate entry candidates across all symbols in this timestamp batch,
+      // sorted deterministically by highest compositeScore, then symbol alphabetically.
+      if (openTrades.size >= maxConcurrentPositions || batchTs < cooldownUntil) continue;
+
+      interface RankedCandidate {
+        ev: EventItem;
+        st: SymState;
+        ex: FullMatrixBarExtras | undefined;
+        ind15m: ReturnType<typeof calculateIndicators>;
+        snapshot: ReturnType<ConfluenceEngine['evaluate']>;
+        side: TradeSide;
+      }
+      const candidates: RankedCandidate[] = [];
+
+      for (const ev of entryPool) {
+        if (ev.barIdx < lookback) continue;
+        const st = states.get(ev.symbol)!;
+        const symLastSl = lastSlCloseAtBySym.get(st.symbol) ?? 0;
+        if (ev.ts - symLastSl < 300_000) continue;
+        if (openTrades.size === 0) {
+          if (ev.ts - lastCloseAt < reentryLockoutMs) continue;
+        } else {
+          const symLastClose = lastCloseAtBySym.get(st.symbol) ?? 0;
+          if (ev.ts - symLastClose < reentryLockoutMs) continue;
+        }
+
+        const bar = st.candles15m[ev.barIdx]!;
+        const barMs = bar.time > 1e11 ? bar.time : bar.time * 1000;
+        const ex = st.matrixExtras[String(barMs)];
+
+        const progressiveBar: KlineCandle = {
+          ...bar,
+          high: ev.barHigh,
+          low: ev.barLow,
+          close: ev.price,
+          volume: ev.barVolume,
+        };
+        const windowSlice = st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx);
+        windowSlice.push(progressiveBar);
+        const tickSize = ev.price < 10 ? 0.0001 : 0.01;
+        const ind15m = calculateIndicators(windowSlice, tickSize);
+        const prevBar = st.candles15m[ev.barIdx - 1] ?? bar;
+
+        let rHigh = ev.barHigh;
+        let rLow = ev.barLow;
+        let vNum = 0;
+        let vDen = 0;
+        for (const c of windowSlice.slice(-20)) {
+          if (c.high > rHigh) rHigh = c.high;
+          if (c.low < rLow) rLow = c.low;
+          const tp = (c.high + c.low + c.close) / 3;
+          vNum += tp * c.volume;
+          vDen += c.volume;
+        }
+        const snapshot = st.engine.evaluate({
+          symbol: st.symbol,
+          currentPrice: ev.price,
+          indicators: ind15m,
+          indicators15m: ind15m,
+          cvd: st.cvdEngine.getSnapshot(),
+          recentHigh: rHigh,
+          recentLow: rLow,
+          candle15m: progressiveBar,
+          prevCandle15m: prevBar,
+          candles: windowSlice,
+          vwap: vDen > 0 ? vNum / vDen : ev.price,
+          timestamp: ev.ts,
+          depth: fullMatrixActive ? st.engine.orderFlowEngine.getDepth() : undefined,
+          fundingRate: ex?.fundingRate,
+          spotPrice: fullMatrixActive ? ev.price : undefined,
+        });
+
+        const isBlocked = Boolean(!snapshot.consensusMet || snapshot.blockReason);
+        if (isBlocked || snapshot.compositeScore < consensusThreshold) continue;
+
+        const side: TradeSide | null =
+          snapshot.consensusBias === 'BULLISH'
+            ? 'BUY'
+            : snapshot.consensusBias === 'BEARISH'
+              ? 'SELL'
+              : null;
+        if (!side) continue;
+
+        candidates.push({ ev, st, ex, ind15m, snapshot, side });
       }
 
-      const progressiveBar: KlineCandle = {
-        ...bar,
-        high: ev.barHigh,
-        low: ev.barLow,
-        close: ev.price,
-        volume: ev.barVolume,
-      };
-      const windowSlice = st.candles15m.slice(Math.max(0, ev.barIdx - 100), ev.barIdx);
-      windowSlice.push(progressiveBar);
-      const tickSize = ev.price < 10 ? 0.0001 : 0.01;
-      const ind15m = calculateIndicators(windowSlice, tickSize);
-      const prevBar = st.candles15m[ev.barIdx - 1] ?? bar;
+      candidates.sort(
+        (a, b) =>
+          b.snapshot.compositeScore - a.snapshot.compositeScore ||
+          a.st.symbol.localeCompare(b.st.symbol)
+      );
 
-      let rHigh = ev.barHigh;
-      let rLow = ev.barLow;
-      let vNum = 0;
-      let vDen = 0;
-      for (const c of windowSlice.slice(-20)) {
-        if (c.high > rHigh) rHigh = c.high;
-        if (c.low < rLow) rLow = c.low;
-        const tp = (c.high + c.low + c.close) / 3;
-        vNum += tp * c.volume;
-        vDen += c.volume;
+      for (const cand of candidates) {
+        if (openTrades.size >= maxConcurrentPositions) break;
+        const { ev, st, ex, ind15m, snapshot, side } = cand;
+
+        // [ARCH-09] Tiered 3-Slot Concurrency Gate parity
+        let slotMarginMultiplier = 1.0;
+        const activeCount = openTrades.size;
+        if (activeCount === 1) {
+          const slot2MinScore = Math.max(consensusThreshold + 12, 72);
+          if (snapshot.compositeScore < slot2MinScore) continue;
+          const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
+          slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
+        } else if (activeCount === 2) {
+          const slot3MinScore = Math.max(consensusThreshold + 20, 80);
+          if (snapshot.compositeScore < slot3MinScore) continue;
+          const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
+          if (!hasProtected) continue;
+          slotMarginMultiplier = 0.35;
+        }
+
+        const baseAnchor =
+          side === 'BUY'
+            ? ev.price * (1 + slippageBps / 10_000)
+            : ev.price * (1 - slippageBps / 10_000);
+        const atr = ind15m.atr14 ?? ev.price * minSlPct;
+        const clusters = st.engine.liquidationEngine.projectClusters(baseAnchor, 100_000_000);
+        const { stopLoss, tp1, tp2 } = computeReplaySlTpLevels({
+          anchorPrice: baseAnchor,
+          side,
+          atr,
+          leverage,
+          minSlPct,
+          snapshot,
+          clusters,
+        });
+        const stopDist = Math.abs(baseAnchor - stopLoss);
+        if (stopDist <= 0) continue;
+        const qty = Number(((accountRiskUsd * slotMarginMultiplier) / (stopDist + baseAnchor * costRatePerSide * 2)).toFixed(4));
+        if (qty <= 0) continue;
+
+        const depthSnap = fullMatrixActive ? st.engine.orderFlowEngine.getDepth() : undefined;
+        const entryPrice = slippageBps === 0 ? computeDepthFillPrice(side, qty, baseAnchor, depthSnap) : baseAnchor;
+
+        openTrades.set(st.symbol, {
+          id: `portfolio-${st.symbol}-${ev.ts}`,
+          symbol: st.symbol,
+          side,
+          entryTime: ev.ts,
+          entryPrice: Number(entryPrice.toFixed(4)),
+          stopLoss,
+          tp1,
+          tp2,
+          qty,
+          initialQty: qty,
+          partiallyClosed: false,
+          partialRealizedPnl: 0,
+          partialFeesUsd: 0,
+          atr,
+          worstPrice: Number(entryPrice.toFixed(4)),
+          peakPrice: Number(entryPrice.toFixed(4)),
+          peakMfe: 0,
+          isBreakeven: false,
+          trailingActive: false,
+          telemetry: {
+            compositeScore: snapshot.compositeScore,
+            macroRegime: snapshot.macroRegime,
+            ...(fullMatrixActive ? { vpin: st.engine.orderFlowEngine.getMicrostructureMetrics().vpin } : {}),
+            ...(ex?.fundingRate !== undefined ? { fundingRate: ex.fundingRate } : {}),
+            pillars: snapshot.pillars.map((p) => ({ id: p.id, bias: p.bias, score: p.score })),
+            mgsTopFactors: (snapshot.telemetryEvent?.activeFactors ?? [])
+              .slice()
+              .sort((a, b) => b.effectiveWeight - a.effectiveWeight)
+              .slice(0, 4)
+              .map((f) => ({ id: f.factorId, bias: f.bias, effectiveWeight: Number(f.effectiveWeight.toFixed(3)) })),
+          },
+        });
       }
-      const snapshot = st.engine.evaluate({
-        symbol: st.symbol,
-        currentPrice: ev.price,
-        indicators: ind15m,
-        indicators15m: ind15m,
-        cvd: st.cvdEngine.getSnapshot(),
-        recentHigh: rHigh,
-        recentLow: rLow,
-        candle15m: progressiveBar,
-        prevCandle15m: prevBar,
-        candles: windowSlice,
-        vwap: vDen > 0 ? vNum / vDen : ev.price,
-        timestamp: ev.ts,
-        depth: fullMatrixActive ? st.engine.orderFlowEngine.getDepth() : undefined,
-        fundingRate: ex?.fundingRate,
-        spotPrice: fullMatrixActive ? ev.price : undefined,
-      });
-
-      const isBlocked = Boolean(!snapshot.consensusMet || snapshot.blockReason);
-      if (isBlocked || snapshot.compositeScore < consensusThreshold) continue;
-
-      // [ARCH-09] Tiered 3-Slot Concurrency Gate parity
-      let slotMarginMultiplier = 1.0;
-      const activeCount = openTrades.size;
-      if (activeCount === 1) {
-        const slot2MinScore = Math.max(consensusThreshold + 12, 72);
-        if (snapshot.compositeScore < slot2MinScore) continue;
-        const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
-        slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
-      } else if (activeCount === 2) {
-        const slot3MinScore = Math.max(consensusThreshold + 20, 80);
-        if (snapshot.compositeScore < slot3MinScore) continue;
-        const hasProtected = Array.from(openTrades.values()).some((t) => t.isBreakeven || t.trailingActive);
-        if (!hasProtected) continue;
-        slotMarginMultiplier = 0.35;
-      }
-
-      const side: TradeSide | null =
-        snapshot.consensusBias === 'BULLISH'
-          ? 'BUY'
-          : snapshot.consensusBias === 'BEARISH'
-            ? 'SELL'
-            : null;
-      if (!side) continue;
-
-      const entryPrice =
-        side === 'BUY'
-          ? ev.price * (1 + slippageBps / 10_000)
-          : ev.price * (1 - slippageBps / 10_000);
-      const atr = ind15m.atr14 ?? ev.price * minSlPct;
-      const clusters = st.engine.liquidationEngine.projectClusters(entryPrice, 100_000_000);
-      const { stopLoss, tp1, tp2 } = computeReplaySlTpLevels({
-        anchorPrice: entryPrice,
-        side,
-        atr,
-        leverage,
-        minSlPct,
-        snapshot,
-        clusters,
-      });
-      const stopDist = Math.abs(entryPrice - stopLoss);
-      if (stopDist <= 0) continue;
-      const qty = Number(((accountRiskUsd * slotMarginMultiplier) / (stopDist + entryPrice * costRatePerSide * 2)).toFixed(4));
-      if (qty <= 0) continue;
-
-      openTrades.set(st.symbol, {
-        id: `portfolio-${st.symbol}-${ev.ts}`,
-        symbol: st.symbol,
-        side,
-        entryTime: ev.ts,
-        entryPrice: Number(entryPrice.toFixed(4)),
-        stopLoss,
-        tp1,
-        tp2,
-        qty,
-        initialQty: qty,
-        partiallyClosed: false,
-        partialRealizedPnl: 0,
-        partialFeesUsd: 0,
-        atr,
-        worstPrice: Number(entryPrice.toFixed(4)),
-        peakPrice: Number(entryPrice.toFixed(4)),
-        peakMfe: 0,
-        isBreakeven: false,
-        trailingActive: false,
-        telemetry: {
-          compositeScore: snapshot.compositeScore,
-          macroRegime: snapshot.macroRegime,
-          ...(fullMatrixActive ? { vpin: st.engine.orderFlowEngine.getMicrostructureMetrics().vpin } : {}),
-          ...(ex?.fundingRate !== undefined ? { fundingRate: ex.fundingRate } : {}),
-          pillars: snapshot.pillars.map((p) => ({ id: p.id, bias: p.bias, score: p.score })),
-          mgsTopFactors: (snapshot.telemetryEvent?.activeFactors ?? [])
-            .slice()
-            .sort((a, b) => b.effectiveWeight - a.effectiveWeight)
-            .slice(0, 4)
-            .map((f) => ({ id: f.factorId, bias: f.bias, effectiveWeight: Number(f.effectiveWeight.toFixed(3)) })),
-        },
-      });
     }
 
     const metrics = computeReplayMetrics(trades);

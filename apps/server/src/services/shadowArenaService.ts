@@ -42,6 +42,11 @@ export interface ShadowTickContext {
   candle15m?: KlineCandle;
   confluenceSnapshot: ConfluenceSnapshot | null;
   liquidationClusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
+  depth?: {
+    bids: Array<{ price: number; qty: number } | [number, number]>;
+    asks: Array<{ price: number; qty: number } | [number, number]>;
+  };
+  shouldDeferEntry?: (symbol: string, score: number) => boolean;
   eventBlackoutActive?: boolean;
   nowMs?: number;
 }
@@ -291,6 +296,7 @@ export class ShadowArenaService {
 
     const { eligible, side, score } = evaluateShadowSignalOverrides(ctx, cfg);
     if (!eligible || !side) return;
+    if (ctx.shouldDeferEntry?.(sym, score)) return;
 
     // Tiered 3-Slot Concurrency Gate matching AutoPilotManager
     let slotMarginMultiplier = 1.0;
@@ -332,14 +338,43 @@ export class ShadowArenaService {
     const qty = Number((riskCappedNotional / markPrice).toFixed(4));
     if (qty <= 0) return;
 
-    const entryFee = markPrice * qty * (cfg.feeBps / 10_000);
+    // Depth-walk fill price matching LocalPaperBroker
+    let fillPrice = markPrice;
+    if (ctx.depth) {
+      const levels = side === 'BUY' ? ctx.depth.asks : ctx.depth.bids;
+      if (levels && levels.length > 0) {
+        let rem = qty;
+        let cost = 0;
+        let filled = 0;
+        for (const lvl of levels) {
+          const lvlP = Array.isArray(lvl) ? lvl[0] : lvl.price;
+          const lvlQ = Array.isArray(lvl) ? lvl[1] : lvl.qty;
+          if (lvlP <= 0 || lvlQ <= 0) continue;
+          const take = Math.min(rem, lvlQ);
+          cost += take * lvlP;
+          filled += take;
+          rem -= take;
+          if (rem <= 1e-9) break;
+        }
+        if (filled > 0) {
+          if (rem > 1e-9) {
+            cost += rem * markPrice;
+            filled += rem;
+          }
+          const priceDecimals = markPrice < 10 ? 4 : 2;
+          fillPrice = Number((cost / filled).toFixed(priceDecimals));
+        }
+      }
+    }
+
+    const entryFee = fillPrice * qty * (cfg.feeBps / 10_000);
     const trade: ShadowTradeRecord = {
       id: `sh_${cfg.id}_${randomUUID().slice(0, 8)}`,
       variant_id: cfg.id,
       symbol: sym,
       side,
       status: 'OPEN',
-      entry_price: markPrice,
+      entry_price: fillPrice,
       exit_price: null,
       initial_stop_loss: stopLoss,
       stop_loss: stopLoss,
@@ -351,9 +386,9 @@ export class ShadowArenaService {
       tp1_hit: 0,
       is_breakeven: 0,
       trailing_stop_active: 0,
-      peak_price: markPrice,
+      peak_price: fillPrice,
       peak_mfe: 0,
-      worst_price: markPrice,
+      worst_price: fillPrice,
       partial_realized_pnl_usd: 0,
       realized_pnl_usd: 0,
       fees_usd: Number(entryFee.toFixed(4)),

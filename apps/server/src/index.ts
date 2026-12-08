@@ -222,6 +222,7 @@ export async function bootstrapServer(): Promise<{
   const fundingRateMap = new Map<string, { rate: number | null; nextTime: number | null }>();
   const candleHistoryMap = new Map<string, KlineCandle[]>();
   const vwap15mMap = new Map<string, number>();
+  const latestSnapshotAtMap = new Map<string, number>();
 
   // 4. Initialize Binance Public & User Streams Manager
   const streamsManager = new BinanceStreamsManager({ client });
@@ -577,6 +578,21 @@ export async function bootstrapServer(): Promise<{
         );
       }
     },
+    shouldDeferEntry: (sym, myScore) => {
+      const now = Date.now();
+      for (const peer of watchlistSymbols) {
+        if (peer === sym) continue;
+        const pSnap = symbolQuantRegistry.getLatestSnapshot(peer);
+        const pTs = latestSnapshotAtMap.get(peer) ?? 0;
+        if (!pSnap || now - pTs > 2_500) continue;
+        if (!pSnap.consensusMet || pSnap.blockReason) continue;
+        const pScore = pSnap.compositeScore ?? 0;
+        if (pScore > myScore || (pScore === myScore && peer < sym)) {
+          return true;
+        }
+      }
+      return false;
+    },
   });
   autoPilotManagerRef = autoPilotManager;
 
@@ -764,6 +780,7 @@ export async function bootstrapServer(): Promise<{
       vwap: rollingVwap15m,
       fundingRate: fundingRateMap.get(sym)?.rate ?? undefined,
     });
+    latestSnapshotAtMap.set(sym, Date.now());
     if (sym === activeSymbol) {
       createdWsHub.broadcastConfluence(confluenceSnapshot);
     }
@@ -814,6 +831,22 @@ export async function bootstrapServer(): Promise<{
           event.markPrice,
           100_000_000
         ),
+        depth: ctx.confluenceEngine.orderFlowEngine.getDepth(),
+        shouldDeferEntry: (s, myScore) => {
+          const now = Date.now();
+          for (const peer of watchlistSymbols) {
+            if (peer === s) continue;
+            const pSnap = symbolQuantRegistry.getLatestSnapshot(peer);
+            const pTs = latestSnapshotAtMap.get(peer) ?? 0;
+            if (!pSnap || now - pTs > 2_500) continue;
+            if (!pSnap.consensusMet || pSnap.blockReason) continue;
+            const pScore = pSnap.compositeScore ?? 0;
+            if (pScore > myScore || (pScore === myScore && peer < s)) {
+              return true;
+            }
+          }
+          return false;
+        },
         eventBlackoutActive: Boolean(confluenceSnapshot.eventBlackoutActive),
       });
     } catch {}

@@ -37,24 +37,25 @@ afterEach(() => {
 });
 
 describe('ShadowArenaService', () => {
-  it('enforces 1-slot on v26_control, 3-slot (70/82/90) on v27_3slot, and 0.9% guard on v27_guard_09', () => {
+  it('enforces 1-slot on v26_control and Protected 2-Slot (BE/TP1 gate) on v271_audit_fix & v27_2slot_prot', () => {
     const db = initializeDatabase(':memory:');
     dbs.push(db);
     const repo = new ShadowTradesRepo(db);
-    const arena = new ShadowArenaService(repo, DEFAULT_SHADOW_VARIANTS, true);
+    const allEnabled = DEFAULT_SHADOW_VARIANTS.map((v) => ({ ...v, enabled: true }));
+    const arena = new ShadowArenaService(repo, allEnabled, true);
 
     const t0 = Date.UTC(2026, 11, 7, 12, 0, 0);
-    // Counter-impulse BUY on -1.0% 15m drop: blocked by v27_guard_09 (0.9%), allowed by others
+    // 1. Open SOLUSDT BUY on all variants at 100.0 (atr 0.5 -> SL ~99.0, BE triggers at +0.90 = 100.90)
     arena.onTick({
       symbol: 'SOLUSDT',
-      markPrice: 99.0,
+      markPrice: 100.0,
       atr: 0.5,
-      candle15m: { time: t0 / 1000, open: 100.0, high: 100.0, low: 99.0, close: 99.0, volume: 1000 },
+      candle15m: { time: t0 / 1000, open: 100.0, high: 100.1, low: 99.9, close: 100.0, volume: 1000 },
       confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
       nowMs: t0,
     });
 
-    // Score 85 on 2nd symbol: blocked on 1-slot variants, allowed on v27_3slot
+    // 2. While SOLUSDT is NOT protected yet, ETHUSDT score 85 must be BLOCKED even on 2-slot protected variants
     arena.onTick({
       symbol: 'ETHUSDT',
       markPrice: 1500,
@@ -64,17 +65,99 @@ describe('ShadowArenaService', () => {
       nowMs: t0 + 1000,
     });
 
-    const lb = arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] });
-    const byId = new Map(lb.variants.map((v) => [v.variantId, v]));
-
+    let byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v27_3slot')!.openCount).toBe(2);
-    expect(byId.get('v27_guard_09')!.openCount).toBe(1); // skipped SOL (-1.0% > 0.9%), took ETH
-    expect(byId.get('v27_high_conv')!.openCount).toBe(1); // took SOL (76 >= 75), blocked ETH (1-slot)
+    expect(byId.get('v271_audit_fix')!.openCount).toBe(1);
+    expect(byId.get('v27_2slot_prot')!.openCount).toBe(1);
+    expect(byId.get('v27_be14_nobtc')!.openCount).toBe(1);
+
+    // 3. Move SOLUSDT to +0.95% (100.95 >= 1.8*0.5 = 0.90) so Slot 1 becomes BE-protected
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 100.95,
+      atr: 0.5,
+      candle15m: { time: t0 / 1000, open: 100.0, high: 100.95, low: 99.9, close: 100.95, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
+      nowMs: t0 + 2000,
+    });
+
+    // 4. Now ETHUSDT score 85 unlocks Slot 2 on v271_audit_fix and v27_2slot_prot, while 1-slot variants stay at 1
+    arena.onTick({
+      symbol: 'ETHUSDT',
+      markPrice: 1500,
+      atr: 10,
+      candle15m: { time: t0 / 1000, open: 1500, high: 1505, low: 1495, close: 1500, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'ETHUSDT', compositeScore: 85 }),
+      nowMs: t0 + 3000,
+    });
+
+    byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
+    expect(byId.get('v26_control')!.openCount).toBe(1);
+    expect(byId.get('v27_be14_nobtc')!.openCount).toBe(1);
+    expect(byId.get('v271_audit_fix')!.openCount).toBe(2);
+    expect(byId.get('v27_2slot_prot')!.openCount).toBe(2);
 
     // Verify live trades table untouched
     const liveCount = (db.prepare('SELECT COUNT(*) as c FROM trades').get() as { c: number }).c;
     expect(liveCount).toBe(0);
+  });
+
+  it('enforces higher staleRecoveryBePct (0.25%) on v271_audit_fix vs 0.12% on v26_control', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = new ShadowTradesRepo(db);
+    const v26 = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v26_control')!;
+    const v271 = { ...DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v271_audit_fix')!, enabled: true };
+    const arena = new ShadowArenaService(repo, [v26, v271], true);
+
+    const t0 = Date.UTC(2026, 11, 7, 12, 0, 0);
+    arena.onTick({
+      symbol: 'BTCUSDT',
+      markPrice: 50000,
+      atr: 250,
+      candle15m: { time: t0 / 1000, open: 50000, high: 50050, low: 49950, close: 50000, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'BTCUSDT', compositeScore: 76 }),
+      nowMs: t0,
+    });
+
+    // Dip -0.60% (49700 >= 0.5 * SL dist)
+    arena.onTick({
+      symbol: 'BTCUSDT',
+      markPrice: 49700,
+      atr: 250,
+      candle15m: { time: t0 / 1000, open: 50000, high: 50050, low: 49700, close: 49700, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'BTCUSDT', compositeScore: 76 }),
+      nowMs: t0 + 10 * 60_000,
+    });
+
+    // Recover to +0.15% (50075) after 25m: v26_control exits STALE_RECOVERY_EXIT, v271_audit_fix holds!
+    arena.onTick({
+      symbol: 'BTCUSDT',
+      markPrice: 50075,
+      atr: 250,
+      candle15m: { time: t0 / 1000, open: 50000, high: 50075, low: 49700, close: 50075, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'BTCUSDT', compositeScore: 76 }),
+      nowMs: t0 + 25 * 60_000,
+    });
+
+    let byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
+    expect(byId.get('v26_control')!.openCount).toBe(0);
+    expect(byId.get('v26_control')!.trades).toBe(1);
+    expect(byId.get('v271_audit_fix')!.openCount).toBe(1);
+
+    // Recover to +0.26% (50130): now v271_audit_fix exits STALE_RECOVERY_EXIT cleanly
+    arena.onTick({
+      symbol: 'BTCUSDT',
+      markPrice: 50130,
+      atr: 250,
+      candle15m: { time: t0 / 1000, open: 50000, high: 50130, low: 49700, close: 50130, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'BTCUSDT', compositeScore: 76 }),
+      nowMs: t0 + 26 * 60_000,
+    });
+
+    byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
+    expect(byId.get('v271_audit_fix')!.openCount).toBe(0);
+    expect(byId.get('v271_audit_fix')!.trades).toBe(1);
   });
 
   it('handles TP1 partial close + restart restoration + BE/trailing + STALE_RECOVERY_EXIT + circuit breaker', () => {

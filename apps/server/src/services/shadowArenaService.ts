@@ -66,39 +66,48 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
     feeBps: 2,
   },
   {
-    id: 'v27_3slot',
-    name: 'v2.7 3-Slot Tiered',
-    description: 'Tiered 3-Slot concurrency (70/82/90) with 1.2% guard',
+    id: 'v271_audit_fix',
+    name: 'v2.7.1 Audit Fix',
+    description: 'Protected 2-Slot (BE/TP1) + Stale Recovery >=0.25% + 4h Time-Decay',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
     staleRecoveryEnabled: true,
-    maxConcurrentPositions: 3,
+    staleRecoveryBePct: 0.0025,
+    timeDecayMs: 4 * 3600_000,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 72,
     leverage: 10,
     accountRiskUsd: 175,
     feeBps: 2,
   },
   {
-    id: 'v27_guard_09',
-    name: 'v2.7 Tight Guard 0.9%',
-    description: 'Tighter 0.9% counter-impulse anti-squeeze guard (1-slot)',
+    id: 'v27_2slot_prot',
+    name: 'v2.7 Protected 2-Slot',
+    description: 'Slot 2 unlocked only after Slot 1 reaches BE/TP1 (threshold 72)',
     enabled: true,
     consensusThreshold: 70,
-    counterImpulseGuardPct: 0.009,
+    counterImpulseGuardPct: 0.012,
     staleRecoveryEnabled: true,
-    maxConcurrentPositions: 1,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 72,
     leverage: 10,
     accountRiskUsd: 175,
     feeBps: 2,
   },
   {
-    id: 'v27_high_conv',
-    name: 'v2.7 High Conviction 75',
-    description: 'Higher conviction threshold >= 75 with 1.2% guard (1-slot)',
+    id: 'v27_be14_nobtc',
+    name: 'v2.7 BTC>=80 + BE 1.4x',
+    description: 'Stricter BTCUSDT >=80 filter + earlier BE (1.4x ATR / 0.6%) (1-slot)',
     enabled: true,
-    consensusThreshold: 75,
+    consensusThreshold: 70,
+    symbolMinScores: { BTCUSDT: 80 },
     counterImpulseGuardPct: 0.012,
     staleRecoveryEnabled: true,
+    beTriggerAtrMult: 1.4,
+    beMinPct: 0.006,
     maxConcurrentPositions: 1,
     leverage: 10,
     accountRiskUsd: 175,
@@ -175,7 +184,8 @@ export function evaluateShadowSignalOverrides(
     blockReason = 'COUNTER_IMPULSE_GUARD';
   }
 
-  const eligible = !blockReason && snap.consensusMet && score >= variant.consensusThreshold;
+  const minThreshold = variant.symbolMinScores?.[ctx.symbol.toUpperCase()] ?? variant.consensusThreshold;
+  const eligible = !blockReason && snap.consensusMet && score >= minThreshold;
   return { eligible, side, score };
 }
 
@@ -298,15 +308,16 @@ export class ShadowArenaService {
     if (!eligible || !side) return;
     if (ctx.shouldDeferEntry?.(sym, score)) return;
 
-    // Tiered 3-Slot Concurrency Gate matching AutoPilotManager
+    // Tiered Multi-Slot Concurrency Gate (with optional Protected-Slot-2 guard)
     let slotMarginMultiplier = 1.0;
     const activeCount = state.openPositions.size;
     if (activeCount === 1) {
-      const slot2MinScore = Math.max(cfg.consensusThreshold + 12, 72);
+      const slot2MinScore = cfg.slot2MinScore ?? Math.max(cfg.consensusThreshold + 12, 72);
       if (score < slot2MinScore) return;
       const hasProtected = Array.from(state.openPositions.values()).some(
         (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
       );
+      if (cfg.requireProtectedForSlot2 && !hasProtected) return;
       slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
     } else if (activeCount === 2) {
       const slot3MinScore = Math.max(cfg.consensusThreshold + 20, 80);
@@ -474,8 +485,10 @@ export class ShadowArenaService {
       }
     }
 
-    // 5. Breakeven Net Buffer (+0.35% at max(1.8 * atr, 0.85%))
-    if (trade.is_breakeven === 0 && profitPerUnit >= Math.max(1.8 * tradeAtr, trade.entry_price * 0.0085)) {
+    // 5. Breakeven Net Buffer (+0.35% at configurable ATR/pct trigger)
+    const beAtrMult = state.config.beTriggerAtrMult ?? 1.8;
+    const beMinPct = state.config.beMinPct ?? 0.0085;
+    if (trade.is_breakeven === 0 && profitPerUnit >= Math.max(beAtrMult * tradeAtr, trade.entry_price * beMinPct)) {
       trade.is_breakeven = 1;
       const minNetSl = Number(
         (isBuy ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
@@ -541,7 +554,8 @@ export class ShadowArenaService {
       const maxAdverse = isBuy
         ? Math.max(0, trade.entry_price - prevWorst)
         : Math.max(0, prevWorst - trade.entry_price);
-      const feeSafeBe = isBuy ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988;
+      const bePct = state.config.staleRecoveryBePct ?? 0.0012;
+      const feeSafeBe = isBuy ? trade.entry_price * (1 + bePct) : trade.entry_price * (1 - bePct);
       if (
         maxAdverse >= Math.max(initSlDist * 0.5, trade.entry_price * 0.0015) &&
         (isBuy ? markPrice >= feeSafeBe : markPrice <= feeSafeBe)
@@ -551,9 +565,10 @@ export class ShadowArenaService {
       }
     }
 
-    // 10. TIME_DECAY_EXIT (status === 'OPEN' only, age >= 8h)
+    // 10. TIME_DECAY_EXIT (status === 'OPEN' only, default 8h or configurable timeDecayMs)
     const snap = ctx.confluenceSnapshot;
-    if (trade.status === 'OPEN' && tradeAgeMs >= 8 * 3600_000 && profitPerUnit >= -trade.entry_price * 0.0025 && snap) {
+    const timeDecayMs = state.config.timeDecayMs ?? 8 * 3600_000;
+    if (trade.status === 'OPEN' && tradeAgeMs >= timeDecayMs && profitPerUnit >= -trade.entry_price * 0.0025 && snap) {
       const thesisLost =
         !snap.consensusMet ||
         snap.compositeScore < 55 ||

@@ -1,0 +1,16 @@
+{"tournament":"TUSI-002","date":"2026-12-08","round":"Baza","id":"Baza_v26","trades":223,"wr":62.78,"pf":0.7572,"netUsd":-4328.73,"mddUsd":6837.35,"oosPf":0.6018,"verdict":"BASELINE_BELOW_1"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R1","id":"v271_audit_fix","trades":216,"wr":50.46,"pf":0.5871,"netUsd":-7834.6,"mddUsd":8150.8,"oosPf":0.5225,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R1","id":"R1_Prot2Slot","trades":228,"wr":62.28,"pf":0.7385,"netUsd":-4743.49,"mddUsd":7230.46,"oosPf":0.6058,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R1","id":"R1_Stale025_Decay4h","trades":217,"wr":50.69,"pf":0.5938,"netUsd":-7841.52,"mddUsd":8567.65,"oosPf":0.5808,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R1","id":"R1_BE15_DynRisk","trades":216,"wr":61.11,"pf":0.8093,"netUsd":-3320.86,"mddUsd":5640.44,"oosPf":0.7148,"verdict":"R1_BEST_BELOW_1"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R2","id":"R2_EMA48_BE15_Dyn","trades":165,"wr":58.79,"pf":0.6424,"netUsd":-4504.24,"mddUsd":4800.17,"oosPf":0.6681,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R2","id":"R2_NoBtcWeak_BE14","trades":228,"wr":65.79,"pf":0.8264,"netUsd":-2762.77,"mddUsd":5269.65,"oosPf":0.7354,"verdict":"TUSI_002_BEST_BELOW_1"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R2","id":"R2_HighConv75_BE15","trades":234,"wr":63.68,"pf":0.8027,"netUsd":-3422.56,"mddUsd":6264.27,"oosPf":0.7128,"verdict":"BELOW_1"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R2","id":"R2_Prot2_EMA48_BE15","trades":167,"wr":58.68,"pf":0.6573,"netUsd":-4272,"mddUsd":4820.6,"oosPf":0.6708,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R3","id":"R3_TightBE10_NoBtc","trades":247,"wr":63.16,"pf":0.5762,"netUsd":-7924.68,"mddUsd":8806.79,"oosPf":0.4934,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R3","id":"R3_Prot2_TightBE10","trades":254,"wr":63.78,"pf":0.594,"netUsd":-7579.25,"mddUsd":8688.85,"oosPf":0.5199,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R3","id":"R3_SL15_TP22_BE10","trades":305,"wr":56.72,"pf":0.4118,"netUsd":-17682.96,"mddUsd":18249.96,"oosPf":0.2911,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R3","id":"R3_EthSolXrp_BE12","trades":231,"wr":63.2,"pf":0.6496,"netUsd":-6248.9,"mddUsd":7722.44,"oosPf":0.5757,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R4","id":"R4_NoStale_BE14_NoBtc","trades":154,"wr":50.65,"pf":0.6719,"netUsd":-4883.4,"mddUsd":6541.58,"oosPf":1.0335,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R4","id":"R4_WideSL24_TP25_NoBtc","trades":195,"wr":62.05,"pf":0.6538,"netUsd":-4900.51,"mddUsd":6188.31,"oosPf":0.7761,"verdict":"REJECTED"}
+{"tournament":"TUSI-002","date":"2026-12-08","round":"R4","id":"R4_HighConv78_BE14","trades":122,"wr":66.39,"pf":0.7136,"netUsd":-2654.67,"mddUsd":3623.03,"oosPf":0.6407,"verdict":"BELOW_1"}

@@ -129,7 +129,14 @@ export interface ShadowVariantConfig {
   tp1AtrMult?: number;
   tp2AtrMult?: number;
   staleRecoveryEnabled: boolean;
+  staleRecoveryBePct?: number;
+  timeDecayMs?: number;
+  beTriggerAtrMult?: number;
+  beMinPct?: number;
+  symbolMinScores?: Record<string, number>;
   maxConcurrentPositions: number;
+  requireProtectedForSlot2?: boolean;
+  slot2MinScore?: number;
   leverage: number;
   accountRiskUsd: number;
   feeBps: number;

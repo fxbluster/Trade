@@ -1569,6 +1569,8 @@ export class AutoPilotManager {
           is_breakeven: 0,
           peak_price: effectivePrice,
           peak_mfe: 0,
+          worst_price: effectivePrice,
+          score: this.activeEntryContext?.snapshot?.compositeScore ?? null,
           trailing_stop_active: 0,
           client_order_id: `tos_${tradeId}_ent`,
           client_sl_id: `tos_${tradeId}_sl`,
@@ -1723,6 +1725,8 @@ export class AutoPilotManager {
         this.tradesRepo.update(trade.id, {
           peak_price: fillEntryPrice,
           peak_mfe: 0,
+          worst_price: fillEntryPrice,
+          score: this.activeEntryContext?.snapshot?.compositeScore ?? null,
           trailing_stop_active: 0,
         });
 
@@ -2207,11 +2211,15 @@ export class AutoPilotManager {
 
     // Case 4: Stale Recovery Breakeven (20m+) & Time-Decay Exit (40m+) when TP1 has not hit
     if (trade.status === 'OPEN' && trade.opened_at && trade.opened_at > 0) {
-      const prevWorst = this.worstPriceByTrade.get(trade.id) ?? trade.entry_price;
+      const prevWorst = this.worstPriceByTrade.get(trade.id) ?? trade.worst_price ?? trade.entry_price;
       const worstPrice =
         trade.side === 'BUY' ? Math.min(prevWorst, markPrice) : Math.max(prevWorst, markPrice);
       if (worstPrice !== prevWorst || !this.worstPriceByTrade.has(trade.id)) {
         this.worstPriceByTrade.set(trade.id, worstPrice);
+        if (worstPrice !== prevWorst) {
+          this.tradesRepo.update(trade.id, { worst_price: worstPrice });
+          trade.worst_price = worstPrice;
+        }
       }
 
       const nowMs = Date.now();
@@ -2316,7 +2324,7 @@ export class AutoPilotManager {
     const sym = (trade?.symbol ?? this.activeEntryContext?.symbol ?? this.activeSymbol).toUpperCase();
     const exitPrice = trade?.exit_price ?? this.getMarkPriceFn(sym);
     const side = trade?.side ?? this.activeEntryContext?.side ?? 'NEUTRAL';
-    const snap = this.activeEntryContext?.snapshot ?? this.getConfluenceForSymbol(sym).getSnapshot(sym);
+    const snap = this.getConfluenceForSymbol(sym).getSnapshot(sym) ?? this.activeEntryContext?.snapshot;
     const exitedEvent = this.buildTelemetryEvent(
       'POSITION_EXITED',
       sym,

@@ -118,10 +118,34 @@ export class MarketRecorderService {
     if (this.enabled) {
       try {
         fs.mkdirSync(this.dir, { recursive: true });
+        this.loadUploadedMarker();
       } catch {
         // Tolerate mkdir failure without crashing trading loop
       }
     }
+  }
+
+  private get uploadedMarkerPath(): string {
+    return path.join(this.dir, '.uploaded.json');
+  }
+
+  private loadUploadedMarker(): void {
+    try {
+      if (fs.existsSync(this.uploadedMarkerPath)) {
+        const arr = JSON.parse(fs.readFileSync(this.uploadedMarkerPath, 'utf8'));
+        if (Array.isArray(arr)) {
+          for (const name of arr) {
+            if (typeof name === 'string') this.uploadedCloudFiles.add(name);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  private saveUploadedMarker(): void {
+    try {
+      fs.writeFileSync(this.uploadedMarkerPath, JSON.stringify(Array.from(this.uploadedCloudFiles)), 'utf8');
+    } catch {}
   }
 
   public start(): void {
@@ -346,6 +370,7 @@ export class MarketRecorderService {
             });
             if (res.ok) {
               this.uploadedCloudFiles.add(f.name);
+              this.saveUploadedMarker();
             }
           } catch {
             // Retry on next maintenance cycle
@@ -353,10 +378,13 @@ export class MarketRecorderService {
         }
       }
 
-      // 2. Enforce retentionDays & maxTotalBytes (oldest-first deletion)
+      // 2. Enforce retentionDays & maxTotalBytes (oldest-first deletion, preserving un-uploaded R2 files unless hard cap exceeded)
       const files = this.listFilesSync();
+      const cloudActive = Boolean(this.cloudUrl && this.cloudKey);
       while (files.length > this.retentionDays) {
-        const oldest = files.shift()!;
+        const oldest = files[0]!;
+        if (cloudActive && oldest.compressed && !this.uploadedCloudFiles.has(oldest.name)) break;
+        files.shift();
         await fs.promises.rm(path.join(this.dir, oldest.name), { force: true });
       }
       let totalBytes = files.reduce((acc, f) => acc + f.sizeBytes, 0);

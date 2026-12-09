@@ -593,7 +593,7 @@ export class DecisionAuditService {
       return;
     }
 
-    if (score < 60) {
+    if (score < 70) {
       return;
     }
 

@@ -35,27 +35,28 @@ Bütün analizlər **yalnız TradeOS-v2** üzərindən aparılır. Sistem hazır
 * **Autentifikasiya Axını (`PinGate`):**
   * `/api/health` açıqdır. Qalan bütün API endpointləri üçün əvvəlcə `GET /api/auth/session` sorğusu `X-Operator-Pin` headeri ilə göndərilir (PIN-i Railway `list-variables` və ya istifadəçidən al — heç vaxt fayla yazma), qayıdan `token` bütün sorğularda `Authorization: Bearer <token>` kimi istifadə olunur.
 * **Canlı API Endpointləri (Multi-Symbol: `SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`):**
+  * Canlı Konfiqurasiya (Single Source of Truth): `GET /api/audit/config` (aktiv `autoPilot` hədləri, `confluence` sütunları, söndürülmüş filtrlər və `shadowVariants` qaydaları — **heç vaxt sabit rəqəm fərz etmə, həmişə buradan oxu!**)
   * Sağlamlıq: `GET /api/health` (`exchangeHealth`, `wsConnected`, `brokerMode`, `uptimeSec`)
   * Auto-Pilot Vəziyyəti: `GET /api/autopilot/status` (`state`, `openTradeId`, `filledToday`, `maxDailyTrades`, `watchlistSymbols`)
-  * Bazar & Hesab: `GET /api/state` (balans, aktiv pozisiya, **bütün cütlüklər üzrə `activePositions`**, **birbaşa birja `exchangePositions` + `tracked` bayrağı**, açıq orderlər, indikatorlar, CVD, risk, sokrat)
+  * Bazar & Hesab: `GET /api/state` (balans, aktiv pozisiya, **bütün cütlüklər üzrə `activePositions`**, **birbaşa birja `exchangePositions` + `tracked` bayrağı**, açıq orderlər, indikatorlar, CVD, risk)
   * Canlı şamlar: `GET /api/klines?symbol=SOLUSDT&interval=1m&limit=500` (`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`; `1m`, `5m`, `15m`, `1h` dəstəklənir)
-  * Kvant Konfluensiya & NoiseBand: `GET /api/confluence?symbol=SOLUSDT` (hər simvol üçün ayrı-ayrılıqda 7 sütun + Orthogonal Alpha Matrix + `noiseBand` telemetriyası + `blockReason`)
-  * Gündəlik Audit & Sütun İcmalı: `GET /api/audit/daily` və `GET /api/audit/pillars` (`?symbol=...` ilə hər coin üzrə)
-  * Jurnal & PnL: `GET /api/journal` və `GET /api/pnl/summary`
+  * Kvant Konfluensiya: `GET /api/confluence?symbol=SOLUSDT`
+  * Gündəlik Audit & Faktorlar: `GET /api/audit/daily?session=all&format=json` (`factor_attribution_summary`, `execution_chase_summary`, `records`) və `GET /api/audit/pillars` (`?symbol=...`)
+  * Kölgə Yarışı & Recorder: `GET /api/shadow/leaderboard` (nəticələr + `rejectionCounts`), `GET /api/shadow/trades?variantId=...&limit=100` (`pillars_json`, `factor_telemetry_json`, `sizing_breakdown_json`), `GET /api/recorder/status`
+  * Jurnal & PnL: `GET /api/journal?limit=200` (API maksimum `200` qaytarır; daha çox üçün `offset` istifadə et; xalis PnL = `realized_pnl - fees_usd`) və `GET /api/pnl/summary`
   * Prop-Firm ($50K Upcomers): `GET /api/propfirm/status`
-  * Railway Logları: `railway_mcp:get-logs` (`types: ["deploy", "http"]`) və `list-deployments`
+  * Railway Logları: `railway_mcp:get-logs` (`limit: 200`) və `list-deployments`
 * **Lokal Qovluq (Kod Referansı Üçün):** `D:\Antigravity_Projects\Active_Projects\TradeOS-v2` (Qeyd: lokal `data/tradeos.db` yalnız lokal test üçündür; canlı 24/7 data Railway `/data/tradeos.db`-dədir və HTTPS API ilə oxunur).
 * **QARA SİYAHI (Köhnə v1):** `c:\Users\HP\TradeOS` köhnə v1 fayllarına (`server.js`, `public/hud.js`, port 3300) baxmaq qadağandır.
 
 ---
 
-## 3. Aktual Sistem Arxitekturası Konteksti (Multi-Symbol Auto-Pilot)
+## 3. Aktual Sistem Arxitekturası Konteksti (Dinamik Yoxlama Qaydası)
 
-Audit zamanı bu canlı qaydaları nəzərə al:
-* **Multi-Symbol Watchlist (`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`):** `SymbolQuantRegistry` hər coin üçün təcrid olunmuş `CvdEngine`, `OrderFlowEngine`, `AlphaRegistry`, `NoiseBandEngine` və `ConfluenceEngine` saxlayır. `AutoPilotManager` 4 coini paralel izləyir (`AUTOPILOT_AUTO_START=true`, `60%` hədd, `maxDailyTrades=10`), lakin **qlobal 1 açıq pozisiya** limitini qoruyur.
-* **Upcomers $50K 1-Step Thunderbolt:** Hədəf `+$2,500` (+5%), günlük zərər dayanması `-$1,250` (-2.5%), daxili trailing floor `-$2,500` (-5%). Real Binance Testnet cüzdanı `$5,000`-dır; `AutoPilot` $50K benchmark sizing ilə hesablayır, lakin real cüzdanda **20% ehtiyat (reserve)** saxlayır.
-* **NoiseBandEngine & MacroVeto:** Saatlıq 20 günlük 15m Mean True Range-in **`0.5×`** həddini (`MTR_h * 0.5`), son bağlanmış 15m şamın davamlılığını və ATR breakout bypass-ını yoxlayır (`BLOCKED_NOISE_BAND`). `MACRO_BEARISH` yalnız Long-ları bloklayır, Short-lara mane olmur.
-* **İcra Mühərriki & Qalıq Qorunması:** Maker Limit-Chasing (`GTX`) + `getOrder` təsdiqi + yarımçıq icra (partial-fill) qəbul mexanizmi (timeout/cancel sonrası `executedQty > 0` olarsa SL/TP ilə pozisiyanı qəbul edir) + ATR əsaslı SL/TP + Breakeven + Circuit Breaker.
+* **Sabit Rəqəm Fərz Etmə:** Hər auditin əvvəlində `GET /api/audit/config` çağıraraq aktiv versiyanın real parametrlərini (`autoPilot.consensusThreshold`, `maxConcurrentPositions`, `maxDailyTrades`, `macroVetoActive`, `noiseBandActive` və `shadowVariants` konfiqləri) oxu.
+* **Multi-Symbol Watchlist (`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`):** `SymbolQuantRegistry` hər coin üçün təcrid olunmuş `CvdEngine`, `OrderFlowEngine`, `AlphaRegistry` və `ConfluenceEngine` saxlayır.
+* **Upcomers $50K 1-Step Thunderbolt:** Hədəf `+$2,500` (+5%), günlük zərər dayanması `-$1,250` (-2.5%), daxili trailing floor `-$2,500` (-5%). Real Binance Testnet cüzdanı `$5,000`-dır; `AutoPilot` $50K benchmark sizing ilə hesablayır.
+* **İcra Mühərriki & Qalıq Qorunması:** Maker Limit-Chasing (`GTX`) + `getOrder` təsdiqi + yarımçıq icra (partial-fill) qəbul mexanizmi + ATR əsaslı SL/TP + Breakeven + Circuit Breaker.
 
 ---
 
@@ -69,23 +70,22 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
      - Bütün dərin təftişi (cədvəllər, tək-tək zərər analizi, dalğa kəsişdirməsi, loq skanı) **YALNIZ `lastAuditedTs`-dən sonrakı (`opened_at > lastAuditedTs` və ya `closed_at > lastAuditedTs`) yeni əməliyyatlar və zaman pəncərəsi** üzərində apar.
      - Audit bitəndə yeni son `lastAuditedTs`, `lastAuditedTradeId` və qısa xülasəni `.agents/quant-memory/AUDIT_CHECKPOINT.json` faylına yaz ki, növbəti audit də qaldığı yerdən davam etsin.
    * Əvvəlcə `apps/web/src/components/TradeJournalPanel.tsx` (`STRATEGY_MILESTONES`) və ya `git log` üzərindən hazırkı canlı versiyanın (`v2.6`, `v2.X`) deploy `timestampMs`-ni götür.
-   * `/api/journal?limit=500` cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma (əgər dövrələr üzrə müqayisə verirsənsə, aktiv versiyanı mütləq ayrı cədvəldə göstər).
+   * `/api/journal?limit=200` (daha çox üçün `offset` istifadə et) cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Xalis PnL-i `realized_pnl - fees_usd` kimi hesabla. Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma.
    * Aktiv versiyanın (Delta rejimində — checkpoint-dən sonrakı) **bütün** qapalı əməliyyatları üzrə `count`, `W/L`, `WR`, `PF`, `Brüt`, `Komissiya`, `Xalis PnL`, `Max DD` (real & `$50K`), `Ort. Qazanc / Zərər`, **Coinlər üzrə**, **İstiqamət (`BUY/SELL`) üzrə** və **`exit_reason` üzrə** tam cədvəl çıxar.
 2. **Bazar Həqiqəti vs Model Reaksiyası (48 Saatlıq Qaçırılan Dalğalar):**
    * Son `48 saat` (`192 × 15m` şam, `/api/klines?symbol=...&interval=15m&limit=192`) ərzində **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** üzrə bütün **`1h >= 1.5%`** dalğaları çıxar.
    * Hər dalğanı aktiv versiyanın açıq mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və dəqiq sayını göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.
    * `audit/daily` içindən `sub_threshold_impulses`, `blocked_setups` və bütün `FAILED` / `ABORTED` Maker Chase əməliyyatlarını çıxar.
    * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `type: "deploy"`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `COUNTER_IMPULSE`, `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
-3. **Kvant Faktorları, Sütunlar və MGS Alpha Telemetriyası:**
-   * `/api/audit/pillars` üzrə hər coində sütun hit-rate-ini, `NoiseBand` vəziyyətini və `factor_attribution_summary` (`IC`, `IR`, `effectiveWeight`) rəqəmlərini çıxar.
-   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal`):** Aktiv versiyada tam `SL` vurmuş və ya `peak_mfe = 0` olan zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` içindən tapıb **hər birini tək-tək** yoxla:
-     - `pillars_json` (7 Sütun) ilə `factor_telemetry_json` (MGS faktorları) nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz).
+3. **Kvant Faktorları, Sütunlar və Kölgə Yarışı Telemetriyası:**
+   * `/api/audit/daily?session=all&format=json` içindən `factor_attribution_summary` (`IC`, `IR`, `empiricalHitRate`) və `GET /api/shadow/leaderboard` (variantların `rejectionCounts` daxil) nəticələrini çıxar.
+   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv versiyada (və əsas Kölgə variantlarında) tam `SL` vurmuş və ya `peak_mfe = 0` olan zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` və `/api/shadow/trades?variantId=...&limit=100` içindən tapıb **hər birini tək-tək** yoxla:
+     - `pillars_json` ilə `factor_telemetry_json` nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz), `worst_price` (MAE) və `score` dəyərlərini yoxla.
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
-4. **Birja İcrası, Komissiya İtkisi və Birja Uyğunluğu (`DUAL_15M_1M` & Fee-Drag):**
+4. **Birja İcrası, Komissiya İtkisi və Qoruma Mexanizmləri:**
    * Saf aktiv versiyada `fees_usd / |gross_pnl|` nisbətini hesabla (**Xəbərdarlıq həddi:** `> 0.35` və ya `expectedFeeToTp1Pct > 10%` olarsa `[DEF-XX]` kimi işarələ).
-   * `decision_logs.sizing_breakdown_json` içində `horizonMode === 'DUAL_15M_1M'`, `slPct >= 1.00%` / `tp1Pct >= 1.00%` olmasını yoxla.
-   * `OPPOSITE_CONFLUENCE_REVERSAL` çıxışlarının saxlanma müddətini yoxla (minimum `480 san`, `>= 78` əks xal).
-   * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (yetim) pozisiya qalıbmı?
+   * `decision_logs.sizing_breakdown_json` (və `shadow_trades.sizing_breakdown_json`) içində aktiv konfiqdəki (`GET /api/audit/config`) `SL/TP` həndəsəsinə uyğunluğu yoxla.
+   * `/api/state` içində `exchangePositions` vs `activePositions` müqayisə et: birjada `tracked: false` (yetim) pozisiya qalıbmı? `/api/recorder/status` ilə `1s` R2 yükləmələrinin sağlamlığını yoxla.
 5. **Risk, Prop-Firm Limitləri və Raporun Hazırlanması:**
    * Upcomers `$50K` günlük/trailing limitlərinə yaxınlaşmanı və Breakeven / Trailing / `STALE_RECOVERY_EXIT` performansını yoxla.
    * Aşkar edilən hər bir məntiq səhvini və ya arxitektura təklifini `[DEF-XX]` və `[ARCH-XX]` bəndləri ilə formulə et.

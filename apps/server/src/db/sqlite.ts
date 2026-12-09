@@ -72,6 +72,12 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
     db.exec('ALTER TABLE trades ADD COLUMN initial_stop_loss REAL;');
   } catch {}
   try {
+    db.exec('ALTER TABLE trades ADD COLUMN worst_price REAL;');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE trades ADD COLUMN score REAL;');
+  } catch {}
+  try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS economic_events (
         id TEXT PRIMARY KEY,
@@ -394,22 +400,29 @@ export function ensureShadowArenaSchema(db: DatabaseSync): void {
 export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now()): void {
   const cutoff12h = nowMs - 12 * 3600_000;
   const cutoff3d = nowMs - 3 * 24 * 3600_000;
-  const jobs: Array<{ table: string; col: string; cutoff: number }> = [
-    { table: 'factor_telemetry', col: 'timestamp', cutoff: cutoff12h },
-    { table: 'factor_telemetry_records', col: 'timestamp', cutoff: cutoff12h },
-    { table: 'pillar_telemetry_events', col: 'timestamp', cutoff: cutoff12h },
-    { table: 'execution_chase_logs', col: 'created_at', cutoff: cutoff3d },
-    { table: 'decision_logs', col: 'timestamp', cutoff: cutoff3d },
-    { table: 'audit_log', col: 'created_at', cutoff: cutoff3d },
+  const cutoff30d = nowMs - 30 * 24 * 3600_000;
+
+  const customDeletes: Array<{ sql: string; args: (string | number)[] }> = [
+    { sql: 'DELETE FROM factor_telemetry WHERE timestamp < ?', args: [cutoff12h] },
+    { sql: 'DELETE FROM pillar_telemetry_events WHERE timestamp < ?', args: [cutoff12h] },
+    {
+      sql: "DELETE FROM factor_telemetry_records WHERE event_type = 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
+      args: [cutoff12h],
+    },
+    {
+      sql: "DELETE FROM factor_telemetry_records WHERE event_type != 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
+      args: [cutoff30d],
+    },
+    { sql: 'DELETE FROM decision_logs WHERE trade_id IS NULL AND timestamp < ?', args: [cutoff3d] },
+    { sql: 'DELETE FROM decision_logs WHERE trade_id IS NOT NULL AND timestamp < ?', args: [cutoff30d] },
+    { sql: 'DELETE FROM execution_chase_logs WHERE created_at < ?', args: [cutoff30d] },
+    { sql: 'DELETE FROM audit_log WHERE created_at < ?', args: [cutoff30d] },
+    { sql: "DELETE FROM shadow_trades WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at < ?", args: [cutoff30d] },
   ];
-  try {
-    const cutoff30d = nowMs - 30 * 24 * 3600_000;
-    db.prepare("DELETE FROM shadow_trades WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at < ?").run(cutoff30d);
-  } catch {}
-  for (const job of jobs) {
+
+  for (const job of customDeletes) {
     try {
-      db.prepare(`DELETE FROM ${job.table} WHERE ${job.col} < ?`).run(job.cutoff);
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      db.prepare(job.sql).run(...job.args);
     } catch {
       // Non-fatal if table doesn't exist yet
     }
@@ -514,14 +527,14 @@ export class TradesRepo {
       INSERT INTO trades (
         id, symbol, broker_mode, side, status, entry_price, exit_price,
         quantity, remaining_qty, leverage, margin_usd, stop_loss, initial_stop_loss, tp1, tp2,
-        be_price, is_breakeven, peak_price, peak_mfe, trailing_stop_active,
+        be_price, is_breakeven, peak_price, peak_mfe, worst_price, score, trailing_stop_active,
         client_order_id, client_sl_id, client_tp1_id,
         client_tp2_id, entry_order_id, sl_algo_id, tp1_algo_id, tp2_algo_id,
         realized_pnl, fees_usd, exit_reason, opened_at, closed_at
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?
@@ -548,6 +561,8 @@ export class TradesRepo {
       trade.is_breakeven,
       trade.peak_price ?? null,
       trade.peak_mfe ?? null,
+      trade.worst_price ?? null,
+      trade.score ?? null,
       trade.trailing_stop_active ?? 0,
       trade.client_order_id ?? null,
       trade.client_sl_id ?? null,

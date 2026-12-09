@@ -962,6 +962,29 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
   });
 
+  // 22b. GET /api/audit/config — Live engine & Shadow Arena config (Single Source of Truth for audits)
+  app.get('/api/audit/config', (_req: Request, res: Response) => {
+    const activeSym = resolveActiveSymbol();
+    const snap = ctx.getConfluenceSnapshot?.(activeSym) ?? ctx.confluenceEngine?.getSnapshot(activeSym) ?? null;
+    const autoCfg = ctx.autoPilotManager?.getConfig() ?? null;
+    const shadowConfigs = ctx.shadowArenaService?.getVariantConfigs() ?? [];
+
+    sendJson(res, 200, {
+      generatedAt: Date.now(),
+      activeSymbol: activeSym,
+      autoPilot: autoCfg,
+      confluence: snap
+        ? {
+            threshold: snap.threshold,
+            macroVetoActive: snap.macroVetoActive,
+            noiseBandActive: Boolean(snap.noiseBandActive),
+            pillars: snap.pillars.map((p) => ({ id: p.id, score: p.score, bias: p.bias })),
+          }
+        : null,
+      shadowVariants: shadowConfigs,
+    });
+  });
+
   // 23. GET /api/pnl/summary — Multi-period PnL performance scorecard (Live, Today, 3D, Weekly)
   app.get('/api/pnl/summary', async (req: Request, res: Response) => {
     try {

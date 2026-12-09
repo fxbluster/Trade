@@ -128,6 +128,7 @@ interface VariantRuntimeState {
   lastPeakFlushByTradeId: Map<string, number>;
   dirtyOpenTradeIds: Set<string>;
   oppositeSignalStreak: Map<string, { firstSeenAt: number; ticks: number }>;
+  rejectionCounts: Map<string, number>;
 }
 
 const CIRCUIT_BREAKER_LOSSES = 2;
@@ -143,9 +144,9 @@ const PEAK_FLUSH_INTERVAL_MS = 5_000;
 export function evaluateShadowSignalOverrides(
   ctx: ShadowTickContext,
   variant: ShadowVariantConfig
-): { eligible: boolean; side: TradeSide | null; score: number } {
+): { eligible: boolean; side: TradeSide | null; score: number; blockReason: string | null } {
   const snap = ctx.confluenceSnapshot;
-  if (!snap) return { eligible: false, side: null, score: 0 };
+  if (!snap) return { eligible: false, side: null, score: 0, blockReason: null };
 
   let side: TradeSide | null = null;
   if (snap.recommendedAction === 'BUY' || snap.recommendedAction === 'STRONG_BUY') {
@@ -153,7 +154,7 @@ export function evaluateShadowSignalOverrides(
   } else if (snap.recommendedAction === 'SELL' || snap.recommendedAction === 'STRONG_SELL') {
     side = 'SELL';
   }
-  if (!side) return { eligible: false, side: null, score: snap.compositeScore ?? 0 };
+  if (!side) return { eligible: false, side: null, score: snap.compositeScore ?? 0, blockReason: null };
 
   let score = snap.compositeScore ?? 0;
   if (variant.pillarWeights && snap.pillars.length > 0) {
@@ -171,7 +172,7 @@ export function evaluateShadowSignalOverrides(
     }
   }
 
-  let blockReason = snap.blockReason ?? null;
+  let blockReason: string | null = snap.blockReason ?? null;
   const openPrice = ctx.candle15m?.open ?? 0;
   const impulsePct = openPrice > 0 ? (ctx.markPrice - openPrice) / openPrice : 0;
   const isCounterImpulse =
@@ -185,15 +186,20 @@ export function evaluateShadowSignalOverrides(
   }
 
   let minThreshold = variant.symbolMinScores?.[ctx.symbol.toUpperCase()] ?? variant.consensusThreshold;
+  let antiImpulseBlocked = false;
   if (variant.counterMomentumSellMinScore && side === 'SELL') {
     const momPillar = snap.pillars.find((p) => p.id === 'MOMENTUM_RVOL');
     const cvdPillar = snap.pillars.find((p) => p.id === 'CVD_ABSORPTION');
     if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
       minThreshold = Math.max(minThreshold, variant.counterMomentumSellMinScore);
+      if (score < minThreshold) antiImpulseBlocked = true;
     }
   }
+  if (!blockReason && antiImpulseBlocked) {
+    blockReason = 'ANTI_IMPULSE_SELL_BLOCKED';
+  }
   const eligible = !blockReason && snap.consensusMet && score >= minThreshold;
-  return { eligible, side, score };
+  return { eligible, side, score, blockReason };
 }
 
 /**
@@ -260,6 +266,7 @@ export class ShadowArenaService {
         lastPeakFlushByTradeId: new Map(),
         dirtyOpenTradeIds: new Set(),
         oppositeSignalStreak: new Map(),
+        rejectionCounts: new Map(),
       });
     }
   }
@@ -289,6 +296,10 @@ export class ShadowArenaService {
     }
   }
 
+  private recordRejection(state: VariantRuntimeState, reason: string): void {
+    state.rejectionCounts.set(reason, (state.rejectionCounts.get(reason) ?? 0) + 1);
+  }
+
   private evaluateEntry(
     state: VariantRuntimeState,
     sym: string,
@@ -298,41 +309,75 @@ export class ShadowArenaService {
     nowMs: number
   ): void {
     const cfg = state.config;
-    if (state.openPositions.size >= cfg.maxConcurrentPositions) return;
-    if (nowMs < state.cooldownUntil) return;
-
-    const symLastSl = state.lastSlCloseAtBySym.get(sym) ?? 0;
-    if (nowMs - symLastSl < SL_LOCKOUT_MS) return;
-
-    if (state.openPositions.size === 0) {
-      if (nowMs - state.lastCloseAt < REENTRY_LOCKOUT_MS) return;
-    } else {
-      const symLastClose = state.lastSlCloseAtBySym.get(`${sym}:any`) ?? 0;
-      if (nowMs - symLastClose < REENTRY_LOCKOUT_MS) return;
+    const { eligible, side, score, blockReason } = evaluateShadowSignalOverrides(ctx, cfg);
+    if (!eligible || !side) {
+      if (side && blockReason) this.recordRejection(state, blockReason);
+      return;
     }
 
-    const { eligible, side, score } = evaluateShadowSignalOverrides(ctx, cfg);
-    if (!eligible || !side) return;
-    if (ctx.shouldDeferEntry?.(sym, score)) return;
+    if (state.openPositions.size >= cfg.maxConcurrentPositions) {
+      this.recordRejection(state, 'SLOT_FULL');
+      return;
+    }
+    if (nowMs < state.cooldownUntil) {
+      this.recordRejection(state, 'COOLDOWN_ACTIVE');
+      return;
+    }
+
+    const symLastSl = state.lastSlCloseAtBySym.get(sym) ?? 0;
+    if (nowMs - symLastSl < SL_LOCKOUT_MS) {
+      this.recordRejection(state, 'SL_LOCKOUT');
+      return;
+    }
+
+    if (state.openPositions.size === 0) {
+      if (nowMs - state.lastCloseAt < REENTRY_LOCKOUT_MS) {
+        this.recordRejection(state, 'REENTRY_LOCKOUT');
+        return;
+      }
+    } else {
+      const symLastClose = state.lastSlCloseAtBySym.get(`${sym}:any`) ?? 0;
+      if (nowMs - symLastClose < REENTRY_LOCKOUT_MS) {
+        this.recordRejection(state, 'REENTRY_LOCKOUT');
+        return;
+      }
+    }
+
+    if (ctx.shouldDeferEntry?.(sym, score)) {
+      this.recordRejection(state, 'DEFERRED_TO_PEER');
+      return;
+    }
 
     // Tiered Multi-Slot Concurrency Gate (with optional Protected-Slot-2 guard)
     let slotMarginMultiplier = 1.0;
     const activeCount = state.openPositions.size;
     if (activeCount === 1) {
       const slot2MinScore = cfg.slot2MinScore ?? Math.max(cfg.consensusThreshold + 12, 72);
-      if (score < slot2MinScore) return;
+      if (score < slot2MinScore) {
+        this.recordRejection(state, 'SLOT2_SCORE');
+        return;
+      }
       const hasProtected = Array.from(state.openPositions.values()).some(
         (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
       );
-      if (cfg.requireProtectedForSlot2 && !hasProtected) return;
+      if (cfg.requireProtectedForSlot2 && !hasProtected) {
+        this.recordRejection(state, 'WAIT_SLOT1_PROTECTED');
+        return;
+      }
       slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
     } else if (activeCount === 2) {
       const slot3MinScore = Math.max(cfg.consensusThreshold + 20, 80);
-      if (score < slot3MinScore) return;
+      if (score < slot3MinScore) {
+        this.recordRejection(state, 'SLOT3_SCORE');
+        return;
+      }
       const hasProtected = Array.from(state.openPositions.values()).some(
         (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
       );
-      if (!hasProtected) return;
+      if (!hasProtected) {
+        this.recordRejection(state, 'WAIT_SLOT3_PROTECTED');
+        return;
+      }
       slotMarginMultiplier = 0.35;
     }
 
@@ -729,12 +774,17 @@ export class ShadowArenaService {
       state.dirtyOpenTradeIds.clear();
       state.lastPeakFlushByTradeId.clear();
       state.oppositeSignalStreak.clear();
+      state.rejectionCounts.clear();
     }
     return nowMs;
   }
 
   public listTrades(variantId?: string, limit: number = 50): ShadowTradeRecord[] {
     return this.repo.listRecentTrades(variantId, limit);
+  }
+
+  public getVariantConfigs(): ShadowVariantConfig[] {
+    return Array.from(this.variants.values()).map((s) => ({ ...s.config }));
   }
 
   public getLeaderboard(liveBaselineParams: {
@@ -826,6 +876,7 @@ export class ShadowArenaService {
       cooldownUntil: state.cooldownUntil,
       startedAt: state.startedAt,
       resetAt: state.resetAt,
+      rejectionCounts: Object.fromEntries(state.rejectionCounts),
     };
   }
 }

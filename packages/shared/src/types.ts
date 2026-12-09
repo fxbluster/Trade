@@ -101,6 +101,8 @@ export interface TradeRecord {
   is_breakeven: number;
   peak_price?: number | null;
   peak_mfe?: number | null;
+  worst_price?: number | null;
+  score?: number | null;
   trailing_stop_active?: number;
   client_order_id: string | null;
   client_sl_id: string | null;
@@ -194,6 +196,7 @@ export interface ShadowVariantStats {
   cooldownUntil: number;
   startedAt: number;
   resetAt: number;
+  rejectionCounts?: Record<string, number>;
 }
 
 export interface ShadowBaselineStats {

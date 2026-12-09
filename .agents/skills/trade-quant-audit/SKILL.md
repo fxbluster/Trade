@@ -63,10 +63,14 @@ Audit zamanı bu canlı qaydaları nəzərə al:
 
 Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əməliyyata baxmaq QADAĞANDIR**. İstifadəçi xatırlatmadan aşağıdakı **5 oxu tam əhatəli** icra et:
 
-1. **Aktiv Versiya İzolyasiyası (`Active Version Only` — Köhnə Versiyaları Qarışdırma!):**
+1. **Aktiv Versiya İzolyasiyası və Delta / Checkpoint Rejimi (`Active Version Only` + `Qalan Yerdən Davam`):**
+   * Əvvəlcə `.agents/quant-memory/AUDIT_CHECKPOINT.json` faylını yoxla. Əgər mövcuddursa və istifadəçi açıq şəkildə `tam sıfırdan` istəməyibsə, **Delta Rejimi** ilə işlə:
+     - `v2.X` aktiv versiyasının başlanğıcından (`STRATEGY_MILESTONES`) bəri olan **ümumi yekunu** qısa 1 sətirlik baza kimi göstər (köhnə əməliyyatları yenidən tək-tək təftiş etmə!).
+     - Bütün dərin təftişi (cədvəllər, tək-tək zərər analizi, dalğa kəsişdirməsi, loq skanı) **YALNIZ `lastAuditedTs`-dən sonrakı (`opened_at > lastAuditedTs` və ya `closed_at > lastAuditedTs`) yeni əməliyyatlar və zaman pəncərəsi** üzərində apar.
+     - Audit bitəndə yeni son `lastAuditedTs`, `lastAuditedTradeId` və qısa xülasəni `.agents/quant-memory/AUDIT_CHECKPOINT.json` faylına yaz ki, növbəti audit də qaldığı yerdən davam etsin.
    * Əvvəlcə `apps/web/src/components/TradeJournalPanel.tsx` (`STRATEGY_MILESTONES`) və ya `git log` üzərindən hazırkı canlı versiyanın (`v2.6`, `v2.X`) deploy `timestampMs`-ni götür.
    * `/api/journal?limit=500` cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma (əgər dövrələr üzrə müqayisə verirsənsə, aktiv versiyanı mütləq ayrı cədvəldə göstər).
-   * Aktiv versiyanın **bütün** qapalı əməliyyatları üzrə `count`, `W/L`, `WR`, `PF`, `Brüt`, `Komissiya`, `Xalis PnL`, `Max DD` (real & `$50K`), `Ort. Qazanc / Zərər`, **Coinlər üzrə**, **İstiqamət (`BUY/SELL`) üzrə** və **`exit_reason` üzrə** tam cədvəl çıxar.
+   * Aktiv versiyanın (Delta rejimində — checkpoint-dən sonrakı) **bütün** qapalı əməliyyatları üzrə `count`, `W/L`, `WR`, `PF`, `Brüt`, `Komissiya`, `Xalis PnL`, `Max DD` (real & `$50K`), `Ort. Qazanc / Zərər`, **Coinlər üzrə**, **İstiqamət (`BUY/SELL`) üzrə** və **`exit_reason` üzrə** tam cədvəl çıxar.
 2. **Bazar Həqiqəti vs Model Reaksiyası (48 Saatlıq Qaçırılan Dalğalar):**
    * Son `48 saat` (`192 × 15m` şam, `/api/klines?symbol=...&interval=15m&limit=192`) ərzində **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** üzrə bütün **`1h >= 1.5%`** dalğaları çıxar.
    * Hər dalğanı aktiv versiyanın açıq mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və dəqiq sayını göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.

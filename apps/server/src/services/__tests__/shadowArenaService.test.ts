@@ -69,7 +69,7 @@ describe('ShadowArenaService', () => {
     expect(byId.get('v26_control')!.openCount).toBe(1);
     expect(byId.get('v271_audit_fix')!.openCount).toBe(1);
     expect(byId.get('v27_2slot_prot')!.openCount).toBe(1);
-    expect(byId.get('v27_be14_nobtc')!.openCount).toBe(1);
+    expect(byId.get('v27_2slot_anti_imp')!.openCount).toBe(1);
 
     // 3. Move SOLUSDT to +0.95% (100.95 >= 1.8*0.5 = 0.90) so Slot 1 becomes BE-protected
     arena.onTick({
@@ -93,9 +93,9 @@ describe('ShadowArenaService', () => {
 
     byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v27_be14_nobtc')!.openCount).toBe(1);
     expect(byId.get('v271_audit_fix')!.openCount).toBe(2);
     expect(byId.get('v27_2slot_prot')!.openCount).toBe(2);
+    expect(byId.get('v27_2slot_anti_imp')!.openCount).toBe(2);
 
     // Verify live trades table untouched
     const liveCount = (db.prepare('SELECT COUNT(*) as c FROM trades').get() as { c: number }).c;

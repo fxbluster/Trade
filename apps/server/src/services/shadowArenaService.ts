@@ -98,17 +98,17 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
     feeBps: 2,
   },
   {
-    id: 'v27_be14_nobtc',
-    name: 'v2.7 BTC>=80 + BE 1.4x',
-    description: 'Stricter BTCUSDT >=80 filter + earlier BE (1.4x ATR / 0.6%) (1-slot)',
+    id: 'v27_2slot_anti_imp',
+    name: 'v2.7 Prot 2-Slot + Anti-Imp',
+    description: 'Protected 2-Slot (threshold 72) + requires score>=76 or BEARISH CVD on counter-momentum SELL',
     enabled: true,
     consensusThreshold: 70,
-    symbolMinScores: { BTCUSDT: 80 },
     counterImpulseGuardPct: 0.012,
+    counterMomentumSellMinScore: 76,
     staleRecoveryEnabled: true,
-    beTriggerAtrMult: 1.4,
-    beMinPct: 0.006,
-    maxConcurrentPositions: 1,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 72,
     leverage: 10,
     accountRiskUsd: 175,
     feeBps: 2,
@@ -184,7 +184,14 @@ export function evaluateShadowSignalOverrides(
     blockReason = 'COUNTER_IMPULSE_GUARD';
   }
 
-  const minThreshold = variant.symbolMinScores?.[ctx.symbol.toUpperCase()] ?? variant.consensusThreshold;
+  let minThreshold = variant.symbolMinScores?.[ctx.symbol.toUpperCase()] ?? variant.consensusThreshold;
+  if (variant.counterMomentumSellMinScore && side === 'SELL') {
+    const momPillar = snap.pillars.find((p) => p.id === 'MOMENTUM_RVOL');
+    const cvdPillar = snap.pillars.find((p) => p.id === 'CVD_ABSORPTION');
+    if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
+      minThreshold = Math.max(minThreshold, variant.counterMomentumSellMinScore);
+    }
+  }
   const eligible = !blockReason && snap.consensusMet && score >= minThreshold;
   return { eligible, side, score };
 }

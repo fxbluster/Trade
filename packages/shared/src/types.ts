@@ -134,6 +134,7 @@ export interface ShadowVariantConfig {
   beTriggerAtrMult?: number;
   beMinPct?: number;
   symbolMinScores?: Record<string, number>;
+  counterMomentumSellMinScore?: number;
   maxConcurrentPositions: number;
   requireProtectedForSlot2?: boolean;
   slot2MinScore?: number;

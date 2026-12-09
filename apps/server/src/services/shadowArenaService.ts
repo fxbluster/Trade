@@ -386,6 +386,8 @@ export class ShadowArenaService {
     }
 
     const entryFee = fillPrice * qty * (cfg.feeBps / 10_000);
+    const tp1Pct = markPrice > 0 ? Number(((Math.abs(tp1 - markPrice) / markPrice) * 100).toFixed(2)) : 0;
+    const slPct = Number((slDistPct * 100).toFixed(2));
     const trade: ShadowTradeRecord = {
       id: `sh_${cfg.id}_${randomUUID().slice(0, 8)}`,
       variant_id: cfg.id,
@@ -412,6 +414,20 @@ export class ShadowArenaService {
       fees_usd: Number(entryFee.toFixed(4)),
       exit_reason: null,
       score,
+      pillars_json: ctx.confluenceSnapshot?.pillars ? JSON.stringify(ctx.confluenceSnapshot.pillars) : null,
+      factor_telemetry_json: ctx.confluenceSnapshot?.factorOutputs
+        ? JSON.stringify(ctx.confluenceSnapshot.factorOutputs)
+        : null,
+      sizing_breakdown_json: JSON.stringify({
+        slot: state.openPositions.size + 1,
+        slotMarginMultiplier,
+        targetRiskUsd,
+        slPct,
+        tp1Pct,
+        markPrice,
+        fillPrice,
+        horizonMode: 'DUAL_15M_1M',
+      }),
       opened_at: nowMs,
       closed_at: null,
     };

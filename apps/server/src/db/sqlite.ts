@@ -361,6 +361,9 @@ const SHADOW_ARENA_SCHEMA_DDL = `
     fees_usd REAL NOT NULL DEFAULT 0,
     exit_reason TEXT,
     score REAL NOT NULL DEFAULT 0,
+    pillars_json TEXT,
+    factor_telemetry_json TEXT,
+    sizing_breakdown_json TEXT,
     opened_at INTEGER NOT NULL,
     closed_at INTEGER
   );
@@ -374,6 +377,14 @@ const SHADOW_ARENA_SCHEMA_DDL = `
  */
 export function ensureShadowArenaSchema(db: DatabaseSync): void {
   db.exec(SHADOW_ARENA_SCHEMA_DDL);
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(shadow_trades)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  for (const col of ['pillars_json', 'factor_telemetry_json', 'sizing_breakdown_json']) {
+    if (!cols.has(col)) {
+      db.exec(`ALTER TABLE shadow_trades ADD COLUMN ${col} TEXT`);
+    }
+  }
 }
 
 /**
@@ -2575,8 +2586,9 @@ export class ShadowTradesRepo {
           id, variant_id, symbol, side, status, entry_price, exit_price,
           initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
           tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
-          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score, opened_at, closed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+          pillars_json, factor_telemetry_json, sizing_breakdown_json, opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         trade.id,
@@ -2604,6 +2616,9 @@ export class ShadowTradesRepo {
         trade.fees_usd,
         trade.exit_reason,
         trade.score,
+        trade.pillars_json ?? null,
+        trade.factor_telemetry_json ?? null,
+        trade.sizing_breakdown_json ?? null,
         trade.opened_at,
         trade.closed_at
       );

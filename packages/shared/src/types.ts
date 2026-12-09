@@ -169,6 +169,9 @@ export interface ShadowTradeRecord {
   fees_usd: number;
   exit_reason: string | null;
   score: number;
+  pillars_json?: string | null;
+  factor_telemetry_json?: string | null;
+  sizing_breakdown_json?: string | null;
   opened_at: number;
   closed_at: number | null;
 }

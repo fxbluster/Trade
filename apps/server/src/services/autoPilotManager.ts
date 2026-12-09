@@ -23,7 +23,7 @@ import {
   DEFAULT_BE_BUFFER_PCT,
 } from '@tradeos/shared';
 import { computeSlTpLevels } from '../quant/slTpGeometry.js';
-import { TradesRepo, SettingsRepo, ExecutionChaseLogsRepo } from '../db/sqlite.js';
+import { TradesRepo, SettingsRepo, ExecutionChaseLogsRepo, GateBlocksRepo } from '../db/sqlite.js';
 import { TradeManager } from './tradeManager.js';
 import {
   ExchangeDegradedError,
@@ -172,6 +172,8 @@ export class AutoPilotManager {
   private readonly oppositePersistenceMs = 60_000;
   private peakPriceByTrade: Map<string, number> = new Map();
   private worstPriceByTrade: Map<string, number> = new Map();
+  private gateBlocksRepo: GateBlocksRepo;
+  private lastGateBlockLogAt: Map<string, number> = new Map();
   private recordedClosedTradeIds: Set<string> = new Set();
   private isManagingPosition: boolean = false;
   private isManagingSymbol: Set<string> = new Set();
@@ -203,6 +205,7 @@ export class AutoPilotManager {
 
     this.tradesRepo = new TradesRepo(this.db);
     this.settingsRepo = new SettingsRepo(this.db);
+    this.gateBlocksRepo = new GateBlocksRepo(this.db);
 
     if (this.chasingExecutionEngine) {
       this.chasingExecutionEngine.setOnStateUpdate((chaseState) => {
@@ -697,12 +700,50 @@ export class AutoPilotManager {
    * Main evaluation loop called on every price tick (<= 4Hz).
    * Supports up to 3 tiered concurrent positions across distinct symbols.
    */
+  private tryRecordGateBlock(
+    sym: string,
+    markPrice: number,
+    gateReason: string,
+    blockingSymbols: string | null = null
+  ): void {
+    try {
+      const snap = this.getConfluenceForSymbol(sym).getSnapshot(sym);
+      if (!snap || !snap.consensusMet) return;
+      const side =
+        snap.recommendedAction === 'BUY' || snap.recommendedAction === 'STRONG_BUY'
+          ? 'BUY'
+          : snap.recommendedAction === 'SELL' || snap.recommendedAction === 'STRONG_SELL'
+            ? 'SELL'
+            : null;
+      if (!side) return;
+      const nowMs = Date.now();
+      const key = `${sym}:${gateReason}`;
+      if (nowMs - (this.lastGateBlockLogAt.get(key) ?? 0) < 60_000) return;
+      this.lastGateBlockLogAt.set(key, nowMs);
+      this.gateBlocksRepo.insert({
+        source: 'LIVE',
+        symbol: sym,
+        side,
+        score: snap.compositeScore ?? 0,
+        gate_reason: gateReason,
+        blocking_symbols: blockingSymbols,
+        price: markPrice,
+        timestamp: nowMs,
+      });
+    } catch {
+      // Non-fatal telemetry write
+    }
+  }
+
   public async onTick(symbol: string, markPrice: number): Promise<void> {
     const sym = symbol.toUpperCase().trim();
     this.evaluateCooldownExpiry();
 
     if (!this.config.enabled) return;
-    if (this.isCooldownActive()) return;
+    if (this.isCooldownActive()) {
+      this.tryRecordGateBlock(sym, markPrice, 'COOLDOWN_ACTIVE');
+      return;
+    }
     if (this.state === 'CLOSING') return;
 
     const prevTradeIdForSym = this.openTradeIds.get(sym);
@@ -742,6 +783,8 @@ export class AutoPilotManager {
 
     // Max concurrent positions cap (3 distinct symbols)
     if (activeTrades.length >= this.maxConcurrentPositions) {
+      const blockers = activeTrades.map((t) => t.symbol).join(',');
+      this.tryRecordGateBlock(sym, markPrice, `LOCKED_BY_${blockers}`, blockers);
       return;
     }
 
@@ -767,6 +810,7 @@ export class AutoPilotManager {
           recentClosed.exit_reason === 'WATCHDOG_STOP_LOSS') &&
         nowMs - recentClosed.closed_at < 300_000
       ) {
+        this.tryRecordGateBlock(sym, markPrice, 'SL_LOCKOUT');
         return;
       }
     } catch {
@@ -774,11 +818,13 @@ export class AutoPilotManager {
     }
     if (activeTrades.length === 0) {
       if (nowMs - this.lastExitTime < 180_000) {
+        this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
         return;
       }
     } else {
       const symLastExit = this.lastExitTimeBySymbol.get(sym) ?? 0;
       if (nowMs - symLastExit < 180_000) {
+        this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
         return;
       }
     }
@@ -860,7 +906,11 @@ export class AutoPilotManager {
 
     // Evaluate Confluence Consensus
     const snapshot = this.getConfluenceForSymbol(sym).getSnapshot(sym);
-    if (!snapshot || !snapshot.consensusMet || snapshot.blockReason) {
+    if (!snapshot || !snapshot.consensusMet) {
+      return;
+    }
+    if (snapshot.blockReason) {
+      this.tryRecordGateBlock(sym, markPrice, snapshot.blockReason);
       return;
     }
 
@@ -874,6 +924,7 @@ export class AutoPilotManager {
     if (!side) return;
 
     if (this.shouldDeferEntryFn?.(sym, snapshot.compositeScore ?? 0)) {
+      this.tryRecordGateBlock(sym, markPrice, 'DEFERRED_TO_PEER');
       return;
     }
 

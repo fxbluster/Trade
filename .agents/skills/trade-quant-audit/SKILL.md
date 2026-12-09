@@ -41,7 +41,7 @@ Bütün analizlər **yalnız TradeOS-v2** üzərindən aparılır. Sistem hazır
   * Bazar & Hesab: `GET /api/state` (balans, aktiv pozisiya, **bütün cütlüklər üzrə `activePositions`**, **birbaşa birja `exchangePositions` + `tracked` bayrağı**, açıq orderlər, indikatorlar, CVD, risk)
   * Canlı şamlar: `GET /api/klines?symbol=SOLUSDT&interval=1m&limit=500` (`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`; `1m`, `5m`, `15m`, `1h` dəstəklənir)
   * Kvant Konfluensiya: `GET /api/confluence?symbol=SOLUSDT`
-  * Gündəlik Audit & Faktorlar: `GET /api/audit/daily?session=all&format=json` (`factor_attribution_summary`, `execution_chase_summary`, `records`) və `GET /api/audit/pillars` (`?symbol=...`)
+  * Gündəlik Audit & Faktorlar: `GET /api/audit/daily?session=all&format=json` (`factor_attribution_summary`, `execution_chase_summary`, `records`), `GET /api/audit/blocks?sinceMs=...&source=...` (həm `LIVE`, həm də kölgə variantları üzrə `LOCKED_BY_<COIN>` / `ANTI_IMPULSE_SELL_BLOCKED` / `WAIT_SLOT1_PROTECTED` kimi bloklanma eventləri) və `GET /api/audit/pillars` (`?symbol=...`)
   * Kölgə Yarışı & Recorder: `GET /api/shadow/leaderboard` (nəticələr + `rejectionCounts`), `GET /api/shadow/trades?variantId=...&limit=100` (`pillars_json`, `factor_telemetry_json`, `sizing_breakdown_json`), `GET /api/recorder/status`
   * Jurnal & PnL: `GET /api/journal?limit=200` (API maksimum `200` qaytarır; daha çox üçün `offset` istifadə et; xalis PnL = `realized_pnl - fees_usd`) və `GET /api/pnl/summary`
   * Prop-Firm ($50K Upcomers): `GET /api/propfirm/status`
@@ -72,9 +72,10 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
    * Əvvəlcə `apps/web/src/components/TradeJournalPanel.tsx` (`STRATEGY_MILESTONES`) və ya `git log` üzərindən hazırkı canlı versiyanın (`v2.6`, `v2.X`) deploy `timestampMs`-ni götür.
    * `/api/journal?limit=200` (daha çox üçün `offset` istifadə et) cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Xalis PnL-i `realized_pnl - fees_usd` kimi hesabla. Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma.
    * Aktiv versiyanın (Delta rejimində — checkpoint-dən sonrakı) **bütün** qapalı əməliyyatları üzrə `count`, `W/L`, `WR`, `PF`, `Brüt`, `Komissiya`, `Xalis PnL`, `Max DD` (real & `$50K`), `Ort. Qazanc / Zərər`, **Coinlər üzrə**, **İstiqamət (`BUY/SELL`) üzrə** və **`exit_reason` üzrə** tam cədvəl çıxar.
-2. **Bazar Həqiqəti vs Model Reaksiyası (48 Saatlıq Qaçırılan Dalğalar):**
-   * Son `48 saat` (`192 × 15m` şam, `/api/klines?symbol=...&interval=15m&limit=192`) ərzində **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** üzrə bütün **`1h >= 1.5%`** dalğaları çıxar.
-   * Hər dalğanı aktiv versiyanın açıq mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və dəqiq sayını göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.
+2. **Bazar Həqiqəti vs Model Reaksiyası (Qaçırılan Dalğalar + Trendlər):**
+   * Audit pəncərəsində (`15m` şamlar, `/api/klines?symbol=...&interval=15m&limit=192`) **`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`** üzrə həm **`1h >= 1.5%`** (4 şam), həm də **`4h >= 2.5%`** (16 şam) trend dalğalarını çıxar.
+   * Hər dalğanı həm canlı aktiv versiyanın, həm də aktiv Kölgə variantlarının mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.
+   * `GET /api/audit/blocks?sinceMs=...` cavabı ilə kəsişdirərək qaçırılan dalğaların başlanğıcında hansı coinlərin `>= threshold` siqnal verib hansı səbəblə (`LOCKED_BY_<COIN>`, `WAIT_SLOT1_PROTECTED`, `ANTI_IMPULSE_SELL_BLOCKED` və s.) bloklandığını dəqiq göstər.
    * `audit/daily` içindən `sub_threshold_impulses`, `blocked_setups` və bütün `FAILED` / `ABORTED` Maker Chase əməliyyatlarını çıxar.
    * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `type: "deploy"`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `COUNTER_IMPULSE`, `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
 3. **Kvant Faktorları, Sütunlar və Kölgə Yarışı Telemetriyası:**

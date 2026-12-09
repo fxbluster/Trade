@@ -46,6 +46,7 @@ import { scanMarket } from '../quant/scanner.js';
 import { promptGeminiMentor } from '../services/geminiClient.js';
 import type { MarketRecorderService } from '../services/marketRecorderService.js';
 import type { ShadowArenaService } from '../services/shadowArenaService.js';
+import type { GateBlocksRepo } from '../db/sqlite.js';
 import {
   validateHost,
   validateOrigin,
@@ -87,6 +88,7 @@ export interface AppContext {
   propFirmRiskGuard?: PropFirmRiskGuard;
   marketRecorder?: MarketRecorderService;
   shadowArenaService?: ShadowArenaService;
+  gateBlocksRepo?: GateBlocksRepo;
   getPropFirmWalletBalance?: () => number;
   activeSymbol?: string;
   getActiveSymbol?: () => string;
@@ -983,6 +985,23 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         : null,
       shadowVariants: shadowConfigs,
     });
+  });
+
+  // 22c. GET /api/audit/blocks — Throttled gate block events (LIVE + Shadow Arena parity)
+  app.get('/api/audit/blocks', (req: Request, res: Response) => {
+    if (!ctx.gateBlocksRepo) {
+      return sendJson(res, 503, { error: 'GateBlocksRepo not initialized' });
+    }
+    const query = (req.query || {}) as Record<string, string>;
+    const sinceMs = query.sinceMs ? Number(query.sinceMs) : undefined;
+    const limit = query.limit ? Number(query.limit) : 200;
+    const events = ctx.gateBlocksRepo.listSince({
+      sinceMs: Number.isFinite(sinceMs) ? sinceMs : undefined,
+      source: query.source?.trim() || undefined,
+      symbol: query.symbol?.trim() || undefined,
+      limit: Number.isFinite(limit) ? limit : 200,
+    });
+    sendJson(res, 200, { events });
   });
 
   // 23. GET /api/pnl/summary — Multi-period PnL performance scorecard (Live, Today, 3D, Weekly)

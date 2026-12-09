@@ -33,6 +33,7 @@ import {
   ExecutionChaseLogsRepo,
   PropFirmRepo,
   ShadowTradesRepo,
+  GateBlocksRepo,
 } from './db/sqlite.js';
 import { DecisionAuditService, computeSpearmanIC } from './services/decisionAuditService.js';
 import { PillarAttributionService } from './services/pillarAttributionService.js';
@@ -125,7 +126,13 @@ export async function bootstrapServer(): Promise<{
   const executionChaseLogsRepo = new ExecutionChaseLogsRepo(db);
   const propFirmRepo = new PropFirmRepo(db);
   const shadowTradesRepo = new ShadowTradesRepo(db);
-  const shadowArenaService = new ShadowArenaService(shadowTradesRepo);
+  const gateBlocksRepo = new GateBlocksRepo(db);
+  const shadowArenaService = new ShadowArenaService(
+    shadowTradesRepo,
+    undefined,
+    process.env.SHADOW_ARENA_ENABLED !== 'false',
+    gateBlocksRepo
+  );
   let wsHub: WsHub | null = null;
   const alertNotifier = new AlertNotifier();
   const propFirmRiskGuard = new PropFirmRiskGuard(propFirmRepo, {}, (st) =>
@@ -1077,6 +1084,7 @@ export async function bootstrapServer(): Promise<{
     getConfluenceSnapshot: (sym) => symbolQuantRegistry.getLatestSnapshot(sym),
     getCvdSnapshot: (sym) => symbolQuantRegistry.get(sym)?.cvdEngine.getSnapshot() ?? null,
     getConfluenceEngine: (sym) => symbolQuantRegistry.get(sym)?.confluenceEngine,
+    gateBlocksRepo,
     watchlistSymbols,
     autoPilotManager,
     marketRecorder,

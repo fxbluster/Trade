@@ -11,7 +11,7 @@ import type {
   TradeRecord,
   TradeSide,
 } from '@tradeos/shared';
-import type { ShadowTradesRepo } from '../db/sqlite.js';
+import type { ShadowTradesRepo, GateBlocksRepo } from '../db/sqlite.js';
 import { computeSlTpLevels } from '../quant/slTpGeometry.js';
 
 function computeNetStats(netList: number[]): { profitFactor: number; maxDrawdownUsd: number } {
@@ -208,11 +208,13 @@ export function evaluateShadowSignalOverrides(
 export class ShadowArenaService {
   private readonly variants = new Map<string, VariantRuntimeState>();
   private readonly enabled: boolean;
+  private readonly lastGateBlockLogAt = new Map<string, number>();
 
   constructor(
     private readonly repo: ShadowTradesRepo,
     presets: ShadowVariantConfig[] = DEFAULT_SHADOW_VARIANTS,
-    enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false'
+    enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false',
+    private readonly gateBlocksRepo?: GateBlocksRepo
   ) {
     this.enabled = enabled;
     this.initializeVariants(presets.slice(0, 5));
@@ -296,8 +298,35 @@ export class ShadowArenaService {
     }
   }
 
-  private recordRejection(state: VariantRuntimeState, reason: string): void {
+  private recordRejection(
+    state: VariantRuntimeState,
+    reason: string,
+    sym: string,
+    side: TradeSide,
+    score: number,
+    markPrice: number,
+    nowMs: number
+  ): void {
     state.rejectionCounts.set(reason, (state.rejectionCounts.get(reason) ?? 0) + 1);
+    if (!this.gateBlocksRepo) return;
+    const key = `${state.config.id}:${sym}:${reason}`;
+    if (nowMs - (this.lastGateBlockLogAt.get(key) ?? 0) < 60_000) return;
+    this.lastGateBlockLogAt.set(key, nowMs);
+    try {
+      const blockers = Array.from(state.openPositions.keys()).join(',') || null;
+      this.gateBlocksRepo.insert({
+        source: state.config.id,
+        symbol: sym,
+        side,
+        score,
+        gate_reason: reason,
+        blocking_symbols: blockers,
+        price: markPrice,
+        timestamp: nowMs,
+      });
+    } catch {
+      // Non-fatal telemetry write
+    }
   }
 
   private evaluateEntry(
@@ -311,40 +340,41 @@ export class ShadowArenaService {
     const cfg = state.config;
     const { eligible, side, score, blockReason } = evaluateShadowSignalOverrides(ctx, cfg);
     if (!eligible || !side) {
-      if (side && blockReason) this.recordRejection(state, blockReason);
+      if (side && blockReason) this.recordRejection(state, blockReason, sym, side, score, markPrice, nowMs);
       return;
     }
 
     if (state.openPositions.size >= cfg.maxConcurrentPositions) {
-      this.recordRejection(state, 'SLOT_FULL');
+      const blockers = Array.from(state.openPositions.keys()).join(',');
+      this.recordRejection(state, blockers ? `LOCKED_BY_${blockers}` : 'SLOT_FULL', sym, side, score, markPrice, nowMs);
       return;
     }
     if (nowMs < state.cooldownUntil) {
-      this.recordRejection(state, 'COOLDOWN_ACTIVE');
+      this.recordRejection(state, 'COOLDOWN_ACTIVE', sym, side, score, markPrice, nowMs);
       return;
     }
 
     const symLastSl = state.lastSlCloseAtBySym.get(sym) ?? 0;
     if (nowMs - symLastSl < SL_LOCKOUT_MS) {
-      this.recordRejection(state, 'SL_LOCKOUT');
+      this.recordRejection(state, 'SL_LOCKOUT', sym, side, score, markPrice, nowMs);
       return;
     }
 
     if (state.openPositions.size === 0) {
       if (nowMs - state.lastCloseAt < REENTRY_LOCKOUT_MS) {
-        this.recordRejection(state, 'REENTRY_LOCKOUT');
+        this.recordRejection(state, 'REENTRY_LOCKOUT', sym, side, score, markPrice, nowMs);
         return;
       }
     } else {
       const symLastClose = state.lastSlCloseAtBySym.get(`${sym}:any`) ?? 0;
       if (nowMs - symLastClose < REENTRY_LOCKOUT_MS) {
-        this.recordRejection(state, 'REENTRY_LOCKOUT');
+        this.recordRejection(state, 'REENTRY_LOCKOUT', sym, side, score, markPrice, nowMs);
         return;
       }
     }
 
     if (ctx.shouldDeferEntry?.(sym, score)) {
-      this.recordRejection(state, 'DEFERRED_TO_PEER');
+      this.recordRejection(state, 'DEFERRED_TO_PEER', sym, side, score, markPrice, nowMs);
       return;
     }
 
@@ -354,28 +384,28 @@ export class ShadowArenaService {
     if (activeCount === 1) {
       const slot2MinScore = cfg.slot2MinScore ?? Math.max(cfg.consensusThreshold + 12, 72);
       if (score < slot2MinScore) {
-        this.recordRejection(state, 'SLOT2_SCORE');
+        this.recordRejection(state, 'SLOT2_SCORE', sym, side, score, markPrice, nowMs);
         return;
       }
       const hasProtected = Array.from(state.openPositions.values()).some(
         (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
       );
       if (cfg.requireProtectedForSlot2 && !hasProtected) {
-        this.recordRejection(state, 'WAIT_SLOT1_PROTECTED');
+        this.recordRejection(state, 'WAIT_SLOT1_PROTECTED', sym, side, score, markPrice, nowMs);
         return;
       }
       slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
     } else if (activeCount === 2) {
       const slot3MinScore = Math.max(cfg.consensusThreshold + 20, 80);
       if (score < slot3MinScore) {
-        this.recordRejection(state, 'SLOT3_SCORE');
+        this.recordRejection(state, 'SLOT3_SCORE', sym, side, score, markPrice, nowMs);
         return;
       }
       const hasProtected = Array.from(state.openPositions.values()).some(
         (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1
       );
       if (!hasProtected) {
-        this.recordRejection(state, 'WAIT_SLOT3_PROTECTED');
+        this.recordRejection(state, 'WAIT_SLOT3_PROTECTED', sym, side, score, markPrice, nowMs);
         return;
       }
       slotMarginMultiplier = 0.35;

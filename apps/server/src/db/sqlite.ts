@@ -400,6 +400,7 @@ export function ensureShadowArenaSchema(db: DatabaseSync): void {
 export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now()): void {
   const cutoff12h = nowMs - 12 * 3600_000;
   const cutoff3d = nowMs - 3 * 24 * 3600_000;
+  const cutoff7d = nowMs - 7 * 24 * 3600_000;
   const cutoff30d = nowMs - 30 * 24 * 3600_000;
 
   const customDeletes: Array<{ sql: string; args: (string | number)[] }> = [
@@ -415,6 +416,7 @@ export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now(
     },
     { sql: 'DELETE FROM decision_logs WHERE trade_id IS NULL AND timestamp < ?', args: [cutoff3d] },
     { sql: 'DELETE FROM decision_logs WHERE trade_id IS NOT NULL AND timestamp < ?', args: [cutoff30d] },
+    { sql: 'DELETE FROM gate_block_events WHERE timestamp < ?', args: [cutoff7d] },
     { sql: 'DELETE FROM execution_chase_logs WHERE created_at < ?', args: [cutoff30d] },
     { sql: 'DELETE FROM audit_log WHERE created_at < ?', args: [cutoff30d] },
     { sql: "DELETE FROM shadow_trades WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at < ?", args: [cutoff30d] },
@@ -2716,6 +2718,69 @@ export class ShadowTradesRepo {
         `)
         .run(resetAtMs, resetAtMs);
     });
+  }
+}
+
+export interface GateBlockEventRow {
+  id?: number;
+  source: string;
+  symbol: string;
+  side: string;
+  score: number;
+  gate_reason: string;
+  blocking_symbols: string | null;
+  price: number;
+  timestamp: number;
+}
+
+export class GateBlocksRepo {
+  constructor(private db: DatabaseSync) {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS gate_block_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        side TEXT NOT NULL,
+        score REAL NOT NULL,
+        gate_reason TEXT NOT NULL,
+        blocking_symbols TEXT,
+        price REAL NOT NULL,
+        timestamp INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gate_blocks_ts ON gate_block_events(timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_gate_blocks_source ON gate_block_events(source, timestamp DESC);
+    `);
+  }
+
+  public insert(row: GateBlockEventRow): void {
+    this.db
+      .prepare(`
+        INSERT INTO gate_block_events (source, symbol, side, score, gate_reason, blocking_symbols, price, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(row.source, row.symbol, row.side, row.score, row.gate_reason, row.blocking_symbols ?? null, row.price, row.timestamp);
+  }
+
+  public listSince(opts: { sinceMs?: number; source?: string; symbol?: string; limit?: number } = {}): GateBlockEventRow[] {
+    const clauses: string[] = [];
+    const args: (string | number)[] = [];
+    if (opts.sinceMs !== undefined) {
+      clauses.push('timestamp >= ?');
+      args.push(opts.sinceMs);
+    }
+    if (opts.source) {
+      clauses.push('source = ?');
+      args.push(opts.source);
+    }
+    if (opts.symbol) {
+      clauses.push('symbol = ?');
+      args.push(opts.symbol.toUpperCase());
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(500, opts.limit ?? 200));
+    return this.db
+      .prepare(`SELECT * FROM gate_block_events ${where} ORDER BY timestamp DESC LIMIT ?`)
+      .all(...args, limit) as unknown as GateBlockEventRow[];
   }
 }
 

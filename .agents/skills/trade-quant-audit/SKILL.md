@@ -41,7 +41,7 @@ Bütün analizlər **yalnız TradeOS-v2** üzərindən aparılır. Sistem hazır
   * Bazar & Hesab: `GET /api/state` (balans, aktiv pozisiya, **bütün cütlüklər üzrə `activePositions`**, **birbaşa birja `exchangePositions` + `tracked` bayrağı**, açıq orderlər, indikatorlar, CVD, risk)
   * Canlı şamlar: `GET /api/klines?symbol=SOLUSDT&interval=1m&limit=500` (`SOLUSDT`, `BTCUSDT`, `ETHUSDT`, `XRPUSDT`; `1m`, `5m`, `15m`, `1h` dəstəklənir)
   * Kvant Konfluensiya: `GET /api/confluence?symbol=SOLUSDT`
-  * Gündəlik Audit & Faktorlar: `GET /api/audit/daily?session=all&format=json` (`factor_attribution_summary`, `execution_chase_summary`, `records`), `GET /api/audit/blocks?sinceMs=...&source=...` (həm `LIVE`, həm də kölgə variantları üzrə `LOCKED_BY_<COIN>` / `ANTI_IMPULSE_SELL_BLOCKED` / `WAIT_SLOT1_PROTECTED` kimi bloklanma eventləri) və `GET /api/audit/pillars` (`?symbol=...`)
+  * Gündəlik Audit & Faktorlar: `GET /api/audit/daily?session=all&format=json` (`factor_attribution_summary`, `execution_chase_summary`, `records`) və `GET /api/audit/blocks?sinceMs=...&source=...` (həm `LIVE`, həm də kölgə variantları üzrə `LOCKED_BY_<COIN>` / `ANTI_IMPULSE_SELL_BLOCKED` / `WAIT_SLOT1_PROTECTED` kimi bloklanma eventləri)
   * Kölgə Yarışı & Recorder: `GET /api/shadow/leaderboard` (nəticələr + `rejectionCounts`), `GET /api/shadow/trades?variantId=...&limit=100` (`pillars_json`, `factor_telemetry_json`, `sizing_breakdown_json`), `GET /api/recorder/status`
   * Jurnal & PnL: `GET /api/journal?limit=200` (API maksimum `200` qaytarır; daha çox üçün `offset` istifadə et; xalis PnL = `realized_pnl - fees_usd`) və `GET /api/pnl/summary`
   * Prop-Firm ($50K Upcomers): `GET /api/propfirm/status`
@@ -67,7 +67,7 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
 1. **Aktiv Versiya İzolyasiyası və Delta / Checkpoint Rejimi (`Active Version Only` + `Qalan Yerdən Davam`):**
    * Əvvəlcə `.agents/quant-memory/AUDIT_CHECKPOINT.json` faylını yoxla. Əgər mövcuddursa və istifadəçi açıq şəkildə `tam sıfırdan` istəməyibsə, **Delta Rejimi** ilə işlə:
      - `v2.X` aktiv versiyasının başlanğıcından (`STRATEGY_MILESTONES`) bəri olan **ümumi yekunu** qısa 1 sətirlik baza kimi göstər (köhnə əməliyyatları yenidən tək-tək təftiş etmə!).
-     - Bütün dərin təftişi (cədvəllər, tək-tək zərər analizi, dalğa kəsişdirməsi, loq skanı) **YALNIZ `lastAuditedTs`-dən sonrakı (`opened_at > lastAuditedTs` və ya `closed_at > lastAuditedTs`) yeni əməliyyatlar və zaman pəncərəsi** üzərində apar.
+     - Bütün dərin təftişi (cədvəllər, tək-tək zərər analizi, dalğa kəsişdirməsi, loq skanı) **YALNIZ `lastAuditedTs`-dən sonra bağlanan (`closed_at > lastAuditedTs`) və ya yeni açılan (`opened_at > lastAuditedTs`) əməliyyatlar və zaman pəncərəsi** üzərində apar (`lastAuditedTradeId`-ni təkrarlanmanın qarşısını almaq üçün istinad kimi saxla).
      - Audit bitəndə yeni son `lastAuditedTs`, `lastAuditedTradeId` və qısa xülasəni `.agents/quant-memory/AUDIT_CHECKPOINT.json` faylına yaz ki, növbəti audit də qaldığı yerdən davam etsin.
    * Əvvəlcə `apps/web/src/components/TradeJournalPanel.tsx` (`STRATEGY_MILESTONES`) və ya `git log` üzərindən hazırkı canlı versiyanın (`v2.6`, `v2.X`) deploy `timestampMs`-ni götür.
    * `/api/journal?limit=200` (daha çox üçün `offset` istifadə et) cavabını **saf aktiv versiya** üzrə filtrlə (`opened_at >= activeVersionTimestampMs`). Xalis PnL-i `realized_pnl - fees_usd` kimi hesabla. Köhnə versiyaların (`v2.3/v2.4/v2.5`) zərərlərini aktiv versiyanın nəticəsinə qarışdırma.
@@ -77,10 +77,10 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
    * Hər dalğanı həm canlı aktiv versiyanın, həm də aktiv Kölgə variantlarının mövqe intervalları (`opened_at .. closed_at`) ilə kəsişdir və göstər: neçəsi **`LOCKED_BY_<COIN>`** (`1-slot` kilidi), neçəsi **`IDLE_MISSED`** (boşda ikən qaçırılan), neçəsi **`IN_<COIN>`** (tutulan) olub.
    * `GET /api/audit/blocks?sinceMs=...` cavabı ilə kəsişdirərək qaçırılan dalğaların başlanğıcında hansı coinlərin `>= threshold` siqnal verib hansı səbəblə (`LOCKED_BY_<COIN>`, `WAIT_SLOT1_PROTECTED`, `ANTI_IMPULSE_SELL_BLOCKED` və s.) bloklandığını dəqiq göstər.
    * `audit/daily` içindən `sub_threshold_impulses`, `blocked_setups` və bütün `FAILED` / `ABORTED` Maker Chase əməliyyatlarını çıxar.
-   * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `type: "deploy"`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `COUNTER_IMPULSE`, `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
+   * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
 3. **Kvant Faktorları, Sütunlar və Kölgə Yarışı Telemetriyası:**
    * `/api/audit/daily?session=all&format=json` içindən `factor_attribution_summary` (`IC`, `IR`, `empiricalHitRate`) və `GET /api/shadow/leaderboard` (variantların `rejectionCounts` daxil) nəticələrini çıxar.
-   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv versiyada (və əsas Kölgə variantlarında) tam `SL` vurmuş və ya `peak_mfe = 0` olan zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` və `/api/shadow/trades?variantId=...&limit=100` içindən tapıb **hər birini tək-tək** yoxla:
+   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv versiyada (və əsas Kölgə variantlarında) tam `SL` vurmuş və ya `peak_mfe <= 0` / yüksək MAE (`worst_price`) olmuş zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` və `/api/shadow/trades?variantId=...&limit=100` içindən tapıb **hər birini tək-tək** yoxla:
      - `pillars_json` ilə `factor_telemetry_json` nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz), `worst_price` (MAE) və `score` dəyərlərini yoxla.
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
 4. **Birja İcrası, Komissiya İtkisi və Qoruma Mexanizmləri:**
@@ -118,4 +118,4 @@ Analizin sonunda istifadəçiyə texniki icra üçün bu cür aydın rapor ver:
 * ❌ Koda toxunmaq, fayl redaktə etmək və ya test komandası icra etmək.
 * ❌ "Sistem əladır", "Uğurlu gündür" deyib yalançı optimizm göstərmək.
 * ❌ Rəqəmlər və loqlar olmadan subyektiv fikir yürütmək.
-* ❌ Sistemi sabit 7 sütunla və ya sabit marja ilə süni şəkildə məhdudlaşdırmaq.
+* ❌ Sistemi sabit sütun dəsti ilə və ya sabit marja ilə süni şəkildə məhdudlaşdırmaq.

@@ -460,6 +460,24 @@ export const apiClient = {
     });
   },
 
+  async getAuditBlocks(source?: string, limit: number = 100): Promise<{
+    events: Array<{
+      id: number;
+      source: string;
+      symbol: string;
+      side: string;
+      score: number;
+      gate_reason: string;
+      blocking_symbols: string | null;
+      price: number;
+      timestamp: number;
+    }>;
+  }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (source) params.set('source', source);
+    return request(`/api/audit/blocks?${params.toString()}`);
+  },
+
   async getPillarScorecard(
     symbol: string = 'SOLUSDT',
     horizon: TrajectoryHorizon = '15m'

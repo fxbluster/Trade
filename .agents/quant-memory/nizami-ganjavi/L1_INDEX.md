@@ -12,6 +12,7 @@
 | **[v2.5-kronos-parity](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/nizami-ganjavi/albums/v2.5-kronos-parity.md)** | 2026-12-03 | `DEPLOYED` | `PF 1.453 / +$6,914 / 69.3%` | 4 maneə çıxarıldı, `0.35%` (`$175`) risk, `8h` decay; canlıda `+3%` şam içinə `SELL` düşdü | `[KEY: PARITY_1_1, RISK_035, TIME_DECAY_8H, SQUEEZE_TRAP]` |
 | **[v2.6-anti-squeeze](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/nizami-ganjavi/albums/v2.6-anti-squeeze.md)** | 2026-12-04 | `LIVE_ACTIVE` | `PF 1.453 / +$6,837 / 70.0%` | `COUNTER_IMPULSE_GUARD 1.2%` əlavə edildi; `6s PF 1.727`, stres-test `+$3k..+$5.2k` | `[KEY: ANTI_SQUEEZE, MAKER_GTX, ADVERSE_SELECTION, LIVE_V26]` |
 | **[shadow-arena-r1](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/nizami-ganjavi/albums/shadow-arena-r1.md)** | 2026-12-08 | `ROUND_1_RESET` | `Live +$652 / 3-Slot -$492 (19.5s)` | Raund #1 sıfırlandı; şərtsiz `v27_3slot` rədd edildi, `1-slot` yol asılılığı və `10s` paritet qeydə alındı | `[KEY: SHADOW_ARENA, MULTI_SLOT, PATH_DEPENDENCY, RECORDER_10S]` |
+| **[shadow-arena-r2](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/nizami-ganjavi/albums/shadow-arena-r2.md)** | 2026-12-09 | `ROUND_2_ARCHIVED` | `Live +$5 / Anti-Imp +$299 (PF 3.14)` | `v27_be14_nobtc` (-$368) çıxarıldı; `v27_2slot_anti_imp` 1300 əks `SELL`-i bloklayıb `+$416 ETH BUY` tutdu | `[KEY: SHADOW_ARENA, ANTI_IMPULSE_SELL, GATE_BLOCKS, TELEMETRY_30D]` |
 
 ---
 

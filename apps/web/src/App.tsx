@@ -307,7 +307,7 @@ export const App: React.FC = () => {
           {activeWorkspaceView === 'SHADOW_ARENA' && (
             <div
               data-testid="workspace-view-SHADOW_ARENA"
-              className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar"
+              className="flex-1 flex flex-col min-h-0 overflow-hidden"
             >
               <ShadowArenaPanel />
             </div>

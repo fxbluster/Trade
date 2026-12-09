@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Award,
+  BookOpen,
   CandlestickChart,
+  ChevronDown,
+  ChevronUp,
   FlaskConical,
   Pause,
   Percent,
@@ -10,16 +13,20 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  ShieldCheck,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import type {
-  ShadowLeaderboardResponse,
-  ShadowTradeRecord,
-  TradeRecord,
+import {
+  calculateLiquidationPrice,
+  type ShadowLeaderboardResponse,
+  type ShadowTradeRecord,
+  type TradeRecord,
 } from '@tradeos/shared';
 import { apiClient } from '../lib/apiClient';
 import { formatUsd } from '../lib/formatters';
+import { useMarketStore } from '../store/useMarketStore';
+import { ChartCanvas } from './ChartCanvas';
 import { TradeReplayModal } from './TradeReplayModal';
 
 function formatTimeFull(ts: number | null): string {
@@ -33,7 +40,7 @@ function formatTimeFull(ts: number | null): string {
   return `${dd}.${mm}, ${hh}:${min}:${ss}`;
 }
 
-function toReplayTrade(t: ShadowTradeRecord): TradeRecord {
+function toChartTrade(t: ShadowTradeRecord): TradeRecord {
   return {
     id: t.id,
     symbol: t.symbol,
@@ -50,10 +57,12 @@ function toReplayTrade(t: ShadowTradeRecord): TradeRecord {
     initial_stop_loss: t.initial_stop_loss,
     tp1: t.tp1,
     tp2: t.tp2,
-    be_price: null,
+    be_price: t.is_breakeven === 1 ? t.stop_loss : null,
     is_breakeven: t.is_breakeven,
     peak_price: t.peak_price,
     peak_mfe: t.peak_mfe,
+    worst_price: t.worst_price,
+    score: t.score,
     trailing_stop_active: t.trailing_stop_active,
     client_order_id: null,
     client_sl_id: null,
@@ -71,23 +80,47 @@ function toReplayTrade(t: ShadowTradeRecord): TradeRecord {
   };
 }
 
+type ShadowBottomTab = 'POSITION' | 'JOURNAL' | 'UPCOMERS' | 'LOGS';
+
+interface GateBlockEvent {
+  id: number;
+  source: string;
+  symbol: string;
+  side: string;
+  score: number;
+  gate_reason: string;
+  blocking_symbols: string | null;
+  price: number;
+  timestamp: number;
+}
+
 export const ShadowArenaPanel: React.FC = () => {
   const [leaderboard, setLeaderboard] = useState<ShadowLeaderboardResponse | null>(null);
   const [trades, setTrades] = useState<ShadowTradeRecord[]>([]);
-  const [selectedVariantId, setSelectedVariantId] = useState<string>('v26_control');
+  const [blockEvents, setBlockEvents] = useState<GateBlockEvent[]>([]);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('v27_2slot_anti_imp');
+  const [selectedOpenTradeId, setSelectedOpenTradeId] = useState<string | null>(null);
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<ShadowBottomTab>('POSITION');
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const activeSymbol = useMarketStore((s) => s.symbol);
+  const markPrice = useMarketStore((s) => s.markPrice);
+  const setSymbol = useMarketStore((s) => s.setSymbol);
+
   const loadData = useCallback(async () => {
     try {
       setError(null);
-      const [lb, tr] = await Promise.all([
+      const [lb, tr, blk] = await Promise.all([
         apiClient.getShadowLeaderboard(),
         apiClient.getShadowTrades(selectedVariantId || undefined, 100),
+        apiClient.getAuditBlocks(selectedVariantId || undefined, 100).catch(() => ({ events: [] })),
       ]);
       setLeaderboard(lb);
       setTrades(tr.trades);
+      setBlockEvents(blk.events || []);
       if (lb.variants.length > 0 && !lb.variants.some((v) => v.variantId === selectedVariantId)) {
         setSelectedVariantId(lb.variants[0]!.variantId);
       }
@@ -132,6 +165,22 @@ export const ShadowArenaPanel: React.FC = () => {
 
   const openTrades = useMemo(() => trades.filter((t) => t.status !== 'CLOSED'), [trades]);
   const closedTrades = useMemo(() => trades.filter((t) => t.status === 'CLOSED'), [trades]);
+
+  const activeOpenTrade = useMemo(() => {
+    if (openTrades.length === 0) return null;
+    return openTrades.find((t) => t.id === selectedOpenTradeId) ?? openTrades[0]!;
+  }, [openTrades, selectedOpenTradeId]);
+
+  useEffect(() => {
+    if (activeOpenTrade && activeOpenTrade.symbol.toUpperCase() !== activeSymbol.toUpperCase()) {
+      setSymbol(activeOpenTrade.symbol);
+    }
+  }, [activeOpenTrade, activeSymbol, setSymbol]);
+
+  const chartOverridePosition = useMemo(
+    () => (activeOpenTrade ? toChartTrade(activeOpenTrade) : null),
+    [activeOpenTrade]
+  );
 
   const analytics = useMemo(() => {
     let totalFees = 0;
@@ -196,28 +245,78 @@ export const ShadowArenaPanel: React.FC = () => {
     };
   }, [closedTrades, selectedVariant]);
 
+  const activeLivePrice =
+    activeOpenTrade && markPrice > 0 && activeOpenTrade.symbol.toUpperCase() === activeSymbol.toUpperCase()
+      ? markPrice
+      : activeOpenTrade?.entry_price ?? 0;
+
+  const activeFloatingUsd = activeOpenTrade
+    ? activeOpenTrade.partial_realized_pnl_usd +
+      (activeOpenTrade.side === 'BUY'
+        ? (activeLivePrice - activeOpenTrade.entry_price) * activeOpenTrade.remaining_qty
+        : (activeOpenTrade.entry_price - activeLivePrice) * activeOpenTrade.remaining_qty) -
+      activeOpenTrade.fees_usd
+    : 0;
+  const activeMarginUsd = activeOpenTrade ? (activeOpenTrade.entry_price * activeOpenTrade.qty) / 10 : 0;
+  const activeRoePct = activeMarginUsd > 0 ? (activeFloatingUsd / activeMarginUsd) * 100 : 0;
+  const activeLiqPrice = activeOpenTrade
+    ? calculateLiquidationPrice(activeOpenTrade.side, activeOpenTrade.entry_price, 10)
+    : 0;
+
   return (
-    <div className="space-y-2.5 text-xs">
-      {/* 1. Top Arena Leaderboard Strip */}
-      <div className="bg-[#080c14] border border-[#151d2c] rounded-lg p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#151d2c] pb-2">
-          <div className="flex items-center gap-2">
+    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
+      {/* 1. Compact Header with Variant Dropdown & Collapsible Leaderboard */}
+      <div className="bg-[#080c14] border border-[#151d2c] rounded-lg px-3 py-2 flex-shrink-0 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <FlaskConical className="w-4 h-4 text-[#00bcd4]" />
-            <span className="font-bold text-[#e6edf3] text-sm">
-              Live Shadow Arena — Kölgə Yarışı
-            </span>
-            {leaderboard && (
-              <span className="text-[11px] text-[#7d8590] tabular-nums">
-                Başlanğıc: {formatTimeFull(leaderboard.startedAt)}
-              </span>
+            <span className="font-bold text-[#e6edf3]">Kölgə Yarışı</span>
+
+            <select
+              value={selectedVariant?.variantId ?? selectedVariantId}
+              onChange={(e) => {
+                setSelectedVariantId(e.target.value);
+                setSelectedOpenTradeId(null);
+              }}
+              className="bg-[#0e1420] border border-[#2962ff]/50 text-[#e6edf3] rounded px-2.5 py-1 text-xs font-semibold focus:outline-none focus:border-[#2962ff]"
+            >
+              {(leaderboard?.variants ?? []).map((v) => (
+                <option key={v.variantId} value={v.variantId}>
+                  {v.name} ({v.trades} tr · {v.winRate.toFixed(0)}% WR · PF {v.profitFactor.toFixed(2)} · {formatUsd(v.netPnlUsd, true)})
+                </option>
+              ))}
+            </select>
+
+            {selectedVariant && (
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
+                <span className={selectedVariant.netPnlUsd >= 0 ? 'text-[#0ecb81] font-bold' : 'text-[#f6465d] font-bold'}>
+                  {formatUsd(selectedVariant.netPnlUsd, true)}
+                </span>
+                <span className="text-[#7d8590]">|</span>
+                <span className="text-[#e6edf3]">PF {selectedVariant.profitFactor.toFixed(2)}</span>
+                <span className="text-[#7d8590]">|</span>
+                <span className="text-[#7d8590]">Açıq: {selectedVariant.openCount}</span>
+                {selectedVariant.cooldownActive && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/15 text-[#f0b90b] font-bold">COOLDOWN</span>
+                )}
+              </div>
             )}
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsLeaderboardOpen((v) => !v)}
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#151d2c] bg-[#0e1420] text-[#00bcd4] hover:border-[#00bcd4]/50"
+            >
+              {isLeaderboardOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              <span>{isLeaderboardOpen ? 'Cədvəli Yığ' : 'Bütün Variantlar'}</span>
+            </button>
             <button
               type="button"
               onClick={() => void loadData()}
               disabled={loading}
-              className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3] hover:border-[#2962ff]"
+              className="flex items-center gap-1 px-2 py-1 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3] hover:border-[#2962ff]"
             >
               <RefreshCw className="w-3 h-3" />
               <span>Yenilə</span>
@@ -226,362 +325,299 @@ export const ShadowArenaPanel: React.FC = () => {
               type="button"
               onClick={() => void handleReset()}
               disabled={loading}
-              className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d] hover:bg-[#f6465d]/20"
+              className="flex items-center gap-1 px-2 py-1 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d] hover:bg-[#f6465d]/20"
             >
               <RotateCcw className="w-3 h-3" />
-              <span>Yarışı Sıfırla</span>
+              <span>Sıfırla</span>
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="px-3 py-2 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d]">
+          <div className="px-3 py-1.5 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d]">
             {error}
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse tabular-nums">
-            <thead>
-              <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
-                <th className="py-1.5 px-2">Variant</th>
-                <th className="py-1.5 px-2">Status</th>
-                <th className="py-1.5 px-2 text-right">Əməliyyat</th>
-                <th className="py-1.5 px-2 text-right">Q / Z</th>
-                <th className="py-1.5 px-2 text-right">Win Rate</th>
-                <th className="py-1.5 px-2 text-right">PF</th>
-                <th className="py-1.5 px-2 text-right">Max DD</th>
-                <th className="py-1.5 px-2 text-right">Xalis PnL</th>
-                <th className="py-1.5 px-2 text-right">Açıq</th>
-                <th className="py-1.5 px-2 text-right">İdarə</th>
-              </tr>
-            </thead>
-            <tbody>
-              {baseline && (
-                <tr className="border-b border-[#151d2c] bg-[#0e1420]/80 font-semibold">
-                  <td className="py-1.5 px-2 text-[#f0b90b]">
-                    {baseline.label} ({baseline.brokerMode})
-                  </td>
-                  <td className="py-1.5 px-2 text-[#0ecb81]">CANLI</td>
-                  <td className="py-1.5 px-2 text-right text-[#e6edf3]">{baseline.trades}</td>
-                  <td className="py-1.5 px-2 text-right text-[#e6edf3]">
-                    {baseline.wins} / {baseline.losses}
-                  </td>
-                  <td className="py-1.5 px-2 text-right text-[#e6edf3]">{baseline.winRate.toFixed(1)}%</td>
-                  <td className="py-1.5 px-2 text-right text-[#e6edf3]">{baseline.profitFactor.toFixed(2)}</td>
-                  <td className="py-1.5 px-2 text-right text-[#f6465d]">
-                    -{formatUsd(baseline.maxDrawdownUsd)}
-                  </td>
-                  <td
-                    className={`py-1.5 px-2 text-right ${
-                      baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                    }`}
-                  >
-                    {formatUsd(baseline.netPnlUsd, true)}
-                  </td>
-                  <td className="py-1.5 px-2 text-right text-[#e6edf3]">{baseline.openCount}</td>
-                  <td className="py-1.5 px-2 text-right text-[#7d8590]">—</td>
+        {/* Collapsible Leaderboard Drawer */}
+        {isLeaderboardOpen && (
+          <div className="overflow-x-auto pt-1 border-t border-[#151d2c]">
+            <div className="flex items-center justify-between text-[11px] text-[#7d8590] mb-1">
+              <span>{selectedVariant?.description}</span>
+              {leaderboard && <span>Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
+            </div>
+            <table className="w-full text-left border-collapse tabular-nums">
+              <thead>
+                <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
+                  <th className="py-1 px-2">Variant</th>
+                  <th className="py-1 px-2">Status</th>
+                  <th className="py-1 px-2 text-right">Əməliyyat</th>
+                  <th className="py-1 px-2 text-right">Q / Z</th>
+                  <th className="py-1 px-2 text-right">WR</th>
+                  <th className="py-1 px-2 text-right">PF</th>
+                  <th className="py-1 px-2 text-right">Max DD</th>
+                  <th className="py-1 px-2 text-right">Xalis PnL</th>
+                  <th className="py-1 px-2 text-right">Açıq</th>
+                  <th className="py-1 px-2 text-right">İdarə</th>
                 </tr>
-              )}
-
-              {(leaderboard?.variants ?? []).map((v) => {
-                const isSelected = selectedVariantId === v.variantId;
-                return (
-                  <tr
-                    key={v.variantId}
-                    onClick={() => setSelectedVariantId(v.variantId)}
-                    className={`border-b border-[#151d2c] cursor-pointer transition-colors ${
-                      isSelected ? 'bg-[#151d2c] ring-1 ring-inset ring-[#2962ff]/50' : 'hover:bg-[#0e1420]/50'
-                    }`}
-                  >
-                    <td className="py-1.5 px-2">
-                      <div className="font-semibold text-[#e6edf3] flex items-center gap-1.5">
-                        <span>{v.name}</span>
-                        {isSelected && (
-                          <span className="px-1.5 py-0.2 rounded text-[9px] bg-[#2962ff]/20 text-[#2962ff] border border-[#2962ff]/40">
-                            SEÇİLİB
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-[#7d8590]">{v.description}</div>
+              </thead>
+              <tbody>
+                {baseline && (
+                  <tr className="border-b border-[#151d2c] bg-[#0e1420]/80 font-semibold">
+                    <td className="py-1 px-2 text-[#f0b90b]">{baseline.label}</td>
+                    <td className="py-1 px-2 text-[#0ecb81]">CANLI</td>
+                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.trades}</td>
+                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.wins} / {baseline.losses}</td>
+                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.winRate.toFixed(1)}%</td>
+                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.profitFactor.toFixed(2)}</td>
+                    <td className="py-1 px-2 text-right text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</td>
+                    <td className={`py-1 px-2 text-right ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                      {formatUsd(baseline.netPnlUsd, true)}
                     </td>
-                    <td className="py-1.5 px-2">
-                      {!v.enabled ? (
-                        <span className="text-[#7d8590]">PAUSED</span>
-                      ) : v.cooldownActive ? (
-                        <span className="text-[#f0b90b]">COOLDOWN</span>
-                      ) : (
-                        <span className="text-[#0ecb81]">AKTİV</span>
-                      )}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-[#e6edf3]">{v.trades}</td>
-                    <td className="py-1.5 px-2 text-right text-[#e6edf3]">
-                      {v.wins} / {v.losses}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-[#e6edf3]">{v.winRate.toFixed(1)}%</td>
-                    <td className="py-1.5 px-2 text-right text-[#e6edf3]">{v.profitFactor.toFixed(2)}</td>
-                    <td className="py-1.5 px-2 text-right text-[#f6465d]">-{formatUsd(v.maxDrawdownUsd)}</td>
-                    <td
-                      className={`py-1.5 px-2 text-right font-semibold ${
-                        v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
+                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.openCount}</td>
+                    <td className="py-1 px-2 text-right text-[#7d8590]">—</td>
+                  </tr>
+                )}
+                {(leaderboard?.variants ?? []).map((v) => {
+                  const isSelected = v.variantId === selectedVariant?.variantId;
+                  return (
+                    <tr
+                      key={v.variantId}
+                      onClick={() => {
+                        setSelectedVariantId(v.variantId);
+                        setSelectedOpenTradeId(null);
+                      }}
+                      className={`border-b border-[#151d2c] cursor-pointer ${
+                        isSelected ? 'bg-[#2962ff]/15' : 'hover:bg-[#0e1420]/60'
                       }`}
                     >
-                      {formatUsd(v.netPnlUsd, true)}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-[#e6edf3]">
-                      {v.openCount}
-                      {v.openCount > 0 && (
-                        <span
-                          className={`ml-1 text-[10px] ${
-                            v.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                          }`}
+                      <td className="py-1 px-2 font-semibold text-[#e6edf3]">
+                        {v.name}
+                        {isSelected && <span className="ml-1.5 text-[10px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff]">SEÇİLİ</span>}
+                      </td>
+                      <td className="py-1 px-2">
+                        {!v.enabled ? (
+                          <span className="text-[#7d8590]">DAYANDI</span>
+                        ) : v.cooldownActive ? (
+                          <span className="text-[#f0b90b]">COOLDOWN</span>
+                        ) : (
+                          <span className="text-[#0ecb81]">AKTİV</span>
+                        )}
+                      </td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.trades}</td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.wins} / {v.losses}</td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.winRate.toFixed(1)}%</td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.profitFactor.toFixed(2)}</td>
+                      <td className="py-1 px-2 text-right text-[#f6465d]">-{formatUsd(v.maxDrawdownUsd)}</td>
+                      <td className={`py-1 px-2 text-right font-semibold ${v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                        {formatUsd(v.netPnlUsd, true)}
+                      </td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.openCount}</td>
+                      <td className="py-1 px-2 text-right" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggle(v.variantId, !v.enabled)}
+                          disabled={loading}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3]"
                         >
-                          ({formatUsd(v.unrealizedPnlUsd, true)})
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-1.5 px-2 text-right" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggle(v.variantId, !v.enabled)}
-                        disabled={loading}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3] hover:border-[#2962ff]"
-                      >
-                        {v.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                        <span>{v.enabled ? 'Dayandır' : 'Başlat'}</span>
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                          {v.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                          <span>{v.enabled ? 'Dayandır' : 'Aktiv et'}</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* 2. Selected Variant Full Dashboard */}
-      {selectedVariant && (
-        <>
-          {/* 2a. Upcomers $50K Simulation HUD */}
-          <div className="bg-[#080c14] border border-[#151d2c] rounded-lg p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-[#f0b90b]" />
-                <span className="font-bold text-[#e6edf3]">
-                  Upcomers $50K Simulyasiya Paneli — {selectedVariant.name}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 tabular-nums">
-                <span className="text-[#7d8590]">Virtual Balans:</span>
-                <span className="font-bold text-[#e6edf3]">{formatUsd(analytics.equity)}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 tabular-nums">
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2.5 space-y-1.5">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-[#7d8590]">Hədəf (+$2,500)</span>
-                  <span className={analytics.totalNet >= 0 ? 'text-[#0ecb81] font-bold' : 'text-[#f6465d] font-bold'}>
-                    {formatUsd(analytics.totalNet, true)} ({analytics.targetProgressPct.toFixed(1)}%)
-                  </span>
-                </div>
-                <div className="w-full h-1.5 bg-[#151d2c] rounded overflow-hidden">
-                  <div
-                    className="h-full bg-[#0ecb81] transition-all"
-                    style={{ width: `${analytics.targetProgressPct}%` }}
-                  />
-                </div>
-                <div className="text-[10px] text-[#7d8590]">
-                  Qalan: {formatUsd(Math.max(0, 2_500 - analytics.totalNet))}
-                </div>
-              </div>
-
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2.5 space-y-1.5">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-[#7d8590]">Gündəlik Zərər Həddi (-$1,250)</span>
-                  <span className="text-[#e6edf3] font-bold">{formatUsd(analytics.dailyNet, true)}</span>
-                </div>
-                <div className="w-full h-1.5 bg-[#151d2c] rounded overflow-hidden">
-                  <div
-                    className="h-full bg-[#2962ff] transition-all"
-                    style={{ width: `${Math.min(100, (analytics.dailyRemaining / 1_250) * 100)}%` }}
-                  />
-                </div>
-                <div className="text-[10px] text-[#7d8590]">
-                  Qalan Haqq: {formatUsd(analytics.dailyRemaining)}
-                </div>
-              </div>
-
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2.5 space-y-1.5">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-[#7d8590]">Maksimum Geriləmə (-$2,500)</span>
-                  <span className="text-[#f6465d] font-bold">-{formatUsd(analytics.maxDdUsd)}</span>
-                </div>
-                <div className="w-full h-1.5 bg-[#151d2c] rounded overflow-hidden">
-                  <div
-                    className="h-full bg-[#0ecb81] transition-all"
-                    style={{ width: `${Math.min(100, (analytics.trailingRemaining / 2_500) * 100)}%` }}
-                  />
-                </div>
-                <div className="text-[10px] text-[#7d8590]">
-                  Qalan Haqq: {formatUsd(analytics.trailingRemaining)}
-                </div>
-              </div>
-            </div>
+      {/* 2. Live Chart Canvas (Identical to Trading View with Shadow Position Lines) */}
+      <div className="flex-[6] min-h-[260px] relative overflow-hidden">
+        <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
+        {openTrades.length > 1 && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 bg-[#080c14]/90 border border-[#151d2c] rounded px-2 py-1">
+            <span className="text-[10px] text-[#7d8590] mr-1">Açıq Slotlar:</span>
+            {openTrades.map((t, idx) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSelectedOpenTradeId(t.id)}
+                className={`px-2 py-0.5 rounded text-[11px] font-mono ${
+                  activeOpenTrade?.id === t.id
+                    ? 'bg-[#2962ff] text-white font-bold'
+                    : 'bg-[#0e1420] text-[#7d8590] hover:text-[#e6edf3]'
+                }`}
+              >
+                #{idx + 1} {t.symbol} {t.side}
+              </button>
+            ))}
           </div>
+        )}
+      </div>
 
-          {/* 2b. 7 Quant Analytics Stat Cards (identical to TradeJournalPanel) */}
-          <div className="bg-[#080c14] border border-[#151d2c] rounded-lg p-3 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-[#e6edf3]">
-                Verified Shadow Journal &amp; Quant Analytics — {selectedVariant.name}
-              </span>
-              <span className="text-[11px] text-[#7d8590]">
-                Xalis PnL = Brüt PnL - Komissiya (2 bps)
-              </span>
-            </div>
+      {/* 3. Bottom Cockpit Panel with Sub-Tabs (Active Position, Closed Journal, Upcomers, Block & Agent Logs) */}
+      <div className="flex-[4] min-h-[240px] flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden">
+        <div className="flex items-center space-x-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('POSITION')}
+            className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+              activeTab === 'POSITION' ? 'bg-[#151d2c] text-[#0ecb81] font-bold' : 'text-[#7d8590] hover:text-[#e6edf3]'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Açıq Mövqe ({openTrades.length})</span>
+            {openTrades.length > 0 && <span className="w-2 h-2 rounded-full bg-[#0ecb81] animate-pulse" />}
+          </button>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 tabular-nums">
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>WIN RATE</span>
-                  <Award className="w-3 h-3 text-[#f0b90b]" />
-                </div>
-                <div className="text-base font-bold text-[#e6edf3] mt-1">
-                  {selectedVariant.winRate.toFixed(1)}%
-                </div>
-              </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('JOURNAL')}
+            className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+              activeTab === 'JOURNAL' ? 'bg-[#151d2c] text-[#e6edf3] font-bold' : 'text-[#7d8590] hover:text-[#e6edf3]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Bağlanmış Əməliyyatlar ({closedTrades.length})</span>
+          </button>
 
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>PROFIT FACTOR</span>
-                  <TrendingUp className="w-3 h-3 text-[#0ecb81]" />
-                </div>
-                <div className="text-base font-bold text-[#e6edf3] mt-1">
-                  {selectedVariant.profitFactor.toFixed(2)}
-                </div>
-              </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('UPCOMERS')}
+            className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+              activeTab === 'UPCOMERS' ? 'bg-[#151d2c] text-[#f0b90b] font-bold' : 'text-[#7d8590] hover:text-[#e6edf3]'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5" />
+            <span>Upcomers $50K</span>
+          </button>
 
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>MAX DRAWDOWN</span>
-                  <TrendingDown className="w-3 h-3 text-[#f6465d]" />
-                </div>
-                <div className="text-sm font-bold text-[#f6465d] mt-1">
-                  {analytics.maxDdPct.toFixed(1)}% (-{formatUsd(analytics.maxDdUsd)})
-                </div>
-              </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('LOGS')}
+            className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+              activeTab === 'LOGS' ? 'bg-[#151d2c] text-[#00bcd4] font-bold' : 'text-[#7d8590] hover:text-[#e6edf3]'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Blok & Agent Loqları ({blockEvents.length})</span>
+          </button>
+        </div>
 
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>KELLY CRITERION</span>
-                  <Percent className="w-3 h-3 text-[#2962ff]" />
-                </div>
-                <div className="text-base font-bold text-[#e6edf3] mt-1">
-                  {analytics.kellyPct.toFixed(1)}%
-                </div>
-              </div>
-
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>TOTAL TRADES</span>
-                  <Shield className="w-3 h-3 text-[#7d8590]" />
-                </div>
-                <div className="text-base font-bold text-[#e6edf3] mt-1">
-                  {closedTrades.length}
-                </div>
-              </div>
-
-              <div className="bg-[#020305] border border-[#f0b90b]/40 rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>ÜMUMİ KOMİSSİYA</span>
-                </div>
-                <div className="text-base font-bold text-[#f0b90b] mt-1">
-                  -{formatUsd(analytics.totalFees)}
-                </div>
-              </div>
-
-              <div className="bg-[#020305] border border-[#151d2c] rounded p-2">
-                <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
-                  <span>XALİS PNL (NET)</span>
-                </div>
-                <div
-                  className={`text-base font-bold mt-1 ${
-                    analytics.totalNet >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                  }`}
-                >
-                  {formatUsd(analytics.totalNet, true)}
-                </div>
-              </div>
-            </div>
-
-            {/* 2c. Open / Partially Closed Positions of Selected Variant */}
-            {openTrades.length > 0 && (
-              <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] font-semibold text-[#00bcd4] flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>Açıq Kölgə Mövqeləri ({openTrades.length})</span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 tabular-nums">
-                  {openTrades.map((ot) => (
-                    <div
-                      key={ot.id}
-                      className="bg-[#020305] border border-[#2962ff]/40 rounded p-2 space-y-1 text-[11px]"
+        <div className="flex-1 overflow-auto p-3">
+          {activeTab === 'POSITION' && (
+            activeOpenTrade ? (
+              <div className="space-y-2.5 font-mono">
+                <div className="flex items-center justify-between border-b border-[#151d2c] pb-2">
+                  <div className="flex items-center space-x-2">
+                    <span className="text-base font-bold text-[#e6edf3]">{activeOpenTrade.symbol}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-xs font-bold flex items-center space-x-1 ${
+                        activeOpenTrade.side === 'BUY' ? 'bg-[#0ecb81]/20 text-[#0ecb81]' : 'bg-[#f6465d]/20 text-[#f6465d]'
+                      }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[#e6edf3]">
-                          {ot.symbol}{' '}
-                          <span className={ot.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
-                            {ot.side}
-                          </span>
-                        </span>
-                        <span className="text-[10px] text-[#7d8590]">
-                          {formatTimeFull(ot.opened_at)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-[#7d8590]">
-                        <span>Giriş: <strong className="text-[#e6edf3]">{ot.entry_price}</strong></span>
-                        <span>SL: <strong className="text-[#f6465d]">{ot.stop_loss}</strong></span>
-                        <span>TP1: <strong className="text-[#0ecb81]">{ot.tp1}</strong></span>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-[#7d8590]">
-                          Qty: {ot.remaining_qty}/{ot.qty} · Skor: {ot.score}
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {ot.is_breakeven === 1 && (
-                            <span className="px-1 rounded bg-[#0ecb81]/20 text-[#0ecb81]">BE</span>
-                          )}
-                          {ot.tp1_hit === 1 && (
-                            <span className="px-1 rounded bg-[#2962ff]/20 text-[#2962ff]">TP1</span>
-                          )}
-                          {ot.trailing_stop_active === 1 && (
-                            <span className="px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b]">TRAIL</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                      {activeOpenTrade.side === 'BUY' ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
+                      <span>{activeOpenTrade.side === 'BUY' ? 'LONG' : 'SHORT'} 10x</span>
+                    </span>
+                    <span className="text-[11px] text-[#7d8590]">Skor: {activeOpenTrade.score}</span>
+                    {activeOpenTrade.is_breakeven === 1 && <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/20 text-[#f0b90b] text-[10px]">BE</span>}
+                    {activeOpenTrade.tp1_hit === 1 && <span className="px-1.5 py-0.5 rounded bg-[#0ecb81]/20 text-[#0ecb81] text-[10px]">TP1</span>}
+                    {activeOpenTrade.trailing_stop_active === 1 && <span className="px-1.5 py-0.5 rounded bg-[#2962ff]/20 text-[#58a6ff] text-[10px]">TRAIL</span>}
+                  </div>
+                  <div className={`text-sm font-bold tabular-nums ${activeFloatingUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                    {activeRoePct >= 0 ? '+' : ''}{activeRoePct.toFixed(2)}% ({formatUsd(activeFloatingUsd, true)})
+                  </div>
                 </div>
-              </div>
-            )}
 
-            {/* 2d. Full Trade Journal Table with Qrafik -> Bax */}
-            {trades.length === 0 ? (
-              <div className="text-[#7d8590] py-6 text-center">
-                Bu variantda hələ əməliyyat yoxdur — canlı siqnal gözlənilir.
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">ENTRY PRICE</div>
+                    <div className="text-[#e6edf3] font-bold mt-0.5">{activeOpenTrade.entry_price}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">MARK PRICE</div>
+                    <div className="text-[#e6edf3] font-bold mt-0.5">{activeLivePrice}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">REMAINING QTY</div>
+                    <div className="text-[#e6edf3] font-bold mt-0.5">{activeOpenTrade.remaining_qty.toFixed(4)}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">MARGIN ALLOCATED</div>
+                    <div className="text-[#e6edf3] font-bold mt-0.5">${activeMarginUsd.toFixed(2)}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">ACTIVE STOP LOSS</div>
+                    <div className="text-[#f6465d] font-bold mt-0.5">{activeOpenTrade.stop_loss}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">TAKE PROFIT 1</div>
+                    <div className="text-[#0ecb81] font-bold mt-0.5">{activeOpenTrade.tp1}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">TAKE PROFIT 2</div>
+                    <div className="text-[#0ecb81] font-bold mt-0.5">{activeOpenTrade.tp2}</div>
+                  </div>
+                  <div className="bg-[#020305] p-2.5 rounded border border-[#151d2c]">
+                    <div className="text-[10px] text-[#7d8590]">LIQUIDATION PRICE</div>
+                    <div className="text-[#7d8590] font-bold mt-0.5">{activeLiqPrice.toFixed(activeOpenTrade.entry_price < 10 ? 4 : 2)}</div>
+                  </div>
+                </div>
               </div>
             ) : (
-              <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
-                <table className="w-full text-left border-collapse tabular-nums text-[11px]">
+              <div className="h-full flex items-center justify-center text-[#7d8590]">
+                {selectedVariant?.name ?? 'Seçilmiş variant'} üçün hazırda açıq kölgə mövqeyi yoxdur.
+              </div>
+            )
+          )}
+
+          {activeTab === 'JOURNAL' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 tabular-nums">
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-2">
+                  <div className="text-[10px] text-[#7d8590] flex justify-between"><span>WIN RATE</span><Award className="w-3 h-3 text-[#f0b90b]" /></div>
+                  <div className="text-sm font-bold text-[#e6edf3]">{(selectedVariant?.winRate ?? 0).toFixed(1)}%</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-2">
+                  <div className="text-[10px] text-[#7d8590] flex justify-between"><span>PROFIT FACTOR</span><TrendingUp className="w-3 h-3 text-[#0ecb81]" /></div>
+                  <div className="text-sm font-bold text-[#e6edf3]">{(selectedVariant?.profitFactor ?? 0).toFixed(2)}</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-2">
+                  <div className="text-[10px] text-[#7d8590] flex justify-between"><span>MAX DRAWDOWN</span><TrendingDown className="w-3 h-3 text-[#f6465d]" /></div>
+                  <div className="text-sm font-bold text-[#f6465d]">{analytics.maxDdPct.toFixed(1)}% (-{formatUsd(analytics.maxDdUsd)})</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-2">
+                  <div className="text-[10px] text-[#7d8590] flex justify-between"><span>KELLY CRITERION</span><Percent className="w-3 h-3 text-[#00bcd4]" /></div>
+                  <div className="text-sm font-bold text-[#e6edf3]">{analytics.kellyPct.toFixed(1)}%</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-2">
+                  <div className="text-[10px] text-[#7d8590] flex justify-between"><span>TOTAL TRADES</span><Shield className="w-3 h-3 text-[#7d8590]" /></div>
+                  <div className="text-sm font-bold text-[#e6edf3]">{closedTrades.length}</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#f0b90b]/40 rounded p-2">
+                  <div className="text-[10px] text-[#7d8590]">ÜMUMİ KOMİSSİYA</div>
+                  <div className="text-sm font-bold text-[#f0b90b]">-{formatUsd(analytics.totalFees)}</div>
+                </div>
+                <div className={`bg-[#0e1420] border rounded p-2 ${analytics.totalNet >= 0 ? 'border-[#0ecb81]/40' : 'border-[#f6465d]/40'}`}>
+                  <div className="text-[10px] text-[#7d8590]">XALİS PNL (NET)</div>
+                  <div className={`text-sm font-bold ${analytics.totalNet >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                    {formatUsd(analytics.totalNet, true)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse tabular-nums">
                   <thead>
-                    <tr className="border-b border-[#151d2c] text-[#7d8590]">
+                    <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
                       <th className="py-1.5 px-2">TIME</th>
                       <th className="py-1.5 px-2">SYMBOL</th>
                       <th className="py-1.5 px-2">SIDE</th>
                       <th className="py-1.5 px-2 text-right">ENTRY</th>
                       <th className="py-1.5 px-2 text-right">EXIT</th>
-                      <th className="py-1.5 px-2 text-right">QTY</th>
+                      <th className="py-1.5 px-2 text-right">SKOR</th>
                       <th className="py-1.5 px-2 text-right">BRÜT PNL</th>
                       <th className="py-1.5 px-2 text-right">KOMİSSİYA</th>
                       <th className="py-1.5 px-2 text-right">XALİS (NET)</th>
@@ -590,73 +626,152 @@ export const ShadowArenaPanel: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {trades.map((t) => {
-                      const net = t.realized_pnl_usd - t.fees_usd;
-                      const isClosed = t.status === 'CLOSED';
-                      return (
-                        <tr key={t.id} className="border-b border-[#151d2c]/60 hover:bg-[#0e1420]/40">
-                          <td className="py-1.5 px-2 text-[#7d8590]">
-                            {formatTimeFull(t.closed_at ?? t.opened_at)}
-                          </td>
-                          <td className="py-1.5 px-2 font-semibold text-[#e6edf3]">{t.symbol}</td>
-                          <td
-                            className={`py-1.5 px-2 font-semibold ${
-                              t.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                            }`}
-                          >
-                            {t.side}
-                          </td>
-                          <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.entry_price}</td>
-                          <td className="py-1.5 px-2 text-right text-[#e6edf3]">
-                            {t.exit_price ?? '—'}
-                          </td>
-                          <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.qty}</td>
-                          <td
-                            className={`py-1.5 px-2 text-right ${
-                              t.realized_pnl_usd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                            }`}
-                          >
-                            {isClosed ? formatUsd(t.realized_pnl_usd, true) : '—'}
-                          </td>
-                          <td className="py-1.5 px-2 text-right text-[#f0b90b]">
-                            -{formatUsd(t.fees_usd)}
-                          </td>
-                          <td
-                            className={`py-1.5 px-2 text-right font-semibold ${
-                              net >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'
-                            }`}
-                          >
-                            {isClosed ? formatUsd(net, true) : 'OPEN'}
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <span className="px-1.5 py-0.5 rounded bg-[#151d2c] text-[#7d8590] text-[10px]">
-                              {t.exit_reason ?? t.status}
-                            </span>
-                          </td>
-                          <td className="py-1.5 px-2 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setReplayTrade(toReplayTrade(t))}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#2962ff]/40 bg-[#2962ff]/10 text-[#2962ff] hover:bg-[#2962ff]/20 text-[10px]"
-                            >
-                              <CandlestickChart className="w-3 h-3" />
-                              <span>Bax</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {closedTrades.length === 0 ? (
+                      <tr>
+                        <td colSpan={11} className="py-4 text-center text-[#7d8590]">
+                          Hələ bağlanmış kölgə əməliyyatı yoxdur.
+                        </td>
+                      </tr>
+                    ) : (
+                      closedTrades.map((t) => {
+                        const net = t.realized_pnl_usd - t.fees_usd;
+                        return (
+                          <tr key={t.id} className="border-b border-[#151d2c]/60 hover:bg-[#0e1420]/60">
+                            <td className="py-1.5 px-2 text-[#7d8590]">{formatTimeFull(t.closed_at ?? t.opened_at)}</td>
+                            <td className="py-1.5 px-2 font-semibold text-[#e6edf3]">{t.symbol}</td>
+                            <td className={`py-1.5 px-2 font-semibold ${t.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>{t.side}</td>
+                            <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.entry_price}</td>
+                            <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.exit_price ?? '—'}</td>
+                            <td className="py-1.5 px-2 text-right text-[#7d8590]">{t.score}</td>
+                            <td className={`py-1.5 px-2 text-right ${t.realized_pnl_usd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                              {formatUsd(t.realized_pnl_usd, true)}
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-[#f0b90b]">-{formatUsd(t.fees_usd)}</td>
+                            <td className={`py-1.5 px-2 text-right font-semibold ${net >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                              {formatUsd(net, true)}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <span className="px-1.5 py-0.5 rounded bg-[#151d2c] text-[#e6edf3] text-[10px]">
+                                {t.exit_reason ?? t.status}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setReplayTrade(toChartTrade(t))}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#2962ff]/40 bg-[#2962ff]/10 text-[#58a6ff] hover:bg-[#2962ff]/20"
+                              >
+                                <CandlestickChart className="w-3 h-3" />
+                                <span>Bax</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
-            )}
-          </div>
-        </>
-      )}
+            </div>
+          )}
 
-      {replayTrade && (
-        <TradeReplayModal trade={replayTrade} onClose={() => setReplayTrade(null)} />
-      )}
+          {activeTab === 'UPCOMERS' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#e6edf3]">Upcomers $50K Simulyasiya — {selectedVariant?.name}</span>
+                <span className="font-semibold text-[#e6edf3] tabular-nums">Virtual Balans: {formatUsd(analytics.equity)}</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
+                  <div className="flex justify-between text-[11px] mb-1.5">
+                    <span className="text-[#7d8590]">Hədəf (+$2,500)</span>
+                    <span className={analytics.totalNet >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                      {formatUsd(analytics.totalNet, true)} ({analytics.targetProgressPct.toFixed(1)}%)
+                    </span>
+                  </div>
+                  <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
+                    <div className="h-full bg-[#0ecb81]" style={{ width: `${analytics.targetProgressPct}%` }} />
+                  </div>
+                  <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan: {formatUsd(Math.max(0, 2_500 - analytics.totalNet))}</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
+                  <div className="flex justify-between text-[11px] mb-1.5">
+                    <span className="text-[#7d8590]">Gündəlik Zərər Həddi (-$1,250)</span>
+                    <span className="text-[#e6edf3]">{formatUsd(analytics.dailyNet, true)}</span>
+                  </div>
+                  <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
+                    <div className="h-full bg-[#2962ff]" style={{ width: `${Math.min(100, (analytics.dailyRemaining / 1_250) * 100)}%` }} />
+                  </div>
+                  <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan Haqq: {formatUsd(analytics.dailyRemaining)}</div>
+                </div>
+                <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
+                  <div className="flex justify-between text-[11px] mb-1.5">
+                    <span className="text-[#7d8590]">Maksimum Geriləmə (-$2,500)</span>
+                    <span className="text-[#f6465d]">-{formatUsd(analytics.maxDdUsd)}</span>
+                  </div>
+                  <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
+                    <div className="h-full bg-[#0ecb81]" style={{ width: `${Math.min(100, (analytics.trailingRemaining / 2_500) * 100)}%` }} />
+                  </div>
+                  <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan Haqq: {formatUsd(analytics.trailingRemaining)}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'LOGS' && (
+            <div className="space-y-3 font-mono">
+              {selectedVariant?.rejectionCounts && Object.keys(selectedVariant.rejectionCounts).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(selectedVariant.rejectionCounts).map(([reason, cnt]) => (
+                    <span key={reason} className="px-2 py-0.5 rounded bg-[#0e1420] border border-[#151d2c] text-[11px] text-[#e6edf3]">
+                      <span className="text-[#00bcd4]">{reason}:</span> {cnt}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
+                      <th className="py-1.5 px-2">VAXT</th>
+                      <th className="py-1.5 px-2">SİMVOL</th>
+                      <th className="py-1.5 px-2">TƏRƏF</th>
+                      <th className="py-1.5 px-2 text-right">SKOR</th>
+                      <th className="py-1.5 px-2">BLOK SƏBƏBİ</th>
+                      <th className="py-1.5 px-2">KİMLƏ DOLU İDİ</th>
+                      <th className="py-1.5 px-2 text-right">QİYMƏT</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {blockEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-4 text-center text-[#7d8590]">
+                          Bu variant üçün hələ bloklanma loqu qeydə alınmayıb.
+                        </td>
+                      </tr>
+                    ) : (
+                      blockEvents.map((ev) => (
+                        <tr key={ev.id} className="border-b border-[#151d2c]/60 hover:bg-[#0e1420]/60">
+                          <td className="py-1 px-2 text-[#7d8590]">{formatTimeFull(ev.timestamp)}</td>
+                          <td className="py-1 px-2 font-semibold text-[#e6edf3]">{ev.symbol}</td>
+                          <td className={`py-1 px-2 font-semibold ${ev.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>{ev.side}</td>
+                          <td className="py-1 px-2 text-right text-[#e6edf3]">{ev.score}</td>
+                          <td className="py-1 px-2 text-[#f0b90b]">{ev.gate_reason}</td>
+                          <td className="py-1 px-2 text-[#7d8590]">{ev.blocking_symbols ?? '—'}</td>
+                          <td className="py-1 px-2 text-right text-[#e6edf3]">{ev.price}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <TradeReplayModal trade={replayTrade} onClose={() => setReplayTrade(null)} />
     </div>
   );
 };

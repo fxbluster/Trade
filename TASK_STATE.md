@@ -1,17 +1,12 @@
 # 📌 Cari İcraat Vəziyyəti (TASK_STATE.md)
-- **Son Yenilənmə:** 2026-12-09 16:56 (Baku UTC+4)
+- **Son Yenilənmə:** 2026-12-09 18:48 (Baku UTC+4)
 - **Aktiv Rejim:** Single-Agent
-- **Aktiv Məqsəd:** TradeOS-v2 log sistemi və Kölgə Yarışı (`ShadowArena`) audit pariteti
+- **Aktiv Məqsəd:** TradeOS-v2 Kölgə Yarışı Raund #3 və Tam Log/Audit Sistemi
 
 ## 1. Tamamlananlar (Faktiki Sübutlu)
-- [x] Delta Audit #1 tamamlandı və [AUDIT_CHECKPOINT.json](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/AUDIT_CHECKPOINT.json) yaradıldı (`lastAuditedTradeId: 5c3f80dc160c9ba9`, `lastAuditedTs: 1796811708596`)
-- [x] `v27_be14_nobtc` → `v27_2slot_anti_imp` ilə əvəzləndi (`49a6623`)
-- [x] Kölgə əməliyyatlarına `pillars_json`, `factor_telemetry_json`, `sizing_breakdown_json` yazılması əlavə edildi (`c561774`)
-- [x] Log saxlanma müddəti (`30d`), `trades.worst_price`/`score`, `POSITION_EXITED` çıxış snapshot-ı, Shadow `rejectionCounts`, R2 `.uploaded.json` marker və dinamik `GET /api/audit/config` deploy edildi (`7529fe1`, Railway `f610a945` `SUCCESS`)
-- [x] Vahid `gate_block_events` cədvəli (`GateBlocksRepo`), `AutoPilotManager` + `ShadowArenaService` 60s throttled blok loglaması, `GET /api/audit/blocks` endpointi və `SKILL.md`-də `4h >= 2.5%` trend dalğası skanı tamamlandı (Build + Vitest `5/5` keçdi)
+- [x] Delta Audit #1 tamamlandı və Raund #2 Nizami Gəncəvi yaddaşına arxivləndi ([shadow-arena-r2.md](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/nizami-ganjavi/albums/shadow-arena-r2.md), [EXPERIMENTS.jsonl](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/EXPERIMENTS.jsonl))
+- [x] `gate_block_events`, `trades.worst_price`/`score`, `30d` log saxlanma, R2 `.uploaded.json` marker, `/api/audit/config`, `/api/audit/blocks` və optimallaşdırılmış [SKILL.md](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/skills/trade-quant-audit/SKILL.md) deploy edildi (`805eddf2` `SUCCESS`)
+- [x] Canlıda `0` açıq pozisiya olanda Kölgə Yarışı Raund #3 sıfırlandı (`resetAt: 1796827678976`) və [AUDIT_CHECKPOINT.json](file:///d:/Antigravity_Projects/Active_Projects/TradeOS-v2/.agents/quant-memory/AUDIT_CHECKPOINT.json) yeniləndi
 
-## 2. Cari Addım
-- [/] Son dəyişikliklərin commit + push + Railway deployu (istifadəçi təsdiqi gözlənilir)
-
-## 3. Növbəti Addımlar
-- [ ] Canlıda açıq `XRPUSDT BUY` (`ec0f9cf8ca46fc0c`) bağlananda Kölgə Yarışı Raund #3-ü sıfırlayıb bərabər şəraitdə başlatmaq
+## 2. Növbəti Addımlar
+- [ ] Raund #3-də ən azı `20–30` əməliyyat və `1s` R2 datası yığıldıqdan sonra `/trade-quant-audit` ilə tam delta + `4h` trend + bloklanma auditi aparmaq

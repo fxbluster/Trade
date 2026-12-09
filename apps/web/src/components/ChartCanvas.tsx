@@ -15,11 +15,12 @@ import { useMarketStore } from '../store/useMarketStore';
 import { useUiStore } from '../store/useUiStore';
 import { wsClient, type TickData } from '../lib/wsClient';
 import { attachSmartChartInteraction, type SmartChartInteractionHandle } from '../lib/chartInteractions';
-import { calculateLiquidationPrice } from '@tradeos/shared';
+import { calculateLiquidationPrice, type TradeRecord } from '@tradeos/shared';
 import { Eye, EyeOff } from 'lucide-react';
 
 export interface ChartCanvasProps {
   className?: string;
+  overridePosition?: TradeRecord | null;
 }
 
 /**
@@ -51,7 +52,7 @@ export function updateCandleWithTick(
   };
 }
 
-export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '' }) => {
+export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '', overridePosition }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const slZoneRef = useRef<HTMLDivElement>(null);
   const tp1ZoneRef = useRef<HTMLDivElement>(null);
@@ -85,7 +86,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '' }) => {
   const isLoadingOlderKlines = useMarketStore((s) => s.isLoadingOlderKlines);
   const candleInterval = useMarketStore((s) => s.candleInterval);
   const setCandleInterval = useMarketStore((s) => s.setCandleInterval);
-  const activePosition = useMarketStore((s) => s.activePosition);
+  const storeActivePosition = useMarketStore((s) => s.activePosition);
+  const activePosition = overridePosition !== undefined ? overridePosition : storeActivePosition;
   const activePosRef = useRef(activePosition);
   activePosRef.current = activePosition;
   const orderDraft = useUiStore((s) => s.orderDraft);

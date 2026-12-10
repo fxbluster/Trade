@@ -431,35 +431,9 @@ export const ShadowArenaPanel: React.FC = () => {
             </table>
           </div>
         )}
-      </div>
 
-      {/* 2. Live Chart Canvas (Identical to Trading View with Shadow Position Lines) */}
-      <div className="flex-[6] min-h-[260px] relative overflow-hidden">
-        <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
-        {openTrades.length > 1 && (
-          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 bg-[#080c14]/90 border border-[#151d2c] rounded px-2 py-1">
-            <span className="text-[10px] text-[#7d8590] mr-1">Açıq Slotlar:</span>
-            {openTrades.map((t, idx) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSelectedOpenTradeId(t.id)}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono ${
-                  activeOpenTrade?.id === t.id
-                    ? 'bg-[#2962ff] text-white font-bold'
-                    : 'bg-[#0e1420] text-[#7d8590] hover:text-[#e6edf3]'
-                }`}
-              >
-                #{idx + 1} {t.symbol} {t.side}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 3. Bottom Cockpit Panel with Sub-Tabs (Active Position, Closed Journal, Upcomers, Block & Agent Logs) */}
-      <div className="flex-[4] min-h-[240px] flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden">
-        <div className="flex items-center space-x-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs flex-shrink-0">
+        {/* Top Sub-Tabs (Chart only shown on POSITION tab) */}
+        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#151d2c] font-mono text-xs">
           <button
             type="button"
             onClick={() => setActiveTab('POSITION')}
@@ -468,7 +442,7 @@ export const ShadowArenaPanel: React.FC = () => {
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Açıq Mövqe ({openTrades.length})</span>
+            <span>Ticarət &amp; Qrafik ({openTrades.length})</span>
             {openTrades.length > 0 && <span className="w-2 h-2 rounded-full bg-[#0ecb81] animate-pulse" />}
           </button>
 
@@ -502,10 +476,39 @@ export const ShadowArenaPanel: React.FC = () => {
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
-            <span>Blok & Agent Loqları ({blockEvents.length})</span>
+            <span>Blok &amp; Agent Loqları ({blockEvents.length})</span>
           </button>
         </div>
+      </div>
 
+      {/* 2. Live Chart Canvas (Only visible in POSITION / Trading tab) */}
+      {activeTab === 'POSITION' && (
+        <div className="flex-[6] min-h-[260px] relative overflow-hidden">
+          <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
+          {openTrades.length > 1 && (
+            <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 bg-[#080c14]/95 border border-[#151d2c] rounded px-2 py-1">
+              <span className="text-[10px] text-[#7d8590] mr-1">Slotlar:</span>
+              {openTrades.map((t, idx) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedOpenTradeId(t.id)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono ${
+                    activeOpenTrade?.id === t.id
+                      ? 'bg-[#2962ff] text-white font-bold'
+                      : 'bg-[#0e1420] text-[#7d8590] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  #{idx + 1} {t.symbol} {t.side}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3. Active Tab Content */}
+      <div className={`${activeTab === 'POSITION' ? 'flex-[4] min-h-[220px]' : 'flex-1 min-h-0'} flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden`}>
         <div className="flex-1 overflow-auto p-3">
           {activeTab === 'POSITION' && (
             activeOpenTrade ? (

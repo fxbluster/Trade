@@ -372,12 +372,20 @@ export const TradeJournalPanel: React.FC = () => {
         <div className="bg-[#020305] p-2 rounded border border-[#151d2c]">
           <div className="text-[10px] text-[#7d8590] uppercase flex items-center justify-between">
             <span>Xalis PnL (Net)</span>
+            {propFirmStatus?.needsTopUp && (
+              <span className="text-[9px] text-[#f0b90b] font-semibold">10x Fon</span>
+            )}
           </div>
           <div
-            className={`text-base font-bold mt-0.5 ${totalNetPnl >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}
+            className={`text-base font-bold mt-0.5 flex flex-wrap items-baseline gap-1.5 ${totalNetPnl >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}
             data-testid="journal-net-pnl"
           >
-            {journal ? formatUsd(totalNetPnl, true) : '--'}
+            <span>{journal ? formatUsd(totalNetPnl, true) : '--'}</span>
+            {journal && propFirmStatus?.needsTopUp && (
+              <span className="text-[11px] font-semibold text-[#f0b90b] tabular-nums">
+                ({formatUsd(totalNetPnl * 10, true)})
+              </span>
+            )}
           </div>
         </div>
       </div>

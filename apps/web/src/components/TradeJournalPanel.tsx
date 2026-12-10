@@ -596,8 +596,13 @@ export const TradeJournalPanel: React.FC = () => {
                         {formatUsd(t.realized_pnl, true)}
                       </td>
                       <td className="py-2 px-2 text-[#f0b90b] text-right tabular-nums font-mono">{`-$${fee.toFixed(2)}`}</td>
-                      <td className={`py-2 px-2 font-bold text-right tabular-nums font-mono ${isNetWin ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                        {formatUsd(netPnl, true)}
+                      <td className={`py-2 px-2 font-bold text-right tabular-nums font-mono whitespace-nowrap ${isNetWin ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                        <span>{formatUsd(netPnl, true)}</span>
+                        {propFirmStatus?.needsTopUp && (
+                          <span className="text-[10px] font-semibold text-[#f0b90b] ml-1.5">
+                            ({formatUsd(netPnl * 10, true)})
+                          </span>
+                        )}
                       </td>
                       <td className="py-2 px-2">
                         <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#151d2c] text-[#7d8590]">

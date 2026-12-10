@@ -771,7 +771,9 @@ export const ShadowArenaPanel: React.FC = () => {
         </div>
       </div>
 
-      <TradeReplayModal trade={replayTrade} onClose={() => setReplayTrade(null)} />
+      {replayTrade && (
+        <TradeReplayModal trade={replayTrade} onClose={() => setReplayTrade(null)} />
+      )}
     </div>
   );
 };

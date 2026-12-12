@@ -221,6 +221,7 @@ export class ConfluenceEngine {
       openInterestUsd: cvd?.openInterestUsd ?? null,
       pillarId: 'LIQ_CLUSTERS',
       triggerAtrMultiplier: 0.45,
+      timestamp: now,
     });
 
     // 6. Pillar: MOMENTUM_RVOL (14% Bayesian weight: 15m RSI & MACD momentum with 1m warmup fallback)

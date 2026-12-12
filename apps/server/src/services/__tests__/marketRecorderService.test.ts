@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MarketRecorderService, type RecordedMarketSliceLine } from '../marketRecorderService.js';
+import { loadRecorded1sArchive } from '../../quant/robustness/recorder1sReplay.js';
 
 const tempDirs: string[] = [];
 
@@ -96,5 +97,42 @@ describe('MarketRecorderService', () => {
 
     expect(recorder.resolveDownloadFile('../tradeos.db')).toBeNull();
     expect(recorder.resolveDownloadFile('2026-12-06.jsonl.gz')).toBe(path.join(dir, '2026-12-06.jsonl.gz'));
+  });
+
+  it('records eventBlackout, sentiment, and economicEvents meta lines and restores them via loadRecorded1sArchive', async () => {
+    const dir = makeTempDir();
+    const baseTs = Date.UTC(2026, 11, 12, 10, 0, 0);
+    const recorder = new MarketRecorderService({
+      dir,
+      sliceMs: 1_000,
+      getContextSnapshot: () => ({
+        markPrice: 60.1,
+        bids: [[60.09, 50]],
+        asks: [[60.11, 50]],
+        eventBlackout: true,
+        sentimentScore: 74,
+        sentimentBias: 'BULLISH',
+        economicEvents: [
+          {
+            id: 'ff_cpi_1',
+            name: 'CPI m/m',
+            timestamp: baseTs + 300_000,
+            impact: 'HIGH',
+            currency: 'USD',
+          },
+        ],
+      }),
+    });
+
+    recorder.recordAggTrade('SOLUSDT', 60.1, 10, false, baseTs + 100);
+    await recorder.flushCompleted(baseTs + 1_000);
+
+    const archive = loadRecorded1sArchive(dir, ['SOLUSDT']);
+    expect(archive.economicEvents).toHaveLength(1);
+    expect(archive.economicEvents[0]!.id).toBe('ff_cpi_1');
+    expect(archive.slices).toHaveLength(1);
+    expect(archive.slices[0]!.eb).toBe(true);
+    expect(archive.slices[0]!.sent).toBe(74);
+    expect(archive.slices[0]!.sb).toBe('B');
   });
 });

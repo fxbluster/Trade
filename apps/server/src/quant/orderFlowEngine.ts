@@ -107,11 +107,12 @@ export class OrderFlowEngine {
    */
   public updateDepth(
     bids: ([number, number] | DepthLevel)[],
-    asks: ([number, number] | DepthLevel)[]
+    asks: ([number, number] | DepthLevel)[],
+    timestampMs: number = Date.now()
   ): void {
     this.bids = bids.map((b) => (Array.isArray(b) ? { price: b[0], qty: b[1] } : b));
     this.asks = asks.map((a) => (Array.isArray(a) ? { price: a[0], qty: a[1] } : a));
-    const now = Date.now();
+    const now = timestampMs;
     this.lastUpdate = now;
 
     // 1. Cont-Kukanov-Stoikov BBO Delta-OFI (30s EMA)

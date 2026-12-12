@@ -396,6 +396,8 @@ export async function bootstrapServer(): Promise<{
               : [Number((l as any).price), Number((l as any).qty ?? (l as any).quantity ?? 0)]
           )
           .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q));
+      const sentEval = sentimentHarvester.evaluate();
+      const nowRecMs = Date.now();
       return {
         markPrice: markPriceMap.get(sym) ?? null,
         fundingRate: fundingRateMap.get(sym)?.rate ?? null,
@@ -403,6 +405,11 @@ export async function bootstrapServer(): Promise<{
         asks: toPairs(depth?.asks),
         vpin: qCtx?.confluenceEngine.orderFlowEngine.getMicrostructureMetrics().vpin ?? null,
         cvd: qCtx?.cvdEngine.getSnapshot().cvd ?? null,
+        eventBlackout: economicEventGuard.isBlackoutActive(nowRecMs).active,
+        sentimentScore: sentEval.score,
+        sentimentBias:
+          sentEval.bias === 'BULLISH' || sentEval.bias === 'BEARISH' ? sentEval.bias : 'NEUTRAL',
+        economicEvents: economicEventGuard.getUpcomingEvents(168, nowRecMs - 24 * 3600_000),
       };
     },
   });

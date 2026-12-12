@@ -16,6 +16,7 @@ export interface LiquidationEngineInput {
   clusters?: LiquidationCluster[];
   pillarId?: ConfluencePillarId;
   triggerAtrMultiplier?: number;
+  timestamp?: number;
 }
 
 /**
@@ -88,8 +89,9 @@ export class LiquidationEngine {
       openInterestUsd,
       clusters: explicitClusters,
       pillarId = 'LIQ_MAGNET' as any,
+      timestamp,
     } = input;
-    const now = Date.now();
+    const now = timestamp ?? Date.now();
 
     if (!currentPrice || currentPrice <= 0 || !atr14 || atr14 <= 0) {
       return {

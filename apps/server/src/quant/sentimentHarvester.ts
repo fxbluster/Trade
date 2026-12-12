@@ -240,6 +240,26 @@ export class SentimentHarvester {
   }
 
   /**
+   * Restores a recorded sentiment evaluation during deterministic 1s replay.
+   */
+  public setRecordedEvaluation(
+    score: number,
+    bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL',
+    updatedAt: number = Date.now()
+  ): void {
+    this.cachedEvaluation = {
+      id: 'SENTIMENT_MACRO',
+      title: 'Sentiment & Funding Rate',
+      score,
+      bias,
+      valueText: `${bias === 'BULLISH' ? 'Bullish' : bias === 'BEARISH' ? 'Bearish' : 'Neutral'} (recorded)`,
+      subText: 'Recorded 1s replay sentiment',
+      confirmed: bias !== 'NEUTRAL',
+      updatedAt,
+    };
+  }
+
+  /**
    * Background polling routine. Runs asynchronously with 3000ms timeout.
    */
   public async poll(): Promise<void> {

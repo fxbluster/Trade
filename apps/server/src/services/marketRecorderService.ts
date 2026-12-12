@@ -2,6 +2,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 
+export interface RecordedEconomicEvent {
+  id: string;
+  name: string;
+  timestamp: number;
+  impact: string;
+  currency: string;
+}
+
 export interface RecorderContextSnapshot {
   markPrice?: number | null;
   spotPrice?: number | null;
@@ -11,6 +19,9 @@ export interface RecorderContextSnapshot {
   vpin?: number | null;
   cvd?: number | null;
   eventBlackout?: boolean;
+  sentimentScore?: number | null;
+  sentimentBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | null;
+  economicEvents?: RecordedEconomicEvent[];
 }
 
 export interface MarketRecorderOptions {
@@ -44,6 +55,8 @@ export interface RecordedMarketSliceLine {
   vpin?: number;
   cvd?: number;
   eb?: boolean;
+  sent?: number;
+  sb?: 'B' | 'S' | 'N';
 }
 
 interface ActiveBucket {
@@ -98,6 +111,8 @@ export class MarketRecorderService {
   private readonly activeBuckets = new Map<string, ActiveBucket>();
   private readonly pendingLinesByDate = new Map<string, string[]>();
   private readonly uploadedCloudFiles = new Set<string>();
+  private readonly lastSentKeyBySym = new Map<string, string>();
+  private readonly lastEventsHashByDate = new Map<string, string>();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private isFlushing = false;
   private lastMaintainDate = '';
@@ -282,6 +297,16 @@ export class MarketRecorderService {
       if (snap.eventBlackout) {
         lineObj.eb = true;
       }
+      if (typeof snap.sentimentScore === 'number' && Number.isFinite(snap.sentimentScore)) {
+        const sb: 'B' | 'S' | 'N' =
+          snap.sentimentBias === 'BULLISH' ? 'B' : snap.sentimentBias === 'BEARISH' ? 'S' : 'N';
+        const key = `${Math.round(snap.sentimentScore)}:${sb}`;
+        if (this.lastSentKeyBySym.get(symbol) !== key || bucket.sliceTs % 60_000 === 0) {
+          this.lastSentKeyBySym.set(symbol, key);
+          lineObj.sent = Math.round(snap.sentimentScore);
+          lineObj.sb = sb;
+        }
+      }
     }
 
     const dateStr = new Date(bucket.sliceTs).toISOString().slice(0, 10);
@@ -290,6 +315,15 @@ export class MarketRecorderService {
       arr = [];
       this.pendingLinesByDate.set(dateStr, arr);
     }
+
+    if (snap?.economicEvents && snap.economicEvents.length > 0) {
+      const evHash = snap.economicEvents.map((e) => `${e.id}:${e.timestamp}`).join('|');
+      if (this.lastEventsHashByDate.get(dateStr) !== evHash) {
+        this.lastEventsHashByDate.set(dateStr, evHash);
+        arr.push(JSON.stringify({ type: 'events', t: bucket.sliceTs, events: snap.economicEvents }));
+      }
+    }
+
     arr.push(JSON.stringify(lineObj));
   }
 

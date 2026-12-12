@@ -12,6 +12,12 @@ import type {
   TradeSide,
 } from '@tradeos/shared';
 import type { ShadowTradesRepo, GateBlocksRepo } from '../db/sqlite.js';
+import {
+  DEFAULT_SYMBOL_RULES,
+  getDecimalPrecision,
+  snapPriceToTick,
+  snapQuantityToStep,
+} from '../exchange/binanceClient.js';
 import { computeSlTpLevels } from '../quant/slTpGeometry.js';
 
 function computeNetStats(netList: number[]): { profitFactor: number; maxDrawdownUsd: number } {
@@ -48,6 +54,8 @@ export interface ShadowTickContext {
   };
   shouldDeferEntry?: (symbol: string, score: number) => boolean;
   eventBlackoutActive?: boolean;
+  fundingRate?: number;
+  entryIsMaker?: boolean;
   nowMs?: number;
 }
 
@@ -129,6 +137,7 @@ interface VariantRuntimeState {
   dirtyOpenTradeIds: Set<string>;
   oppositeSignalStreak: Map<string, { firstSeenAt: number; ticks: number }>;
   rejectionCounts: Map<string, number>;
+  lastFundingEpochByTradeId: Map<string, number>;
 }
 
 const CIRCUIT_BREAKER_LOSSES = 2;
@@ -136,6 +145,15 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 60 * 60_000;
 const REENTRY_LOCKOUT_MS = 180_000;
 const SL_LOCKOUT_MS = 300_000;
 const PEAK_FLUSH_INTERVAL_MS = 5_000;
+const EIGHT_HOURS_MS = 8 * 3600_000;
+const TAKER_EXIT_REASONS = new Set([
+  'STOP_LOSS',
+  'EVENT_BLACKOUT_UNWIND',
+  'OPPOSITE_CONFLUENCE_REVERSAL',
+  'TIME_DECAY_EXIT',
+  'STALE_RECOVERY_EXIT',
+  'TRAILING_GIVEBACK_HALF',
+]);
 
 /**
  * Evaluates entry eligibility for a shadow variant from the shared ConfluenceSnapshot
@@ -269,6 +287,7 @@ export class ShadowArenaService {
         dirtyOpenTradeIds: new Set(),
         oppositeSignalStreak: new Map(),
         rejectionCounts: new Map(),
+        lastFundingEpochByTradeId: new Map(),
       });
     }
   }
@@ -428,12 +447,15 @@ export class ShadowArenaService {
 
     const targetRiskUsd = Math.min(250, cfg.accountRiskUsd * slotMarginMultiplier);
     const riskCappedNotional = targetRiskUsd / slDistPct;
-    const qty = Number((riskCappedNotional / markPrice).toFixed(4));
+    const symRules = cfg.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
+    const qty = symRules
+      ? snapQuantityToStep(riskCappedNotional / markPrice, symRules.stepSize)
+      : Number((riskCappedNotional / markPrice).toFixed(4));
     if (qty <= 0) return;
 
-    // Depth-walk fill price matching LocalPaperBroker
+    // Depth-walk fill price matching LocalPaperBroker (skipped for passive Maker fills)
     let fillPrice = markPrice;
-    if (ctx.depth) {
+    if (ctx.entryIsMaker !== true && ctx.depth) {
       const levels = side === 'BUY' ? ctx.depth.asks : ctx.depth.bids;
       if (levels && levels.length > 0) {
         let rem = qty;
@@ -454,13 +476,15 @@ export class ShadowArenaService {
             cost += rem * markPrice;
             filled += rem;
           }
-          const priceDecimals = markPrice < 10 ? 4 : 2;
+          const priceDecimals = symRules ? getDecimalPrecision(symRules.tickSize) : (markPrice < 10 ? 4 : 2);
           fillPrice = Number((cost / filled).toFixed(priceDecimals));
         }
       }
     }
 
-    const entryFee = fillPrice * qty * (cfg.feeBps / 10_000);
+    const entryFeeBps =
+      ctx.entryIsMaker === false && cfg.takerFeeBps !== undefined ? cfg.takerFeeBps : cfg.feeBps;
+    const entryFee = fillPrice * qty * (entryFeeBps / 10_000);
     const tp1Pct = markPrice > 0 ? Number(((Math.abs(tp1 - markPrice) / markPrice) * 100).toFixed(2)) : 0;
     const slPct = Number((slDistPct * 100).toFixed(2));
     const trade: ShadowTradeRecord = {
@@ -508,6 +532,7 @@ export class ShadowArenaService {
     };
 
     state.openPositions.set(sym, trade);
+    state.lastFundingEpochByTradeId.set(trade.id, Math.floor(nowMs / EIGHT_HOURS_MS));
     this.repo.insertTrade(trade);
   }
 
@@ -520,10 +545,30 @@ export class ShadowArenaService {
     nowMs: number
   ): void {
     const isBuy = trade.side === 'BUY';
-    const priceDecimals = trade.entry_price < 10 ? 4 : 2;
+    const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[trade.symbol] : undefined;
+    const priceDecimals = symRules
+      ? getDecimalPrecision(symRules.tickSize)
+      : (trade.entry_price < 10 ? 4 : 2);
     const feeRate = state.config.feeBps / 10_000;
     const tradeAtr = trade.atr > 0 ? trade.atr : atr;
     let criticalChanged = false;
+
+    // 8-hour UTC funding cashflow (00:00, 08:00, 16:00 UTC)
+    if (state.config.fundingEnabled) {
+      const fundingEpoch = Math.floor(nowMs / EIGHT_HOURS_MS);
+      const lastEpoch =
+        state.lastFundingEpochByTradeId.get(trade.id) ?? Math.floor(trade.opened_at / EIGHT_HOURS_MS);
+      if (fundingEpoch > lastEpoch) {
+        state.lastFundingEpochByTradeId.set(trade.id, fundingEpoch);
+        const rate = ctx.fundingRate;
+        if (rate !== undefined && rate !== null && Number.isFinite(rate) && rate !== 0) {
+          const notional = trade.remaining_qty * markPrice;
+          const fundingPnl = isBuy ? -(notional * rate) : notional * rate;
+          trade.partial_realized_pnl_usd = Number((trade.partial_realized_pnl_usd + fundingPnl).toFixed(4));
+          criticalChanged = true;
+        }
+      }
+    }
 
     const prevWorst = trade.worst_price;
     const newWorst = isBuy
@@ -721,18 +766,33 @@ export class ShadowArenaService {
     nowMs: number
   ): void {
     const isBuy = trade.side === 'BUY';
-    const feeRate = state.config.feeBps / 10_000;
+    const useTakerExit =
+      state.config.takerFeeBps !== undefined && TAKER_EXIT_REASONS.has(exitReason);
+    const feeRate = (useTakerExit ? state.config.takerFeeBps! : state.config.feeBps) / 10_000;
+
+    let effectiveExitPrice = exitPrice;
+    if (
+      exitReason === 'STOP_LOSS' &&
+      state.config.stopLossSlippageBps &&
+      state.config.stopLossSlippageBps > 0
+    ) {
+      const slSlipRate = state.config.stopLossSlippageBps / 10_000;
+      const rawExit = isBuy ? exitPrice * (1 - slSlipRate) : exitPrice * (1 + slSlipRate);
+      const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[trade.symbol] : undefined;
+      effectiveExitPrice = symRules ? snapPriceToTick(rawExit, symRules.tickSize) : rawExit;
+    }
+
     const grossRem = isBuy
-      ? (exitPrice - trade.entry_price) * trade.remaining_qty
-      : (trade.entry_price - exitPrice) * trade.remaining_qty;
-    const exitFeeRem = exitPrice * trade.remaining_qty * feeRate;
+      ? (effectiveExitPrice - trade.entry_price) * trade.remaining_qty
+      : (trade.entry_price - effectiveExitPrice) * trade.remaining_qty;
+    const exitFeeRem = effectiveExitPrice * trade.remaining_qty * feeRate;
 
     const totalRealized = Number((trade.partial_realized_pnl_usd + grossRem).toFixed(4));
     const totalFees = Number((trade.fees_usd + exitFeeRem).toFixed(4));
     const netPnl = totalRealized - totalFees;
 
     trade.status = 'CLOSED';
-    trade.exit_price = exitPrice;
+    trade.exit_price = effectiveExitPrice;
     trade.remaining_qty = 0;
     trade.realized_pnl_usd = totalRealized;
     trade.fees_usd = totalFees;
@@ -744,6 +804,7 @@ export class ShadowArenaService {
     state.dirtyOpenTradeIds.delete(trade.id);
     state.lastPeakFlushByTradeId.delete(trade.id);
     state.oppositeSignalStreak.delete(trade.id);
+    state.lastFundingEpochByTradeId.delete(trade.id);
 
     state.lastCloseAt = nowMs;
     state.lastSlCloseAtBySym.set(`${trade.symbol}:any`, nowMs);
@@ -805,12 +866,28 @@ export class ShadowArenaService {
       state.lastPeakFlushByTradeId.clear();
       state.oppositeSignalStreak.clear();
       state.rejectionCounts.clear();
+      state.lastFundingEpochByTradeId.clear();
     }
     return nowMs;
   }
 
+  public closeAllOpenPositions(nowMs: number = Date.now(), reason: string = 'END_OF_REPLAY'): void {
+    for (const state of this.variants.values()) {
+      for (const [sym, trade] of Array.from(state.openPositions.entries())) {
+        const mark = state.lastMarkPriceBySym.get(sym) ?? trade.entry_price;
+        this.closeTrade(state, trade, mark, reason, nowMs);
+      }
+    }
+  }
+
   public listTrades(variantId?: string, limit: number = 50): ShadowTradeRecord[] {
     return this.repo.listRecentTrades(variantId, limit);
+  }
+
+  public hasOpenPosition(variantId: string, symbol: string): boolean {
+    const state = this.variants.get(variantId);
+    if (!state) return false;
+    return state.openPositions.has(symbol.toUpperCase());
   }
 
   public getVariantConfigs(): ShadowVariantConfig[] {
@@ -867,7 +944,7 @@ export class ShadowArenaService {
 
   private buildVariantStats(state: VariantRuntimeState, nowMs: number): ShadowVariantStats {
     const closed = this.repo
-      .listClosedTrades(state.config.id, 500)
+      .listClosedTrades(state.config.id, 10_000)
       .slice()
       .sort((a, b) => (a.closed_at ?? a.opened_at) - (b.closed_at ?? b.opened_at));
 

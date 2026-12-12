@@ -58,7 +58,10 @@ export function loadRecordedMarketDirectory(
       for (const raw of text.split('\n')) {
         const line = raw.trim();
         if (!line) continue;
-        const obj = JSON.parse(line) as RecordedMarketLine;
+        const obj = JSON.parse(line) as Partial<RecordedMarketLine> & { type?: string };
+        if (!obj || obj.type === 'events' || typeof obj.s !== 'string' || typeof obj.t !== 'number') {
+          continue;
+        }
         const sym = obj.s.toUpperCase();
         if (!symSet.has(sym) || obj.t < minTsMs) continue;
         let arr = bySym.get(sym);
@@ -66,7 +69,7 @@ export function loadRecordedMarketDirectory(
           arr = [];
           bySym.set(sym, arr);
         }
-        arr.push(obj);
+        arr.push(obj as RecordedMarketLine);
       }
     }
   }

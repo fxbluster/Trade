@@ -1,4 +1,5 @@
 import type { KlineCandle } from '@tradeos/shared';
+import type { FullMatrixBarExtras } from './binanceVisionLoader.js';
 import { runKlineReplay, type KlineReplayConfig } from './klineReplayHarness.js';
 
 export interface SensitivityCell {
@@ -28,8 +29,23 @@ export function runSensitivitySweep(config: {
   candles15m: KlineCandle[];
   candles1h?: KlineCandle[];
   minTradesPerCell?: number;
+  feeBps?: number;
+  slippageBps?: number;
+  accountRiskUsd?: number;
+  leverage?: number;
+  matrixExtras?: Record<string, FullMatrixBarExtras>;
 }): SensitivitySweepReport {
-  const { symbol, candles15m, candles1h, minTradesPerCell = 10 } = config;
+  const {
+    symbol,
+    candles15m,
+    candles1h,
+    minTradesPerCell = 10,
+    feeBps,
+    slippageBps,
+    accountRiskUsd,
+    leverage,
+    matrixExtras,
+  } = config;
 
   const baseline = runKlineReplay({
     symbol,
@@ -40,6 +56,11 @@ export function runSensitivitySweep(config: {
     rsiOverbought: 58,
     rsiOversold: 42,
     minSlPct: 0.01,
+    feeBps,
+    slippageBps,
+    accountRiskUsd,
+    leverage,
+    matrixExtras,
   });
 
   const baselineProfitFactor = baseline.profitFactor;
@@ -59,6 +80,11 @@ export function runSensitivitySweep(config: {
       rsiOverbought: 58,
       rsiOversold: 42,
       minSlPct: 0.01,
+      feeBps,
+      slippageBps,
+      accountRiskUsd,
+      leverage,
+      matrixExtras,
       ...override,
     });
     const skipped = res.totalTrades < minTradesPerCell;

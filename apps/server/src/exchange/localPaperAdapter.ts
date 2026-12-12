@@ -377,7 +377,7 @@ export class LocalPaperAdapter implements BrokerAdapter {
 
         const lev = ord.leverage ?? 10;
         const margin = ord.marginUsd ?? (execPrice * ord.quantity) / lev;
-        this.recordFillPosition(symUpper, ord.side, execPrice, ord.quantity, lev, margin, Date.now());
+        this.recordFillPosition(symUpper, ord.side, execPrice, ord.quantity, lev, margin, nowMs);
 
         this.ordersById.set(orderId, {
           orderId,
@@ -388,7 +388,7 @@ export class LocalPaperAdapter implements BrokerAdapter {
         });
 
         this.userTrades.push({
-          binance_trade_id: `paper_fill_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          binance_trade_id: `paper_fill_${nowMs}_${crypto.randomBytes(4).toString('hex')}`,
           trade_id: '',
           order_id: orderId,
           symbol: symUpper,
@@ -398,7 +398,7 @@ export class LocalPaperAdapter implements BrokerAdapter {
           realized_pnl: 0,
           commission: fee,
           commission_asset: 'USDT',
-          filled_at: Date.now(),
+          filled_at: nowMs,
         });
       }
     }

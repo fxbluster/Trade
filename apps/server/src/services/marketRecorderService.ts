@@ -43,6 +43,7 @@ export interface RecordedMarketSliceLine {
   p: number;
   h: number;
   l: number;
+  c?: number;
   b: number;
   q: number;
   m?: number;
@@ -65,6 +66,7 @@ interface ActiveBucket {
   vol: number;
   h: number;
   l: number;
+  c: number;
   buyQty: number;
   sellQty: number;
 }
@@ -113,6 +115,7 @@ export class MarketRecorderService {
   private readonly uploadedCloudFiles = new Set<string>();
   private readonly lastSentKeyBySym = new Map<string, string>();
   private readonly lastEventsHashByDate = new Map<string, string>();
+  private readonly lastEnqueuedSliceBySym = new Map<string, number>();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private isFlushing = false;
   private lastMaintainDate = '';
@@ -195,7 +198,12 @@ export class MarketRecorderService {
     }
 
     const sym = symbol.toUpperCase();
-    const sliceTs = Math.floor(tsMs / this.sliceMs) * this.sliceMs;
+    const rawSliceTs = Math.floor(tsMs / this.sliceMs) * this.sliceMs;
+    const lastFlushed = this.lastEnqueuedSliceBySym.get(sym);
+    const sliceTs =
+      lastFlushed !== undefined && rawSliceTs <= lastFlushed
+        ? lastFlushed + this.sliceMs
+        : rawSliceTs;
     const existing = this.activeBuckets.get(sym);
 
     if (existing && existing.sliceTs < sliceTs) {
@@ -206,6 +214,7 @@ export class MarketRecorderService {
         vol: qty,
         h: price,
         l: price,
+        c: price,
         buyQty: isBuyerMaker ? 0 : qty,
         sellQty: isBuyerMaker ? qty : 0,
       });
@@ -219,6 +228,7 @@ export class MarketRecorderService {
         vol: qty,
         h: price,
         l: price,
+        c: price,
         buyQty: isBuyerMaker ? 0 : qty,
         sellQty: isBuyerMaker ? qty : 0,
       });
@@ -229,6 +239,7 @@ export class MarketRecorderService {
     existing.vol += qty;
     if (price > existing.h) existing.h = price;
     if (price < existing.l) existing.l = price;
+    existing.c = price;
     if (isBuyerMaker) existing.sellQty += qty;
     else existing.buyQty += qty;
   }
@@ -254,14 +265,20 @@ export class MarketRecorderService {
   }
 
   private enqueueBucket(symbol: string, bucket: ActiveBucket): void {
+    const prevFlushed = this.lastEnqueuedSliceBySym.get(symbol) ?? -Infinity;
+    if (bucket.sliceTs > prevFlushed) {
+      this.lastEnqueuedSliceBySym.set(symbol, bucket.sliceTs);
+    }
     const snap = this.getContextSnapshot?.(symbol);
     const vwap = bucket.vol > 0 ? bucket.pv / bucket.vol : bucket.h;
+    const roundedVwap = Number(vwap.toFixed(6));
     const lineObj: RecordedMarketSliceLine = {
       t: bucket.sliceTs,
       s: symbol,
-      p: Number(vwap.toFixed(6)),
+      p: roundedVwap,
       h: bucket.h,
       l: bucket.l,
+      ...(bucket.c !== roundedVwap ? { c: bucket.c } : {}),
       b: Number(bucket.buyQty.toFixed(4)),
       q: Number(bucket.sellQty.toFixed(4)),
     };

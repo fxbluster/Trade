@@ -9,10 +9,11 @@ import type {
   ShadowTradeRecord,
   ShadowVariantConfig,
 } from '@tradeos/shared';
-import { DEFAULT_SYMBOL_RULES } from '../../exchange/binanceClient.js';
+import { DEFAULT_SYMBOL_RULES, snapPriceToTick } from '../../exchange/binanceClient.js';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
 import {
   DEFAULT_SHADOW_VARIANTS,
+  evaluateShadowSignalOverrides,
   ShadowArenaService,
 } from '../../services/shadowArenaService.js';
 import { calculateIndicators } from '../indicators.js';
@@ -24,6 +25,7 @@ import { EconomicEventGuard } from '../economicEventGuard.js';
 import type { RecordedMarketLine } from './recorderLoader.js';
 
 export interface Recorder1sSlice extends RecordedMarketLine {
+  c?: number;
   bb?: number;
   ba?: number;
   sp?: number;
@@ -45,6 +47,11 @@ export interface Recorder1sReplayOptions {
   variant?: ShadowVariantConfig;
   useMarkPrice?: boolean;
   executionMode?: 'shadow' | 'chasing';
+  latencyMs?: number;
+  debounceMs?: number;
+  maxAmendments?: number;
+  realism?: boolean;
+  closeOpenAtEnd?: boolean;
   initialEvents?: EconomicEvent[];
   initialCandles?: Record<
     string,
@@ -55,7 +62,38 @@ export interface Recorder1sReplayOptions {
 export interface Recorder1sReplayResult {
   leaderboard: ShadowLeaderboardResponse;
   trades: ShadowTradeRecord[];
+  openPositions: ShadowTradeRecord[];
   evaluatedTicks: number;
+}
+
+function computeChaseTarget(
+  side: 'BUY' | 'SELL',
+  bestBid: number,
+  bestAsk: number,
+  tickSize: number
+): number {
+  const spreadTicks = tickSize > 0 ? Math.round((bestAsk - bestBid) / tickSize) : 0;
+  const offset = spreadTicks >= 3 ? 0 : tickSize;
+  const raw =
+    side === 'BUY'
+      ? Math.max(tickSize, Math.min(bestBid - offset, bestAsk - offset))
+      : Math.max(bestAsk + offset, bestBid + offset);
+  return snapPriceToTick(raw, tickSize);
+}
+
+function getQueueSizeAtPrice(
+  levels: Array<{ price: number; qty: number }>,
+  targetPrice: number,
+  tickSize: number,
+  side: 'BUY' | 'SELL',
+  bestBid: number,
+  bestAsk: number
+): number {
+  if (side === 'BUY' && targetPrice > bestBid + tickSize * 0.5) return 0;
+  if (side === 'SELL' && targetPrice < bestAsk - tickSize * 0.5) return 0;
+  const match = levels.find((l) => Math.abs(l.price - targetPrice) <= tickSize * 0.5);
+  if (match) return match.qty;
+  return levels[0]?.qty ?? 0;
 }
 
 const TF_CONFIG: Array<{ tf: MtfTimeframe; ms: number }> = [
@@ -104,9 +142,44 @@ export function loadRecorded1sArchive(
     }
   }
 
+  // Merge any duplicate (t, s) buckets from late-arriving trades cleanly
   slices.sort((a, b) => a.t - b.t || a.s.localeCompare(b.s));
+  const merged: Recorder1sSlice[] = [];
+  for (const sl of slices) {
+    const prev = merged.length > 0 ? merged[merged.length - 1] : undefined;
+    if (prev && prev.t === sl.t && prev.s === sl.s) {
+      const prevVol = prev.b + prev.q;
+      const curVol = sl.b + sl.q;
+      const totVol = prevVol + curVol;
+      if (totVol > 0) {
+        prev.p = Number(((prev.p * prevVol + sl.p * curVol) / totVol).toFixed(6));
+      }
+      prev.h = Math.max(prev.h, sl.h);
+      prev.l = Math.min(prev.l, sl.l);
+      prev.c = sl.c ?? sl.p;
+      prev.b = Number((prev.b + sl.b).toFixed(4));
+      prev.q = Number((prev.q + sl.q).toFixed(4));
+      if (typeof sl.m === 'number') prev.m = sl.m;
+      if (typeof sl.sp === 'number') prev.sp = sl.sp;
+      if (typeof sl.f === 'number') prev.f = sl.f;
+      if (typeof sl.bb === 'number') prev.bb = sl.bb;
+      if (typeof sl.ba === 'number') prev.ba = sl.ba;
+      if (sl.bids && sl.bids.length > 0) prev.bids = sl.bids;
+      if (sl.asks && sl.asks.length > 0) prev.asks = sl.asks;
+      if (typeof sl.vpin === 'number') prev.vpin = sl.vpin;
+      if (typeof sl.cvd === 'number') prev.cvd = sl.cvd;
+      if (sl.eb) prev.eb = true;
+      if (typeof sl.sent === 'number') {
+        prev.sent = sl.sent;
+        prev.sb = sl.sb;
+      }
+    } else {
+      merged.push(sl);
+    }
+  }
+
   return {
-    slices,
+    slices: merged,
     economicEvents: Array.from(eventsById.values()).sort((a, b) => a.timestamp - b.timestamp),
   };
 }
@@ -126,7 +199,21 @@ export function runRecorder1sReplay(
   const symbols = (options.symbols ?? ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'XRPUSDT']).map((s) =>
     s.toUpperCase()
   );
-  const variant = options.variant ?? DEFAULT_SHADOW_VARIANTS[0]!;
+  const executionMode = options.executionMode ?? 'shadow';
+  const realism = options.realism ?? executionMode === 'chasing';
+  const latencyMs = Math.max(0, options.latencyMs ?? 75);
+  const debounceMs = Math.max(0, options.debounceMs ?? 250);
+  const maxAmendments = Math.max(1, options.maxAmendments ?? 10);
+  const baseVariant = options.variant ?? DEFAULT_SHADOW_VARIANTS[0]!;
+  const variant: ShadowVariantConfig = realism
+    ? {
+        ...baseVariant,
+        takerFeeBps: baseVariant.takerFeeBps ?? 5,
+        stopLossSlippageBps: baseVariant.stopLossSlippageBps ?? 5,
+        useSymbolRules: baseVariant.useSymbolRules ?? true,
+        fundingEnabled: baseVariant.fundingEnabled ?? true,
+      }
+    : baseVariant;
   const endMs = options.endMs ?? Infinity;
 
   const db = initializeDatabase(':memory:');
@@ -137,7 +224,6 @@ export function runRecorder1sReplay(
   const smcEngine = new NativeSmcEngine();
   const sentimentHarvester = new SentimentHarvester();
   const economicEventGuard = new EconomicEventGuard(undefined, options.initialEvents);
-  const executionMode = options.executionMode ?? 'shadow';
   const pendingChaseMap = new Map<
     string,
     {
@@ -145,6 +231,10 @@ export function runRecorder1sReplay(
       anchorPrice: number;
       limitPrice: number;
       startedAt: number;
+      placedAt: number;
+      lastAmendAt: number;
+      amendCount: number;
+      queueAhead: number;
       score: number;
       snapshot: ConfluenceSnapshot;
     }
@@ -156,24 +246,6 @@ export function runRecorder1sReplay(
     economicEventGuard,
   });
 
-  // Preload initial historical klines if provided
-  for (const sym of symbols) {
-    const ctx = registry.getOrCreate(sym);
-    const init = options.initialCandles?.[sym];
-    if (init) {
-      if (init.c1m.length > 0) mtfManager.setInitialCandles(sym, '1m', init.c1m);
-      if (init.c15m.length > 0) {
-        mtfManager.setInitialCandles(sym, '15m', init.c15m);
-        ctx.noiseBandEngine.loadKlines(init.c15m);
-        smcEngine.onCandleClosed(sym, '15m', init.c15m);
-      }
-      if (init.c1h.length > 0) {
-        mtfManager.setInitialCandles(sym, '1h', init.c1h);
-        smcEngine.onCandleClosed(sym, '1h', init.c1h);
-      }
-    }
-  }
-
   // Per-symbol progressive candle builders and latest states
   const activeBar = new Map<string, Record<MtfTimeframe, KlineCandle | null>>();
   const vwap15mMap = new Map<string, number>();
@@ -181,26 +253,53 @@ export function runRecorder1sReplay(
   const latestSnapMap = new Map<string, ConfluenceSnapshot>();
   const latestSnapAtMap = new Map<string, number>();
 
+  // Preload initial historical klines if provided
+  for (const sym of symbols) {
+    const ctx = registry.getOrCreate(sym);
+    const init = options.initialCandles?.[sym];
+    if (init) {
+      if (init.c1m.length > 0) {
+        mtfManager.setInitialCandles(sym, '1m', init.c1m);
+        for (const c of init.c1m) ctx.alphaRegistry.onCandleClosed(c, '1m');
+      }
+      if (init.c15m.length > 0) {
+        mtfManager.setInitialCandles(sym, '15m', init.c15m);
+        ctx.noiseBandEngine.loadKlines(init.c15m);
+        vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(init.c15m));
+        smcEngine.onCandleClosed(sym, '15m', init.c15m);
+        for (const c of init.c15m) ctx.alphaRegistry.onCandleClosed(c, '15m');
+      }
+      if (init.c1h.length > 0) {
+        mtfManager.setInitialCandles(sym, '1h', init.c1h);
+        smcEngine.onCandleClosed(sym, '1h', init.c1h);
+        for (const c of init.c1h) ctx.alphaRegistry.onCandleClosed(c, '1h');
+      }
+    }
+  }
+
   for (const sym of symbols) {
     activeBar.set(sym, { '1m': null, '15m': null, '1h': null });
   }
 
   let evaluatedTicks = 0;
+  let lastTsMs = 0;
 
   for (const sl of options.slices) {
     if (sl.t > endMs) break;
+    lastTsMs = sl.t;
     const sym = sl.s;
     const ctx = registry.get(sym);
     if (!ctx) continue;
 
     // 1. AggTrade feed
+    const closePx = sl.c && sl.c > 0 ? sl.c : sl.p;
     if (sl.b > 0) {
-      ctx.cvdEngine.processTrade({ p: sl.p, q: sl.b, m: false, T: sl.t });
-      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.b, false, sl.t, sl.p);
+      ctx.cvdEngine.processTrade({ p: closePx, q: sl.b, m: false, T: sl.t });
+      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.b, false, sl.t, closePx);
     }
     if (sl.q > 0) {
-      ctx.cvdEngine.processTrade({ p: sl.p, q: sl.q, m: true, T: sl.t });
-      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.q, true, sl.t, sl.p);
+      ctx.cvdEngine.processTrade({ p: closePx, q: sl.q, m: true, T: sl.t });
+      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.q, true, sl.t, closePx);
     }
 
     // 2. L2 Depth feed (only full 5s depth snapshots)
@@ -236,7 +335,7 @@ export function runRecorder1sReplay(
           open: sl.p,
           high: sl.h,
           low: sl.l,
-          close: sl.p,
+          close: closePx,
           volume: vol,
         };
         bars[tf] = nextBar;
@@ -244,7 +343,7 @@ export function runRecorder1sReplay(
       } else {
         if (sl.h > cur.high) cur.high = sl.h;
         if (sl.l < cur.low) cur.low = sl.l;
-        cur.close = sl.p;
+        cur.close = closePx;
         cur.volume += vol;
         mtfManager.updateCandle(sym, tf, cur, false, sl.t);
       }
@@ -262,9 +361,10 @@ export function runRecorder1sReplay(
     const c15m = mtfManager.getCandles(sym, '15m');
     if (c1m.length < 20 || c15m.length < 15) continue;
 
-    const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : sl.p) : sl.p;
-    const ind1m = calculateIndicators(c1m, 0.01);
-    const ind15m = calculateIndicators(c15m, 0.01);
+    const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : closePx) : closePx;
+    const tickSize = DEFAULT_SYMBOL_RULES[sym]?.tickSize ?? 0.01;
+    const ind1m = calculateIndicators(c1m, tickSize);
+    const ind15m = calculateIndicators(c15m, tickSize);
     const recent1m = c1m.slice(-20);
     const recentHigh = Math.max(...recent1m.map((c) => c.high));
     const recentLow = Math.min(...recent1m.map((c) => c.low));
@@ -282,6 +382,7 @@ export function runRecorder1sReplay(
       recentLow,
       candle15m,
       prevCandle15m,
+      candles: c15m,
       vwap: vwap15mMap.get(sym),
       fundingRate: latestFundingMap.get(sym),
       spotPrice: typeof sl.sp === 'number' ? sl.sp : undefined,
@@ -295,63 +396,132 @@ export function runRecorder1sReplay(
     const atr = ind15m.atr14 ?? ind1m.atr14 ?? evalPrice * 0.005;
     let tickPrice = evalPrice;
     let tickSnapshot: ConfluenceSnapshot | null = snapshot;
+    let entryIsMaker: boolean | undefined = undefined;
 
     if (executionMode === 'chasing') {
-      const hasOpen = arena
-        .listTrades(variant.id, 20)
-        .some((p) => p.symbol === sym && p.status === 'OPEN');
+      const hasOpen = arena.hasOpenPosition(variant.id, sym);
       if (hasOpen) {
         pendingChaseMap.delete(sym);
       } else {
-        const tickSize = DEFAULT_SYMBOL_RULES[sym]?.tickSize ?? 0.01;
+        const bestBid = sl.bb && sl.bb > 0 ? sl.bb : 0;
+        const bestAsk = sl.ba && sl.ba > 0 ? sl.ba : 0;
+        const bboValid =
+          bestBid > 0 &&
+          bestAsk > 0 &&
+          bestAsk >= bestBid &&
+          Math.abs(bestBid - evalPrice) / evalPrice <= 0.0015 &&
+          Math.abs(bestAsk - evalPrice) / evalPrice <= 0.0015;
+
         let chase = pendingChaseMap.get(sym);
 
         if (chase) {
-          const filled =
-            chase.side === 'BUY' ? sl.l <= chase.limitPrice : sl.h >= chase.limitPrice;
-          if (filled) {
-            tickPrice = chase.limitPrice;
-            tickSnapshot = chase.snapshot;
-            pendingChaseMap.delete(sym);
-          } else if (sl.t - chase.startedAt >= 15_000) {
-            if (chase.score >= 75) {
-              tickPrice = evalPrice;
-              tickSnapshot = chase.snapshot;
-            } else {
-              tickSnapshot = null;
-            }
-            pendingChaseMap.delete(sym);
-          } else if (Math.abs(evalPrice - chase.anchorPrice) / chase.anchorPrice > 0.002) {
+          if (sl.eb || snapshot.eventBlackoutActive) {
             tickSnapshot = null;
             pendingChaseMap.delete(sym);
           } else {
-            chase.limitPrice =
-              chase.side === 'BUY'
-                ? (sl.bb && sl.bb > 0 ? sl.bb - tickSize : evalPrice)
-                : (sl.ba && sl.ba > 0 ? sl.ba + tickSize : evalPrice);
+            const latencyElapsed = sl.t - chase.placedAt >= latencyMs;
+            let passiveFilled = false;
+            if (latencyElapsed) {
+              if (chase.side === 'BUY') {
+                if (sl.l < chase.limitPrice) {
+                  passiveFilled = true;
+                } else if (sl.l <= chase.limitPrice) {
+                  chase.queueAhead -= sl.q;
+                  if (chase.queueAhead <= 0) passiveFilled = true;
+                }
+              } else {
+                if (sl.h > chase.limitPrice) {
+                  passiveFilled = true;
+                } else if (sl.h >= chase.limitPrice) {
+                  chase.queueAhead -= sl.b;
+                  if (chase.queueAhead <= 0) passiveFilled = true;
+                }
+              }
+            }
+
+            if (passiveFilled) {
+              tickPrice = chase.limitPrice;
+              tickSnapshot = chase.snapshot;
+              entryIsMaker = true;
+              pendingChaseMap.delete(sym);
+            } else if (sl.t - chase.startedAt >= 15_000) {
+              if (chase.score >= 75) {
+                tickPrice =
+                  chase.side === 'BUY'
+                    ? (bestAsk > 0 ? snapPriceToTick(bestAsk * 1.0010, tickSize) : evalPrice)
+                    : (bestBid > 0 ? snapPriceToTick(bestBid * 0.9990, tickSize) : evalPrice);
+                tickSnapshot = chase.snapshot;
+                entryIsMaker = false;
+              } else {
+                tickSnapshot = null;
+              }
+              pendingChaseMap.delete(sym);
+            } else if (Math.abs(evalPrice - chase.anchorPrice) / chase.anchorPrice > 0.002) {
+              tickSnapshot = null;
+              pendingChaseMap.delete(sym);
+            } else {
+              if (bboValid && sl.t - chase.lastAmendAt >= debounceMs) {
+                const newTarget = computeChaseTarget(chase.side, bestBid, bestAsk, tickSize);
+                if (newTarget !== chase.limitPrice) {
+                  if (chase.amendCount >= maxAmendments) {
+                    tickSnapshot = null;
+                    pendingChaseMap.delete(sym);
+                  } else {
+                    chase.limitPrice = newTarget;
+                    chase.placedAt = sl.t;
+                    chase.lastAmendAt = sl.t;
+                    chase.amendCount += 1;
+                    chase.queueAhead = getQueueSizeAtPrice(
+                      chase.side === 'BUY' ? depth.bids : depth.asks,
+                      newTarget,
+                      tickSize,
+                      chase.side,
+                      bestBid,
+                      bestAsk
+                    );
+                    tickSnapshot = null;
+                  }
+                } else {
+                  tickSnapshot = null;
+                }
+              } else {
+                tickSnapshot = null;
+              }
+            }
+          }
+        } else {
+          const evalRes = evaluateShadowSignalOverrides(
+            { symbol: sym, markPrice: evalPrice, atr, candle15m, confluenceSnapshot: snapshot },
+            variant
+          );
+          if (evalRes.eligible && evalRes.side && !sl.eb && !snapshot.eventBlackoutActive) {
+            if (bboValid) {
+              const side = evalRes.side;
+              const limitPrice = computeChaseTarget(side, bestBid, bestAsk, tickSize);
+              const queueAhead = getQueueSizeAtPrice(
+                side === 'BUY' ? depth.bids : depth.asks,
+                limitPrice,
+                tickSize,
+                side,
+                bestBid,
+                bestAsk
+              );
+              pendingChaseMap.set(sym, {
+                side,
+                anchorPrice: evalPrice,
+                limitPrice,
+                startedAt: sl.t,
+                placedAt: sl.t,
+                lastAmendAt: sl.t,
+                amendCount: 0,
+                queueAhead,
+                score: evalRes.score,
+                snapshot,
+              });
+            }
+            // Do not enter unguarded in chasing mode when starting chase or when BBO is stale/missing
             tickSnapshot = null;
           }
-        } else if (
-          snapshot.consensusMet &&
-          !snapshot.blockReason &&
-          !sl.eb &&
-          (snapshot.recommendedAction === 'BUY' || snapshot.recommendedAction === 'SELL') &&
-          (snapshot.compositeScore ?? 0) >= variant.consensusThreshold
-        ) {
-          const side = snapshot.recommendedAction;
-          const limitPrice =
-            side === 'BUY'
-              ? (sl.bb && sl.bb > 0 ? sl.bb - tickSize : evalPrice)
-              : (sl.ba && sl.ba > 0 ? sl.ba + tickSize : evalPrice);
-          pendingChaseMap.set(sym, {
-            side,
-            anchorPrice: evalPrice,
-            limitPrice,
-            startedAt: sl.t,
-            score: snapshot.compositeScore ?? 0,
-            snapshot,
-          });
-          tickSnapshot = null;
         }
       }
     }
@@ -366,7 +536,7 @@ export function runRecorder1sReplay(
         evalPrice,
         100_000_000
       ),
-      depth,
+      depth: entryIsMaker !== undefined ? undefined : depth,
       shouldDeferEntry: (s, myScore) => {
         for (const peer of symbols) {
           if (peer === s) continue;
@@ -380,17 +550,24 @@ export function runRecorder1sReplay(
         return false;
       },
       eventBlackoutActive: Boolean(sl.eb || snapshot.eventBlackoutActive),
+      fundingRate: latestFundingMap.get(sym),
+      entryIsMaker,
       nowMs: sl.t,
     });
 
     evaluatedTicks++;
   }
 
+  if (options.closeOpenAtEnd) {
+    arena.closeAllOpenPositions(lastTsMs || Date.now(), 'END_OF_REPLAY');
+  }
+
   const leaderboard = arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] });
-  const trades = arena.listTrades(variant.id, 500);
+  const trades = arena.listTrades(variant.id, 10_000);
+  const openPositions = trades.filter((t) => t.status !== 'CLOSED');
   try {
     db.close();
   } catch {}
 
-  return { leaderboard, trades, evaluatedTicks };
+  return { leaderboard, trades, openPositions, evaluatedTicks };
 }

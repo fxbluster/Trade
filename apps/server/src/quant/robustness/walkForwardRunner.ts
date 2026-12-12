@@ -1,4 +1,5 @@
 import type { KlineCandle } from '@tradeos/shared';
+import type { FullMatrixBarExtras } from './binanceVisionLoader.js';
 import { runKlineReplay } from './klineReplayHarness.js';
 
 export interface WalkForwardWindowResult {
@@ -25,6 +26,12 @@ export interface WalkForwardConfig {
   consensusThreshold?: number;
   noiseBandMultiplier?: number;
   minSlPct?: number;
+  feeBps?: number;
+  slippageBps?: number;
+  accountRiskUsd?: number;
+  leverage?: number;
+  warmupBars?: number;
+  matrixExtras?: Record<string, FullMatrixBarExtras>;
 }
 
 export interface WalkForwardReport {
@@ -54,12 +61,19 @@ export function runWalkForward(config: WalkForwardConfig): WalkForwardReport {
     consensusThreshold = 70,
     noiseBandMultiplier = 0.55,
     minSlPct = 0.01,
+    feeBps,
+    slippageBps,
+    accountRiskUsd,
+    leverage,
+    warmupBars,
+    matrixExtras,
   } = config;
 
   const isBars = isDays * BARS_PER_DAY_15M;
   const oosBars = oosDays * BARS_PER_DAY_15M;
   const stepBars = stepDays * BARS_PER_DAY_15M;
   const minRequiredBars = Math.max(28 * BARS_PER_DAY_15M, isBars + oosBars);
+  const warmupPrefixCount = Math.max(60, warmupBars ?? 60);
 
   const insufficientHistory = candles15m.length < minRequiredBars;
   const windows: WalkForwardWindowResult[] = [];
@@ -70,22 +84,39 @@ export function runWalkForward(config: WalkForwardConfig): WalkForwardReport {
       const isSlice = candles15m.slice(start, start + isBars);
       const oosSlice = candles15m.slice(start + isBars, start + isBars + oosBars);
 
+      const isPrefixStart = Math.max(0, start - warmupPrefixCount);
+      const isInput = candles15m.slice(isPrefixStart, start + isBars);
+      const oosPrefixStart = Math.max(0, start + isBars - warmupPrefixCount);
+      const oosInput = candles15m.slice(oosPrefixStart, start + isBars + oosBars);
+
       const isRes = runKlineReplay({
         symbol,
-        candles15m: isSlice,
+        candles15m: isInput,
         candles1h,
         consensusThreshold,
         noiseBandMultiplier,
         minSlPct,
+        feeBps,
+        slippageBps,
+        accountRiskUsd,
+        leverage,
+        warmupBars,
+        matrixExtras,
       });
 
       const oosRes = runKlineReplay({
         symbol,
-        candles15m: oosSlice,
+        candles15m: oosInput,
         candles1h,
         consensusThreshold,
         noiseBandMultiplier,
         minSlPct,
+        feeBps,
+        slippageBps,
+        accountRiskUsd,
+        leverage,
+        warmupBars,
+        matrixExtras,
       });
 
       const decayRatio =
@@ -136,7 +167,7 @@ export function runWalkForward(config: WalkForwardConfig): WalkForwardReport {
     oosProfitFactor: avgOosPf,
     oosSharpe: avgOosSharpe,
     decayRatio: avgDecay,
-    passed: !insufficientHistory && windows.length > 0,
+    passed: !insufficientHistory && windows.length > 0 && avgOosPf >= 1.0 && avgOosSharpe >= 0,
     insufficientHistory,
   };
 }

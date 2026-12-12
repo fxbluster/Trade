@@ -143,6 +143,10 @@ export interface ShadowVariantConfig {
   leverage: number;
   accountRiskUsd: number;
   feeBps: number;
+  takerFeeBps?: number;
+  stopLossSlippageBps?: number;
+  useSymbolRules?: boolean;
+  fundingEnabled?: boolean;
 }
 
 export interface ShadowTradeRecord {

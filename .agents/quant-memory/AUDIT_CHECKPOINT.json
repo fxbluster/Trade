@@ -1,8 +1,8 @@
 {
   "lastAuditedVersion": "v2.6",
-  "lastAuditedTs": 1796827678976,
-  "lastAuditedIso": "2026-12-09T14:47:58.976Z",
-  "lastAuditedTradeId": null,
-  "baselineNote": "Shadow Arena Round #3 clean start at 0 live open positions (Round #2 archived in shadow-arena-r2.md & EXPERIMENTS.jsonl)",
-  "updatedAt": "2026-12-09T14:48:00.000Z"
+  "lastAuditedTs": 1797138054272,
+  "lastAuditedIso": "2026-12-13T05:00:54.272Z",
+  "lastAuditedTradeId": "3183c1d7c3513fe7",
+  "baselineNote": "Delta #4 audited (12-12 23:11Z -> 12-13 05:00Z: 3 closed live trades, 1W/2L, 33.3% WR, PF 0.19, -$26.27 real / -$262.70 10x; v2.6 cumulative: 100 trades, 71W/29L, 71.0% WR, PF 1.69, +$329.87 real)",
+  "updatedAt": "2026-12-13T09:15:00.000Z"
 }

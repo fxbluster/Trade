@@ -15,6 +15,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.7',
+    timestampMs: Date.parse('2026-12-13T09:25:00Z'),
+    timeLabel: '13:25',
+    summary: 'Protected 2-Slot (Raund #3 Qalibi: 46 tr, 73.9% WR, PF 1.64, +$1,119.77, MDD -$383): 2-ci slot (minScore 72) yalnız 1-ci slot BE/TP1 qorunmasına keçəndə açılır',
+  },
+  {
     version: 'v2.6',
     timestampMs: Date.parse('2026-12-03T20:30:00Z'),
     timeLabel: '00:30',

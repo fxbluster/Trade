@@ -41,7 +41,8 @@ describe('ShadowArenaService', () => {
     const db = initializeDatabase(':memory:');
     dbs.push(db);
     const repo = new ShadowTradesRepo(db);
-    const allEnabled = DEFAULT_SHADOW_VARIANTS.map((v) => ({ ...v, enabled: true }));
+    const baseCtrl = { ...DEFAULT_SHADOW_VARIANTS[0]!, id: 'v26_control', maxConcurrentPositions: 1, requireProtectedForSlot2: false };
+    const allEnabled = [baseCtrl, ...DEFAULT_SHADOW_VARIANTS.map((v) => ({ ...v, enabled: true }))];
     const arena = new ShadowArenaService(repo, allEnabled, true);
 
     const t0 = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -67,9 +68,9 @@ describe('ShadowArenaService', () => {
 
     let byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v271_audit_fix')!.openCount).toBe(1);
-    expect(byId.get('v27_2slot_prot')!.openCount).toBe(1);
-    expect(byId.get('v27_2slot_anti_imp')!.openCount).toBe(1);
+    expect(byId.get('v27_control')!.openCount).toBe(1);
+    expect(byId.get('v27_anti_imp')!.openCount).toBe(1);
+    expect(byId.get('v27_3slot_prot')!.openCount).toBe(1);
 
     // 3. Move SOLUSDT to +0.95% (100.95 >= 1.8*0.5 = 0.90) so Slot 1 becomes BE-protected
     arena.onTick({
@@ -93,9 +94,9 @@ describe('ShadowArenaService', () => {
 
     byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v271_audit_fix')!.openCount).toBe(2);
-    expect(byId.get('v27_2slot_prot')!.openCount).toBe(2);
-    expect(byId.get('v27_2slot_anti_imp')!.openCount).toBe(2);
+    expect(byId.get('v27_control')!.openCount).toBe(2);
+    expect(byId.get('v27_anti_imp')!.openCount).toBe(2);
+    expect(byId.get('v27_3slot_prot')!.openCount).toBe(2);
 
     // Verify live trades table untouched and shadow decision telemetry persisted
     const liveCount = (db.prepare('SELECT COUNT(*) as c FROM trades').get() as { c: number }).c;
@@ -109,8 +110,8 @@ describe('ShadowArenaService', () => {
     const db = initializeDatabase(':memory:');
     dbs.push(db);
     const repo = new ShadowTradesRepo(db);
-    const v26 = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v26_control')!;
-    const v271 = { ...DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v271_audit_fix')!, enabled: true };
+    const v26 = { ...DEFAULT_SHADOW_VARIANTS[0]!, id: 'v26_control', maxConcurrentPositions: 1 };
+    const v271 = { ...DEFAULT_SHADOW_VARIANTS[0]!, id: 'v271_audit_fix', staleRecoveryBePct: 0.0025, enabled: true };
     const arena = new ShadowArenaService(repo, [v26, v271], true);
 
     const t0 = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -189,7 +190,7 @@ describe('ShadowArenaService', () => {
       nowMs: t0 + 60_000,
     });
 
-    let open = repo.listOpenTrades('v26_control');
+    let open = repo.listOpenTrades(DEFAULT_SHADOW_VARIANTS[0]!.id);
     expect(open).toHaveLength(1);
     expect(open[0]!.status).toBe('PARTIALLY_CLOSED');
     expect(open[0]!.tp1_hit).toBe(1);
@@ -214,9 +215,10 @@ describe('ShadowArenaService', () => {
     expect(lb.variants[0]!.openCount).toBe(0);
 
     // Toggle & reset test
-    const toggled = arena2.toggleVariant('v26_control', false);
+    const firstId = DEFAULT_SHADOW_VARIANTS[0]!.id;
+    const toggled = arena2.toggleVariant(firstId, false);
     expect(toggled?.enabled).toBe(false);
     arena2.resetAll(t0 + 200_000);
-    expect(arena2.listTrades('v26_control', 50)).toHaveLength(0);
+    expect(arena2.listTrades(firstId, 50)).toHaveLength(0);
   });
 });

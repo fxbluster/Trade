@@ -158,7 +158,7 @@ export class AutoPilotManager {
     dailyDrawdownLimitPct: 2.0, // Default 2.0%
   };
 
-  private readonly maxConcurrentPositions = 1;
+  private readonly maxConcurrentPositions = 2;
   private openTradeId: string | null = null;
   private openTradeIds: Map<string, string> = new Map();
   private activeSymbol: string = 'SOLUSDT';
@@ -934,12 +934,17 @@ export class AutoPilotManager {
     const baseThreshold = this.config.consensusThreshold ?? 70;
     const score = snapshot.compositeScore ?? 0;
     if (activeCount === 1) {
-      const slot2MinScore = Math.max(baseThreshold + 12, 72);
+      const slot2MinScore = Math.max(baseThreshold + 2, 72);
       if (score < slot2MinScore) {
+        this.tryRecordGateBlock(sym, markPrice, 'SLOT2_SCORE');
         return;
       }
       const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
-      slotMarginMultiplier = hasProtected ? 0.75 : 0.5;
+      if (!hasProtected) {
+        this.tryRecordGateBlock(sym, markPrice, 'WAIT_SLOT1_PROTECTED');
+        return;
+      }
+      slotMarginMultiplier = 0.75;
     } else if (activeCount === 2) {
       const slot3MinScore = Math.max(baseThreshold + 20, 80);
       if (score < slot3MinScore) {

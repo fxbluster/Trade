@@ -318,18 +318,34 @@ export class BybitAdapter implements BrokerAdapter {
           ? 1
           : 2;
 
-      const res = await this.client.createOrder({
+      const basePayload = {
         symbol: symUpper,
-        side: params.side === 'BUY' ? 'Buy' : 'Sell',
-        orderType: 'Market',
+        side: params.side === 'BUY' ? 'Buy' as const : 'Sell' as const,
+        orderType: 'Market' as const,
         qty: String(snappedQty),
         triggerPrice: String(snappedTrigger),
         triggerDirection,
-        triggerBy: 'MarkPrice',
+        triggerBy: 'MarkPrice' as const,
         reduceOnly: params.reduceOnly ?? true,
         positionIdx: 0,
-        ...(params.clientAlgoId ? { orderLinkId: params.clientAlgoId } : {}),
-      });
+      };
+      let res: any;
+      try {
+        res = await this.client.createOrder({
+          ...basePayload,
+          ...(params.clientAlgoId ? { orderLinkId: params.clientAlgoId } : {}),
+        });
+      } catch (orderErr: any) {
+        if (orderErr instanceof BybitApiError && (orderErr.retCode === 110072 || /duplicate/i.test(orderErr.message))) {
+          const fallbackLinkId = `${(params.clientAlgoId || `tos_${Date.now()}`).slice(0, 30)}_${Date.now().toString(36).slice(-5)}`;
+          res = await this.client.createOrder({
+            ...basePayload,
+            orderLinkId: fallbackLinkId,
+          });
+        } else {
+          throw orderErr;
+        }
+      }
 
       return {
         algoId: String(res?.orderId ?? ''),

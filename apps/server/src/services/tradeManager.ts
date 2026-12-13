@@ -995,7 +995,7 @@ export class TradeManager {
           type: 'STOP_MARKET',
           triggerPrice: bePrice,
           quantity: trade.remaining_qty,
-          clientAlgoId: `tos_${trade.id}_sl`,
+          clientAlgoId: `tos_${trade.id}_be_${Date.now().toString(36).slice(-4)}`,
           reduceOnly: true,
         });
         newSlId = beRes.algoId;
@@ -1012,7 +1012,7 @@ export class TradeManager {
               type: 'STOP_MARKET',
               triggerPrice: originalSlPrice,
               quantity: trade.remaining_qty,
-              clientAlgoId: `tos_${trade.id}_sl`,
+              clientAlgoId: `tos_${trade.id}_slr_${Date.now().toString(36).slice(-4)}`,
               reduceOnly: true,
             });
             newSlId = restoreRes.algoId;
@@ -1138,7 +1138,7 @@ export class TradeManager {
           type: 'STOP_MARKET',
           triggerPrice: formattedNewSl,
           quantity: trade.remaining_qty,
-          clientAlgoId: `tos_${trade.id}_sl`,
+          clientAlgoId: `tos_${trade.id}_tr_${Date.now().toString(36).slice(-4)}`,
           reduceOnly: true,
         });
         newSlId = slRes.algoId;
@@ -1154,7 +1154,7 @@ export class TradeManager {
               type: 'STOP_MARKET',
               triggerPrice: originalSlPrice,
               quantity: trade.remaining_qty,
-              clientAlgoId: `tos_${trade.id}_sl`,
+              clientAlgoId: `tos_${trade.id}_slr_${Date.now().toString(36).slice(-4)}`,
               reduceOnly: true,
             });
             newSlId = restoreRes.algoId;
@@ -1333,7 +1333,7 @@ export class TradeManager {
               type: 'STOP_MARKET',
               triggerPrice: trade.stop_loss,
               quantity: newRemaining,
-              clientAlgoId: `tos_${trade.id}_sl`,
+              clientAlgoId: `tos_${trade.id}_tp1r_${Date.now().toString(36).slice(-4)}`,
               reduceOnly: true,
             });
             this.tradesRepo.update(trade.id, { sl_algo_id: newSlRes.algoId });

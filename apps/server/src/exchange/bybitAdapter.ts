@@ -243,13 +243,16 @@ export class BybitAdapter implements BrokerAdapter {
       let executedQty = 0;
       let avgPrice = 0;
 
-      if (!isLimit && orderId) {
-        await new Promise((r) => setTimeout(r, 120));
-        const checked = await this.getOrder(symUpper, orderId).catch(() => null);
-        if (checked) {
-          status = checked.status;
-          executedQty = checked.executedQty;
-          avgPrice = checked.avgPrice;
+      if ((!isLimit || timeInForce === 'IOC' || timeInForce === 'FOK') && orderId) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 150 : 250));
+          const checked = await this.getOrder(symUpper, orderId).catch(() => null);
+          if (checked && (checked.executedQty > 0 || checked.status === 'FILLED' || checked.status === 'CANCELED' || checked.status === 'REJECTED')) {
+            status = checked.status;
+            executedQty = checked.executedQty;
+            avgPrice = checked.avgPrice;
+            break;
+          }
         }
       }
 
@@ -483,7 +486,9 @@ export class BybitAdapter implements BrokerAdapter {
       }
       if (!found) return null;
 
+      const cumExecQty = parseFloat(found.cumExecQty ?? '0') || 0;
       if (
+        cumExecQty <= 0 &&
         (found.orderStatus === 'Cancelled' || found.orderStatus === 'Rejected') &&
         (/CancelByPostOnly|PostOnly/i.test(String(found.cancelType || '')) ||
           /EC_PostOnlyWillTakeLiquidity|PostOnly/i.test(String(found.rejectReason || '')))

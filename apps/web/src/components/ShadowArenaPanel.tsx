@@ -305,7 +305,14 @@ export const ShadowArenaPanel: React.FC = () => {
                 <span className="text-[#7d8590]">|</span>
                 <span className="text-[#e6edf3]">PF {selectedVariant.profitFactor.toFixed(2)}</span>
                 <span className="text-[#7d8590]">|</span>
-                <span className="text-[#7d8590]">Açıq: {selectedVariant.openCount}</span>
+                <span className="text-[#7d8590]">
+                  Açıq: {selectedVariant.openCount}
+                  {selectedVariant.openCount > 0 && (
+                    <span className={`ml-1 font-semibold ${selectedVariant.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                      ({formatUsd(selectedVariant.unrealizedPnlUsd, true)})
+                    </span>
+                  )}
+                </span>
                 {selectedVariant.cooldownActive && (
                   <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/15 text-[#f0b90b] font-bold">COOLDOWN</span>
                 )}
@@ -422,7 +429,14 @@ export const ShadowArenaPanel: React.FC = () => {
                       <td className={`py-1 px-2 text-right font-semibold ${v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
                         {formatUsd(v.netPnlUsd, true)}
                       </td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.openCount}</td>
+                      <td className="py-1 px-2 text-right text-[#e6edf3] tabular-nums whitespace-nowrap">
+                        {v.openCount}
+                        {v.openCount > 0 && (
+                          <span className={`ml-1 ${v.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                            ({formatUsd(v.unrealizedPnlUsd, true)})
+                          </span>
+                        )}
+                      </td>
                       <td className="py-1 px-2 text-right" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"

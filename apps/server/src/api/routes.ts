@@ -4,9 +4,13 @@ import polka, { type PolkaInstance, type Request, type Response } from 'polka';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeOrderPreview,
+  isLiveBrokerMode,
+  PROPFIRM_PRESETS,
   type OpenOrderRequest,
   type OrderPreviewResponse,
   type BrokerMode,
+  type ExchangeFeed,
+  type PropFirmProfileId,
   type CockpitState,
   type TechnicalSummary,
   type KlineCandle,
@@ -16,6 +20,16 @@ import {
   type ConfluenceSnapshot,
   type CvdSnapshot
 } from '@tradeos/shared';
+import {
+  EXCHANGE_FEED,
+  BYBIT_TESTNET_API_KEY,
+  BYBIT_TESTNET_API_SECRET,
+  BYBIT_LIVE_API_KEY,
+  BYBIT_LIVE_API_SECRET,
+  BYBIT_RECV_WINDOW,
+} from '../config.js';
+import { BybitClient } from '../exchange/bybitClient.js';
+import type { MarketStreams } from '../exchange/marketStreams.js';
 import {
   TradesRepo,
   RiskStateRepo,
@@ -73,8 +87,10 @@ export interface AppContext {
   tradeManager: TradeManager;
   broker: BrokerAdapter;
   binanceClient?: BinanceClient;
+  bybitClient?: BybitClient;
+  exchangeFeed?: ExchangeFeed;
   db: DatabaseSync;
-  streamsManager?: BinanceStreamsManager;
+  streamsManager?: MarketStreams;
   cvdEngine?: CvdEngine;
   confluenceEngine?: ConfluenceEngine;
   getConfluenceSnapshot?: (symbol: string) => ConfluenceSnapshot | null;
@@ -259,7 +275,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
   app.get('/api/health', (req: Request, res: Response) => {
     const exchangeHealth = (ctx.broker as unknown as { getHealth?: () => string })?.getHealth?.() || 'HEALTHY';
     const wsConnected = ctx.streamsManager
-      ? (ctx.streamsManager as unknown as { isWsConnected?: () => boolean })?.isWsConnected?.() ?? true
+      ? ctx.streamsManager.isConnected()
       : true;
 
     sendJson(res, 200, {
@@ -269,7 +285,9 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       exchangeHealth,
       wsConnected,
       brokerMode: ctx.broker.mode,
-      restLatency: ctx.binanceClient?.getLatencyStats?.(),
+      exchangeFeed: ctx.exchangeFeed ?? EXCHANGE_FEED,
+      restLatency:
+        ctx.bybitClient?.getRestLatencyStats?.() ?? ctx.binanceClient?.getLatencyStats?.(),
     });
   });
 
@@ -395,6 +413,14 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
 
       if (interval === '5s' || interval === '15s') {
         const stepSec = interval === '5s' ? 5 : 15;
+        if (ctx.streamsManager) {
+          const aggTrades = await ctx.streamsManager.getRecentAggTrades(symbol, 1000, endTime);
+          const klines = aggregateTradesToKlines(
+            aggTrades.map((t) => ({ p: t.price, q: t.qty, T: t.time })),
+            stepSec
+          );
+          return sendJson(res, 200, { symbol, interval, klines });
+        }
         let aggUrl = `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=1000`;
         if (endTime !== undefined) aggUrl += `&endTime=${endTime}`;
         const aggRes = await fetch(aggUrl, { signal: AbortSignal.timeout(5000) });
@@ -408,6 +434,11 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
 
       if (ctx.getKlines) {
         const klines = await ctx.getKlines(symbol, interval, limit, startTime, endTime);
+        return sendJson(res, 200, { symbol, interval, klines });
+      }
+
+      if (ctx.streamsManager) {
+        const klines = await ctx.streamsManager.getHistoricalKlines(symbol, interval, limit, startTime, endTime);
         return sendJson(res, 200, { symbol, interval, klines });
       }
 
@@ -483,11 +514,26 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     sendJson(res, 200, { success: true, symbol: cleanSymbol });
   });
 
-  // 7. POST /api/broker/mode — Switch between BINANCE_DEMO and LOCAL_PAPER
+  // 7. POST /api/broker/mode — Switch between LOCAL_PAPER, BINANCE_DEMO, BYBIT_TESTNET, BYBIT_LIVE
   app.post('/api/broker/mode', (req: Request, res: Response) => {
     const { mode } = (req.body || {}) as { mode?: BrokerMode };
-    if (!mode || (mode !== 'BINANCE_DEMO' && mode !== 'LOCAL_PAPER')) {
-      return sendJson(res, 400, { error: 'Invalid broker mode. Must be BINANCE_DEMO or LOCAL_PAPER' });
+    const validModes: BrokerMode[] = ['LOCAL_PAPER', 'BINANCE_DEMO', 'BYBIT_TESTNET', 'BYBIT_LIVE'];
+    if (!mode || !validModes.includes(mode)) {
+      return sendJson(res, 400, {
+        error: 'Invalid broker mode. Must be LOCAL_PAPER, BINANCE_DEMO, BYBIT_TESTNET, or BYBIT_LIVE',
+      });
+    }
+
+    const activeFeed = ctx.exchangeFeed ?? EXCHANGE_FEED;
+    if ((mode === 'BYBIT_TESTNET' || mode === 'BYBIT_LIVE') && activeFeed !== 'bybit') {
+      return sendJson(res, 409, {
+        error: `Cannot switch to ${mode} while EXCHANGE_FEED=${activeFeed}. Set EXCHANGE_FEED=bybit and restart.`,
+      });
+    }
+    if (mode === 'BINANCE_DEMO' && activeFeed !== 'binance') {
+      return sendJson(res, 409, {
+        error: `Cannot switch to BINANCE_DEMO while EXCHANGE_FEED=${activeFeed}. Set EXCHANGE_FEED=binance and restart.`,
+      });
     }
 
     // Guard: conflict if active open position exists
@@ -511,13 +557,30 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
 
     try {
-      const newAdapter =
-        mode === 'BINANCE_DEMO'
-          ? BrokerFactory.getAdapter('BINANCE_DEMO', {
-              db: ctx.db,
-              client: ctx.binanceClient ?? new BinanceClient(),
-            })
-          : BrokerFactory.getAdapter('LOCAL_PAPER', { db: ctx.db });
+      let newAdapter: BrokerAdapter;
+      if (mode === 'BINANCE_DEMO') {
+        newAdapter = BrokerFactory.getAdapter('BINANCE_DEMO', {
+          db: ctx.db,
+          client: ctx.binanceClient ?? new BinanceClient(),
+        });
+      } else if (mode === 'BYBIT_TESTNET' || mode === 'BYBIT_LIVE') {
+        const isTestnet = mode === 'BYBIT_TESTNET';
+        const bybitClient =
+          ctx.bybitClient && ctx.bybitClient.isTestnet === isTestnet
+            ? ctx.bybitClient
+            : new BybitClient({
+                isTestnet,
+                apiKey: isTestnet ? BYBIT_TESTNET_API_KEY : BYBIT_LIVE_API_KEY,
+                apiSecret: isTestnet ? BYBIT_TESTNET_API_SECRET : BYBIT_LIVE_API_SECRET,
+                recvWindow: BYBIT_RECV_WINDOW,
+              });
+        newAdapter = BrokerFactory.getAdapter(mode, {
+          db: ctx.db,
+          bybitClient,
+        });
+      } else {
+        newAdapter = BrokerFactory.getAdapter('LOCAL_PAPER', { db: ctx.db });
+      }
       ctx.broker = newAdapter;
       ctx.tradeManager.setBroker(newAdapter);
       ctx.tradeManager.setBrokerMode(mode);
@@ -974,6 +1037,9 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     sendJson(res, 200, {
       generatedAt: Date.now(),
       activeSymbol: activeSym,
+      exchangeFeed: ctx.exchangeFeed ?? EXCHANGE_FEED,
+      brokerMode: ctx.broker.mode,
+      propFirmProfile: ctx.propFirmRiskGuard?.getProfileConfig() ?? null,
       autoPilot: autoCfg,
       confluence: snap
         ? {
@@ -1060,7 +1126,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
     try {
       const walletBalance = await resolvePropFirmWalletBalance(ctx);
-      if (ctx.broker.mode === 'BINANCE_DEMO' && ctx.pnlService) {
+      if (isLiveBrokerMode(ctx.broker.mode) && ctx.pnlService) {
         const pnl = await ctx.pnlService.getPnlSummary(resolveActiveSymbol()).catch(() => null);
         const acct = await ctx.broker.getAccount().catch(() => null);
         if (pnl) {
@@ -1083,6 +1149,60 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { error: `Failed to retrieve prop firm status: ${msg}` });
+    }
+  });
+
+  // 25b. GET /api/propfirm/profile & POST /api/propfirm/profile — Configurable PropFirm Profiles
+  app.get('/api/propfirm/profile', (_req: Request, res: Response) => {
+    if (!ctx.propFirmRiskGuard) {
+      return sendJson(res, 503, { error: 'PropFirmRiskGuard not initialized' });
+    }
+    const config = ctx.propFirmRiskGuard.getProfileConfig();
+    sendJson(res, 200, {
+      profileId: config.profileId,
+      config,
+      presets: PROPFIRM_PRESETS,
+    });
+  });
+
+  app.post('/api/propfirm/profile', async (req: Request, res: Response) => {
+    if (!ctx.propFirmRiskGuard) {
+      return sendJson(res, 503, { error: 'PropFirmRiskGuard not initialized' });
+    }
+    const { profileId } = (req.body || {}) as { profileId?: PropFirmProfileId };
+    if (!profileId || !(profileId in PROPFIRM_PRESETS)) {
+      return sendJson(res, 400, {
+        error: `Invalid PropFirm profileId. Must be one of: ${Object.keys(PROPFIRM_PRESETS).join(', ')}`,
+      });
+    }
+
+    const active = tradesRepo.getActivePosition(ctx.broker.mode);
+    if (
+      active &&
+      (active.status === 'OPEN' ||
+        active.status === 'PARTIALLY_CLOSED' ||
+        active.status === 'CLOSING' ||
+        active.status === 'CLOSING_IN_PROGRESS')
+    ) {
+      return sendJson(res, 409, {
+        error: 'Cannot switch PropFirm profile while an active position is open',
+      });
+    }
+
+    try {
+      const walletBalance = await resolvePropFirmWalletBalance(ctx);
+      settingsRepo.set('propfirm_profile', profileId);
+      const status = ctx.propFirmRiskGuard.switchProfile(profileId, walletBalance);
+      const config = ctx.propFirmRiskGuard.getProfileConfig();
+      sendJson(res, 200, {
+        success: true,
+        profileId,
+        config,
+        status,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: `Failed to switch PropFirm profile: ${msg}` });
     }
   });
 

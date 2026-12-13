@@ -435,6 +435,36 @@ describe('Prop Firm REST Routes (/api/propfirm/*)', () => {
     const res = await invokeRoute('POST', '/api/symbol', { symbol: 'BTCUSDT' });
     expect(res.status).toBe(409);
   });
+
+  it('GET/POST /api/propfirm/profile returns presets, rejects invalid or open position (409), and switches cleanly', async () => {
+    const getRes = await invokeRoute('GET', '/api/propfirm/profile');
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.profileId).toBe('UPCOMERS_50K');
+    expect(getRes.body.presets.HYROTRADER_2STEP).toBeDefined();
+
+    // Invalid profile -> 400
+    const badRes = await invokeRoute('POST', '/api/propfirm/profile', { profileId: 'UNKNOWN_FIRM' });
+    expect(badRes.status).toBe(400);
+
+    // Open position -> 409 Conflict
+    const tradesRepo = new TradesRepo(db);
+    tradesRepo.insert(makeOpenTrade('open-trade-prof-1', 'SOLUSDT'));
+    const conflictRes = await invokeRoute('POST', '/api/propfirm/profile', {
+      profileId: 'HYROTRADER_2STEP',
+    });
+    expect(conflictRes.status).toBe(409);
+
+    // Close position -> 200 switch to HYROTRADER_2STEP
+    tradesRepo.update('open-trade-prof-1', { status: 'CLOSED' });
+    const okRes = await invokeRoute('POST', '/api/propfirm/profile', {
+      profileId: 'HYROTRADER_2STEP',
+    });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.profileId).toBe('HYROTRADER_2STEP');
+    expect(okRes.body.config.accountSizeUsd).toBe(10_000);
+    expect(okRes.body.status.profileId).toBe('HYROTRADER_2STEP');
+    expect(okRes.body.status.drawdownMode).toBe('STATIC');
+  });
 });
 
 describe('WsHub.broadcastPropFirmStatus throttling', () => {

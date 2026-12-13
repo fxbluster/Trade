@@ -1105,4 +1105,64 @@ describe('TradeOS v2 16 REST Routes', () => {
     expect(resetBalRes.status).toBe(200);
     expect(settingsRepo.get('paper_wallet_balance')).toEqual({ balance: 5000, currency: 'USDT' });
   });
+
+  it('26. POST /api/broker/mode returns 409 Conflict when EXCHANGE_FEED mismatches requested live broker mode', async () => {
+    const binanceFeedApp = polka();
+    registerRoutes(binanceFeedApp, {
+      ...ctx,
+      exchangeFeed: 'binance',
+    });
+
+    const callWithFeed = (appInst: ReturnType<typeof polka>, body: unknown) =>
+      new Promise<{ status: number; body: any }>((resolve) => {
+        const emitter = new EventEmitter();
+        const req = Object.assign(emitter, {
+          method: 'POST',
+          url: '/api/broker/mode',
+          path: '/api/broker/mode',
+          headers: {
+            host: `127.0.0.1:${PORT}`,
+            authorization: `Bearer ${SESSION_TOKEN}`,
+          },
+          params: {},
+          query: {},
+          body: {},
+          socket: { remoteAddress: '127.0.0.1' },
+        }) as unknown as Request;
+
+        let statusCode = 200;
+        let responseBody = '';
+        const res = {
+          statusCode: 200,
+          setHeader: vi.fn(),
+          getHeader: vi.fn(),
+          end(data?: string) {
+            if (data) responseBody = data;
+            resolve({ status: statusCode, body: responseBody ? JSON.parse(responseBody) : null });
+          },
+        } as unknown as Response;
+        Object.defineProperty(res, 'statusCode', {
+          get: () => statusCode,
+          set: (val: number) => { statusCode = val; },
+        });
+        appInst.handler(req, res, { pathname: '/api/broker/mode', query: {} });
+        process.nextTick(() => {
+          emitter.emit('data', Buffer.from(JSON.stringify(body)));
+          emitter.emit('end');
+        });
+      });
+
+    const bybitRes = await callWithFeed(binanceFeedApp, { mode: 'BYBIT_TESTNET' });
+    expect(bybitRes.status).toBe(409);
+    expect(bybitRes.body.error).toContain('EXCHANGE_FEED=binance');
+
+    const bybitFeedApp = polka();
+    registerRoutes(bybitFeedApp, {
+      ...ctx,
+      exchangeFeed: 'bybit',
+    });
+    const binanceRes = await callWithFeed(bybitFeedApp, { mode: 'BINANCE_DEMO' });
+    expect(binanceRes.status).toBe(409);
+    expect(binanceRes.body.error).toContain('EXCHANGE_FEED=bybit');
+  });
 });

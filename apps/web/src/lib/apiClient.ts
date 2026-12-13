@@ -18,6 +18,8 @@ import type {
   PnlSummaryResponse,
   PropFirmStatusResponse,
   PropFirmCertificateResponse,
+  PropFirmProfileId,
+  PropFirmProfileResponse,
   ShadowLeaderboardResponse,
   ShadowTradeRecord,
   ShadowVariantStats,
@@ -503,6 +505,22 @@ export const apiClient = {
 
   async getPropFirmStatus(): Promise<PropFirmStatusResponse> {
     return request<PropFirmStatusResponse>('/api/propfirm/status');
+  },
+
+  async getPropFirmProfile(): Promise<PropFirmProfileResponse> {
+    return request<PropFirmProfileResponse>('/api/propfirm/profile');
+  },
+
+  async setPropFirmProfile(
+    profileId: PropFirmProfileId
+  ): Promise<{ success: boolean; profileId: PropFirmProfileId; status: PropFirmStatusResponse }> {
+    return request<{ success: boolean; profileId: PropFirmProfileId; status: PropFirmStatusResponse }>(
+      '/api/propfirm/profile',
+      {
+        method: 'POST',
+        body: JSON.stringify({ profileId }),
+      }
+    );
   },
 
   async startNewPropFirmCycle(): Promise<{ ok: boolean; status: PropFirmStatusResponse; autoPilotState?: string }> {

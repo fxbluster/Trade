@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
-import type { PropFirmChallengeCycle, PropFirmCycleStatus, PropFirmQuestionVerdict } from '@tradeos/shared';
+import {
+  PROPFIRM_PRESETS,
+  type PropFirmChallengeCycle,
+  type PropFirmCycleStatus,
+  type PropFirmProfileId,
+  type PropFirmQuestionVerdict,
+} from '@tradeos/shared';
 import {
   AlertTriangle,
   Award,
@@ -133,8 +139,10 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
   const activePosition = useMarketStore((s) => s.activePosition);
   const autoPilotState = useMarketStore((s) => s.autoPilot.state);
   const startNewPropFirmCycle = useMarketStore((s) => s.startNewPropFirmCycle);
+  const setPropFirmProfile = useMarketStore((s) => s.setPropFirmProfile);
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(defaultHistoryOpen);
   const [isStartingCycle, setIsStartingCycle] = useState(false);
+  const [isSwitchingProfile, setIsSwitchingProfile] = useState(false);
   const [cycleError, setCycleError] = useState<string | null>(null);
   const [isDownloadingCert, setIsDownloadingCert] = useState(false);
   const [certError, setCertError] = useState<string | null>(null);
@@ -208,6 +216,23 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
     }
   };
 
+  const handleProfileChange = async (nextProfileId: PropFirmProfileId) => {
+    if (isSwitchingProfile || isNewCycleDisabled) return;
+    setIsSwitchingProfile(true);
+    setCycleError(null);
+    try {
+      await setPropFirmProfile(nextProfileId);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'PropFirm profili dəyişdirilərkən xəta baş verdi.';
+      setCycleError(msg);
+    } finally {
+      setIsSwitchingProfile(false);
+    }
+  };
+
   const handleDownloadCertificate = async () => {
     if (isDownloadingCert) return;
     setIsDownloadingCert(true);
@@ -259,8 +284,31 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
         <div className="flex items-center space-x-1.5">
           <Trophy className="w-3.5 h-3.5 text-[#f0b90b] flex-shrink-0" />
           <span className="font-bold text-[11px] text-[#e6edf3] tracking-wide whitespace-nowrap">
-            Upcomers $50K Challenge (Sadə Dildə)
+            {status?.profileLabel ?? 'Upcomers $50K Challenge (Sadə Dildə)'}
           </span>
+          <select
+            aria-label="PropFirm Profile"
+            data-testid="propfirm-profile-select"
+            value={status?.profileId ?? 'UPCOMERS_50K'}
+            disabled={isSwitchingProfile || isNewCycleDisabled}
+            onChange={(e) => void handleProfileChange(e.target.value as PropFirmProfileId)}
+            className="bg-[#151d2c] text-[#e6edf3] border border-[#263248] rounded px-1.5 py-0 text-[10px] font-semibold outline-none cursor-pointer disabled:opacity-50"
+          >
+            {Object.values(PROPFIRM_PRESETS).map((preset) => (
+              <option key={preset.profileId} value={preset.profileId}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+          {status?.consistencyWarning && (
+            <span
+              data-testid="propfirm-consistency-warning"
+              className="px-1.5 py-0 rounded text-[10px] bg-[#f0b90b]/15 text-[#f0b90b] border border-[#f0b90b]/40 font-bold whitespace-nowrap"
+              title="Günlük qazanc hədəfin 40%-ni keçib (HyroTrader Consistency Rule xəbərdarlığı)"
+            >
+              ⚠ {status.dailyProfitSharePct?.toFixed(1)}% / {status.maxDailyProfitSharePct}% Limit
+            </span>
+          )}
           {cycle && (
             <span className="px-1.5 py-0 rounded text-[10px] bg-[#151d2c] text-[#7d8590] border border-[#151d2c] tabular-nums whitespace-nowrap">
               Dövrə #{cycle.cycleNumber}

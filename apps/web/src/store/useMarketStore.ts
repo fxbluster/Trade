@@ -20,6 +20,7 @@ import type {
   LiquiditySweep,
   FactorTelemetryEvent,
   PropFirmStatusResponse,
+  PropFirmProfileId,
   ExchangePositionSummary,
 } from '@tradeos/shared';
 import type { WsStatus, TickData, AnalysisData, PositionEventData, AutoPilotStatusData } from '../lib/wsClient';
@@ -122,6 +123,7 @@ export interface MarketStoreState {
   setPropFirmStatus: (status: PropFirmStatusResponse | null) => void;
   refreshPropFirmStatus: () => Promise<void>;
   startNewPropFirmCycle: () => Promise<PropFirmStatusResponse>;
+  setPropFirmProfile: (profileId: PropFirmProfileId) => Promise<PropFirmStatusResponse>;
 }
 
 const defaultAccount: AccountInfo = {
@@ -587,6 +589,12 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
 
   startNewPropFirmCycle: async () => {
     const res = await apiClient.startNewPropFirmCycle();
+    set({ propFirmStatus: res.status });
+    return res.status;
+  },
+
+  setPropFirmProfile: async (profileId: PropFirmProfileId) => {
+    const res = await apiClient.setPropFirmProfile(profileId);
     set({ propFirmStatus: res.status });
     return res.status;
   },

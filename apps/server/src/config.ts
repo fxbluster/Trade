@@ -17,8 +17,18 @@ export const PORT: number = Number(process.env.PORT) || 3400;
 export const HOST: string = process.env.HOST || '127.0.0.1';
 export const DB_PATH: string = process.env.DB_PATH || path.resolve(process.cwd(), 'data/tradeos.db');
 
+import type { ExchangeFeed } from '@tradeos/shared';
+
+export const EXCHANGE_FEED: ExchangeFeed =
+  process.env.EXCHANGE_FEED?.trim().toLowerCase() === 'bybit' ? 'bybit' : 'binance';
+
 export const BINANCE_DEMO_API_KEY: string = process.env.BINANCE_DEMO_API_KEY || '';
 export const BINANCE_DEMO_API_SECRET: string = process.env.BINANCE_DEMO_API_SECRET || '';
+export const BYBIT_TESTNET_API_KEY: string = process.env.BYBIT_TESTNET_API_KEY || '';
+export const BYBIT_TESTNET_API_SECRET: string = process.env.BYBIT_TESTNET_API_SECRET || '';
+export const BYBIT_LIVE_API_KEY: string = process.env.BYBIT_LIVE_API_KEY || '';
+export const BYBIT_LIVE_API_SECRET: string = process.env.BYBIT_LIVE_API_SECRET || '';
+export const BYBIT_RECV_WINDOW: string = process.env.BYBIT_RECV_WINDOW || '5000';
 export const GEMINI_API_KEY: string = process.env.GEMINI_API_KEY || '';
 export const WEBHOOK_SECRET: string = process.env.WEBHOOK_SECRET || '';
 export const CRYPTOPANIC_API_KEY: string = process.env.CRYPTOPANIC_API_KEY || '';

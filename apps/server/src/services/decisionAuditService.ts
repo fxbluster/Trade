@@ -968,7 +968,9 @@ export class DecisionAuditService {
   /**
    * Reconciles offline kline gaps for open shadow setups and pending factor telemetry records on boot.
    */
-  public async recoverDowntimeGaps(client: BinanceClient): Promise<void> {
+  public async recoverDowntimeGaps(client: {
+    getKlines: (symbol: string, interval: string, limit: number, startTime?: number, endTime?: number) => Promise<any[]>;
+  }): Promise<void> {
     const openSetups = this.repo.getOpenShadowSetups();
     for (const setup of openSetups) {
       try {

@@ -10,6 +10,7 @@ import type {
   ShadowVariantConfig,
 } from '@tradeos/shared';
 import { DEFAULT_SYMBOL_RULES, snapPriceToTick } from '../../exchange/binanceClient.js';
+import type { SymbolPrecisionRule } from '../../exchange/bybitClient.js';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
 import {
   DEFAULT_SHADOW_VARIANTS,
@@ -52,6 +53,7 @@ export interface Recorder1sReplayOptions {
   maxAmendments?: number;
   realism?: boolean;
   closeOpenAtEnd?: boolean;
+  symbolRules?: Record<string, SymbolPrecisionRule>;
   initialEvents?: EconomicEvent[];
   initialCandles?: Record<
     string,
@@ -362,7 +364,8 @@ export function runRecorder1sReplay(
     if (c1m.length < 20 || c15m.length < 15) continue;
 
     const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : closePx) : closePx;
-    const tickSize = DEFAULT_SYMBOL_RULES[sym]?.tickSize ?? 0.01;
+    const tickSize =
+      options.symbolRules?.[sym]?.tickSize ?? DEFAULT_SYMBOL_RULES[sym]?.tickSize ?? 0.01;
     const ind1m = calculateIndicators(c1m, tickSize);
     const ind15m = calculateIndicators(c15m, tickSize);
     const recent1m = c1m.slice(-20);

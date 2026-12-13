@@ -1,29 +1,34 @@
 import WebSocket from 'ws';
 import type { KlineCandle } from '@tradeos/shared';
 import { BinanceClient } from './binanceClient.js';
+import type {
+  MarketStreams,
+  MarkPriceEvent,
+  KlineEvent,
+  AggTradeEvent,
+  DepthEvent,
+  MarkPriceRestSnapshot,
+  MarkPriceListener,
+  KlineListener,
+  AggTradeListener,
+  DepthListener,
+  UserDataListener,
+  ReconcileListener,
+} from './marketStreams.js';
 
-export interface MarkPriceEvent {
-  symbol: string;
-  markPrice: number;
-  fundingRate: number | null;
-  nextFundingTime: number | null;
-  time: number;
-}
-
-export interface KlineEvent {
-  symbol: string;
-  interval: string;
-  candle: KlineCandle;
-  isFinal: boolean;
-}
-
-export interface AggTradeEvent {
-  symbol: string;
-  price: number;
-  qty: number;
-  isBuyerMaker: boolean;
-  time: number;
-}
+export type {
+  MarkPriceEvent,
+  KlineEvent,
+  AggTradeEvent,
+  DepthEvent,
+  MarkPriceRestSnapshot,
+  MarkPriceListener,
+  KlineListener,
+  AggTradeListener,
+  DepthListener,
+  UserDataListener,
+  ReconcileListener,
+};
 
 export interface BinanceStreamsOptions {
   client: BinanceClient;
@@ -33,26 +38,12 @@ export interface BinanceStreamsOptions {
   safetySyncIntervalMs?: number; // default: 45s (45,000ms)
 }
 
-export type MarkPriceListener = (event: MarkPriceEvent) => void;
-export type KlineListener = (event: KlineEvent) => void;
-export type AggTradeListener = (event: AggTradeEvent) => void;
-export interface DepthEvent {
-  symbol: string;
-  bids: [number, number][];
-  asks: [number, number][];
-  time: number;
-}
-export type DepthListener = (event: DepthEvent) => void;
-
-export type UserDataListener = (event: any) => void;
-export type ReconcileListener = (reason: string) => void;
-
 /**
  * BinanceStreamsManager multiplexes Mainnet public market streams (mark price, klines, aggTrade CVD)
  * and manages the lifecycle of the Testnet User Data WebSocket stream with automatic keepalive,
  * emergency termination on -1125, reconnection, and a 45-second safety poll for active trades.
  */
-export class BinanceStreamsManager {
+export class BinanceStreamsManager implements MarketStreams {
   private client: BinanceClient;
   private publicWsBaseUrl: string;
   private userDataWsBaseUrl: string;
@@ -92,6 +83,117 @@ export class BinanceStreamsManager {
       'wss://stream.binancefuture.com/ws';
     this.keepAliveIntervalMs = options.keepAliveIntervalMs || 20 * 60 * 1000; // 20 minutes
     this.safetySyncIntervalMs = options.safetySyncIntervalMs || 45 * 1000; // 45 seconds
+  }
+
+  /**
+   * Returns true if the public market WebSocket is currently open.
+   */
+  isConnected(): boolean {
+    return this.publicWs?.readyState === WebSocket.OPEN;
+  }
+
+  isRateLimited(): boolean {
+    return this.client.isBanned() || this.client.getExchangeHealth() === 'BANNED';
+  }
+
+  async getHistoricalKlines(
+    symbol: string,
+    interval: string,
+    limit: number,
+    startTimeMs?: number,
+    endTimeMs?: number
+  ): Promise<KlineCandle[]> {
+    const sym = symbol.toUpperCase();
+    try {
+      const raw = await this.client.getKlines(sym, interval, limit, startTimeMs, endTimeMs);
+      if (Array.isArray(raw) && raw.length > 0) {
+        return raw.map((k: any) => ({
+          time: Math.floor(Number(k[0]) / 1000),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[5]),
+        }));
+      }
+    } catch {
+      // Fall through to public REST fallback
+    }
+    let url = `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    if (startTimeMs !== undefined) url += `&startTime=${Math.floor(startTimeMs)}`;
+    if (endTimeMs !== undefined) url += `&endTime=${Math.floor(endTimeMs)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as (string | number)[][];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((row) => ({
+      time: Math.floor(Number(row[0]) / 1000),
+      open: Number(row[1]),
+      high: Number(row[2]),
+      low: Number(row[3]),
+      close: Number(row[4]),
+      volume: Number(row[5]),
+    }));
+  }
+
+  async getInitialDepth(
+    symbol: string,
+    limit: number = 20
+  ): Promise<{ bids: [number, number][]; asks: [number, number][] }> {
+    const sym = symbol.toUpperCase();
+    const resp = await fetch(
+      `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=${limit}`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    if (!resp.ok) return { bids: [], asks: [] };
+    const data = (await resp.json()) as {
+      bids?: [string, string][];
+      asks?: [string, string][];
+    };
+    return {
+      bids: (data.bids ?? []).map((b) => [parseFloat(b[0]), parseFloat(b[1])]),
+      asks: (data.asks ?? []).map((a) => [parseFloat(a[0]), parseFloat(a[1])]),
+    };
+  }
+
+  async getMarkPrice(symbol: string): Promise<MarkPriceRestSnapshot | null> {
+    const sym = symbol.toUpperCase();
+    const mp = await this.client.getMarkPrice(sym);
+    if (!mp || mp.markPrice === undefined) return null;
+    const price = parseFloat(mp.markPrice);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    return {
+      symbol: sym,
+      markPrice: price,
+      fundingRate: mp.lastFundingRate !== undefined ? parseFloat(mp.lastFundingRate) : null,
+      nextFundingTime: mp.nextFundingTime ? Number(mp.nextFundingTime) : null,
+    };
+  }
+
+  async getRecentAggTrades(
+    symbol: string,
+    limit: number = 1000,
+    endTimeMs?: number
+  ): Promise<AggTradeEvent[]> {
+    const sym = symbol.toUpperCase();
+    let url = `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=${limit}`;
+    if (endTimeMs !== undefined) url += `&endTime=${Math.floor(endTimeMs)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as Array<{
+      p: string | number;
+      q: string | number;
+      T: number;
+      m?: boolean;
+    }>;
+    if (!Array.isArray(raw)) return [];
+    return raw.map((t) => ({
+      symbol: sym,
+      price: Number(t.p),
+      qty: Number(t.q),
+      isBuyerMaker: Boolean(t.m),
+      time: Number(t.T),
+    }));
   }
 
   /**

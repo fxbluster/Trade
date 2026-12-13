@@ -27,6 +27,7 @@ import { TradesRepo, SettingsRepo, ExecutionChaseLogsRepo, GateBlocksRepo } from
 import { TradeManager } from './tradeManager.js';
 import {
   ExchangeDegradedError,
+  PostOnlyRejectedError,
   type BrokerAdapter,
   type OrderExecutionResult,
   type PositionInfo,
@@ -1294,6 +1295,9 @@ export class AutoPilotManager {
               order = await this.broker.getOrder(symbol, orderId);
               break;
             } catch (err) {
+              if (err instanceof PostOnlyRejectedError) {
+                throw err;
+              }
               if (err instanceof ExchangeDegradedError && attempt === 0) {
                 await new Promise((r) => setTimeout(r, 100));
                 continue;

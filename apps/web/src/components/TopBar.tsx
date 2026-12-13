@@ -121,8 +121,8 @@ export const TopBar: React.FC = () => {
   const formattedUptime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   const startTimeStr = bootTimeMs ? new Date(bootTimeMs).toLocaleTimeString('az-AZ', { timeZone: 'Asia/Baku', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : 'N/A';
 
-  const handleBrokerToggle = async () => {
-    const nextMode: BrokerMode = brokerMode === 'BINANCE_DEMO' ? 'LOCAL_PAPER' : 'BINANCE_DEMO';
+  const handleBrokerChange = async (nextMode: BrokerMode) => {
+    if (nextMode === brokerMode) return;
     setIsSwitchingBroker(true);
     try {
       await setBrokerMode(nextMode);
@@ -316,20 +316,47 @@ export const TopBar: React.FC = () => {
           </span>
         </button>
 
-        {/* Broker Mode Switch & Testnet Badge */}
-        <button
-          onClick={handleBrokerToggle}
-          disabled={isSwitchingBroker}
-          className={`px-2.5 py-1 rounded font-bold transition-colors flex items-center space-x-1.5 ${
-            brokerMode === 'BINANCE_DEMO'
-              ? 'bg-[#f0b90b]/15 text-[#f0b90b] border border-[#f0b90b]/40 hover:bg-[#f0b90b]/25 shadow-sm'
-              : 'bg-[#2962ff]/15 text-[#2962ff] border border-[#2962ff]/40 hover:bg-[#2962ff]/25'
+        {/* Broker Mode Switch & Exchange Badge */}
+        <div
+          className={`px-2 py-1 rounded font-bold transition-colors flex items-center space-x-1.5 ${
+            brokerMode === 'LOCAL_PAPER'
+              ? 'bg-[#2962ff]/15 text-[#2962ff] border border-[#2962ff]/40'
+              : brokerMode === 'BYBIT_LIVE'
+                ? 'bg-[#0ecb81]/15 text-[#0ecb81] border border-[#0ecb81]/40 shadow-sm'
+                : 'bg-[#f0b90b]/15 text-[#f0b90b] border border-[#f0b90b]/40 shadow-sm'
           }`}
-          title="Binance Futures Developer Testnet (testnet.binancefuture.com) — Təcrid olunmuş demo mühitdir, telefondakı real hesaba təsir etmir."
+          title="Select Broker Mode (Feed-Broker consistency enforced on server)"
         >
-          <span className={`w-2 h-2 rounded-full ${brokerMode === 'BINANCE_DEMO' ? 'bg-[#f0b90b] animate-pulse' : 'bg-[#2962ff]'}`} />
-          <span>{isSwitchingBroker ? 'Switching...' : brokerMode === 'BINANCE_DEMO' ? 'BINANCE DEMO (TESTNET)' : 'LOCAL PAPER'}</span>
-        </button>
+          <span
+            className={`w-2 h-2 rounded-full ${
+              brokerMode === 'LOCAL_PAPER'
+                ? 'bg-[#2962ff]'
+                : brokerMode === 'BYBIT_LIVE'
+                  ? 'bg-[#0ecb81] animate-pulse'
+                  : 'bg-[#f0b90b] animate-pulse'
+            }`}
+          />
+          <select
+            aria-label="Broker Mode"
+            value={brokerMode}
+            disabled={isSwitchingBroker}
+            onChange={(e) => void handleBrokerChange(e.target.value as BrokerMode)}
+            className="bg-transparent font-bold text-xs outline-none cursor-pointer"
+          >
+            <option value="BINANCE_DEMO" className="bg-[#0d131f] text-[#f0b90b]">
+              BINANCE DEMO (TESTNET)
+            </option>
+            <option value="BYBIT_TESTNET" className="bg-[#0d131f] text-[#f0b90b]">
+              BYBIT V5 TESTNET
+            </option>
+            <option value="BYBIT_LIVE" className="bg-[#0d131f] text-[#0ecb81]">
+              BYBIT V5 LIVE
+            </option>
+            <option value="LOCAL_PAPER" className="bg-[#0d131f] text-[#2962ff]">
+              LOCAL PAPER
+            </option>
+          </select>
+        </div>
 
         {/* WebSocket Connection Badge */}
         <div

@@ -531,7 +531,9 @@ export class PillarAttributionService {
   /**
    * Retroactively reconciles closed klines for open events after downtime or restart.
    */
-  public async recoverDowntimeGaps(client: BinanceClient): Promise<void> {
+  public async recoverDowntimeGaps(client: {
+    getKlines: (symbol: string, interval: string, limit: number, startTime?: number, endTime?: number) => Promise<any[]>;
+  }): Promise<void> {
     const openEvents = this.repo.getOpenEvents();
     for (const event of openEvents) {
       if (!event.id) continue;

@@ -18,13 +18,14 @@ import type {
   AlgoOrderParams,
   AlgoOrderResult,
 } from '../../exchange/broker.js';
-import type {
-  AccountInfo,
-  OpenOrderInfo,
-  BrokerMode,
-  ConfluenceSnapshot,
-  PropFirmStatusResponse,
-  TradeRecord,
+import {
+  PROPFIRM_PRESETS,
+  type AccountInfo,
+  type OpenOrderInfo,
+  type BrokerMode,
+  type ConfluenceSnapshot,
+  type PropFirmStatusResponse,
+  type TradeRecord,
 } from '@tradeos/shared';
 
 class PropFirmMockBroker implements BrokerAdapter {
@@ -898,6 +899,66 @@ describe('PropFirmRiskGuard — Upcomers $50K 1-Step Thunderbolt Risk Engine', (
       expect(md).toContain('1 / 5');
       expect(md).toContain('| # |');
       expect(md).toContain('DAVAM EDİR');
+    });
+  });
+
+  describe('Configurable PropFirm Profiles (HyroTrader & CFT)', () => {
+    it('enforces HYROTRADER_2STEP STATIC 10% floor ($9,000) even after HWM rises to $10,800 and triggers 40% consistency warning', () => {
+      const db = initializeDatabase(':memory:');
+      const repo = new PropFirmRepo(db);
+      const guard = new PropFirmRiskGuard(repo, PROPFIRM_PRESETS.HYROTRADER_2STEP);
+      const t0 = Date.UTC(2026, 11, 13, 10, 0, 0);
+
+      const init = guard.getStatus(10_000, t0);
+      expect(init.profileId).toBe('HYROTRADER_2STEP');
+      expect(init.cycle.startingBalanceUsd).toBe(10_000);
+      expect(init.cycle.profitTargetUsd).toBe(1_000);
+      expect(init.cycle.contractualTrailingFloorUsd).toBe(9_000);
+      expect(init.consistencyWarning).toBe(false);
+
+      const resWin = guard.evaluateLiveEquity({
+        realizedCyclePnlUsd: 450,
+        unrealizedPnlUsd: 0,
+        liveWalletBalanceUsd: 10_450,
+        nowMs: t0 + 60_000,
+      });
+      expect(resWin.status.cycle.highWaterMarkUsd).toBe(10_450);
+      expect(resWin.status.cycle.contractualTrailingFloorUsd).toBe(9_000);
+      expect(resWin.status.dailyProfitSharePct).toBe(45);
+      expect(resWin.status.consistencyWarning).toBe(true);
+
+      const resDailyFail = guard.evaluateLiveEquity({
+        realizedCyclePnlUsd: -500,
+        unrealizedPnlUsd: 0,
+        liveWalletBalanceUsd: 9_500,
+        nowMs: t0 + 120_000,
+      });
+      expect(resDailyFail.status.cycle.status).toBe('FAILED_DAILY');
+      expect(resDailyFail.emergencyExitReason).toBe('UPCOMERS_DAILY_HALT');
+      db.close();
+    });
+
+    it('enforces HYROTRADER_1STEP 4% daily and 6% STATIC drawdown and supports switchProfile', () => {
+      const db = initializeDatabase(':memory:');
+      const repo = new PropFirmRepo(db);
+      const guard = new PropFirmRiskGuard(repo, PROPFIRM_PRESETS.UPCOMERS_50K);
+      const t0 = Date.UTC(2026, 11, 13, 10, 0, 0);
+
+      expect(guard.getProfileConfig().profileId).toBe('UPCOMERS_50K');
+
+      const switched = guard.switchProfile('HYROTRADER_1STEP', 10_000, t0);
+      expect(switched.profileId).toBe('HYROTRADER_1STEP');
+      expect(switched.cycle.startingBalanceUsd).toBe(10_000);
+      expect(switched.cycle.contractualTrailingFloorUsd).toBe(9_400);
+
+      const dailyFail = guard.evaluateLiveEquity({
+        realizedCyclePnlUsd: -400,
+        unrealizedPnlUsd: 0,
+        liveWalletBalanceUsd: 9_600,
+        nowMs: t0 + 30_000,
+      });
+      expect(dailyFail.status.cycle.status).toBe('FAILED_DAILY');
+      db.close();
     });
   });
 });

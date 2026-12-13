@@ -2342,7 +2342,10 @@ export class PropFirmRepo {
    * Atomically validates no active trades across any symbol, enforces terminal/halted-trailing
    * cycle status, finalizes HALTED_TRAILING_BUFFER -> FAILED_TRAILING, and inserts Cycle N+1.
    */
-  public rolloverCycle(nextCycle: PropFirmChallengeCycle): PropFirmChallengeCycle {
+  public rolloverCycle(
+    nextCycle: PropFirmChallengeCycle,
+    options?: { forceArchiveActive?: boolean }
+  ): PropFirmChallengeCycle {
     return runTransaction(this.db, () => {
       const openTrade = this.db
         .prepare(
@@ -2358,10 +2361,17 @@ export class PropFirmRepo {
 
       const latest = this.getLatestCycle();
       if (latest && (latest.status === 'ACTIVE' || latest.status === 'HALTED_DAILY_BUFFER')) {
-        throw new PropFirmConflictError(
-          'CYCLE_STILL_ACTIVE',
-          'Yeni dövrə yalnız cari dövrə PASSED, FAILED və ya HALTED_TRAILING_BUFFER olduqda başlana bilər.'
-        );
+        if (options?.forceArchiveActive) {
+          this.updateCycle(latest.id, {
+            status: latest.netPnlUsd >= latest.profitTargetUsd ? 'PASSED' : 'FAILED_TRAILING',
+            closedAt: nextCycle.startedAt,
+          });
+        } else {
+          throw new PropFirmConflictError(
+            'CYCLE_STILL_ACTIVE',
+            'Yeni dövrə yalnız cari dövrə PASSED, FAILED və ya HALTED_TRAILING_BUFFER olduqda başlana bilər.'
+          );
+        }
       }
 
       if (latest && latest.status === 'HALTED_TRAILING_BUFFER') {

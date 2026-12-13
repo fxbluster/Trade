@@ -23,7 +23,7 @@ export class PnlService {
   constructor(
     private db: DatabaseSync,
     private tradesRepo: TradesRepo,
-    private client: BinanceClient,
+    private client: BinanceClient | null,
     private getMarkPrice: (symbol: string) => number,
     private getActiveBroker: () => { mode: BrokerMode; getAccount: () => Promise<any> }
   ) {}
@@ -33,6 +33,7 @@ export class PnlService {
    * in-flight promise deduplication, and rate-limit degradation backoff.
    */
   private async getBinanceIncome(): Promise<any[]> {
+    if (!this.client) return [];
     const now = Date.now();
     if (this.incomeCache && now - this.incomeCache.timestamp < this.CACHE_TTL_MS) {
       return this.incomeCache.data;
@@ -62,7 +63,7 @@ export class PnlService {
       try {
         const fetchNow = Date.now();
         const sevenDaysAgo = fetchNow - 7 * 24 * 3600 * 1000;
-        const data = await this.client.request<any[]>('/fapi/v1/income', {
+        const data = await this.client!.request<any[]>('/fapi/v1/income', {
           method: 'GET',
           signed: true,
           priority: 'P2',
@@ -214,9 +215,9 @@ export class PnlService {
     const threeDaysAgo = Math.max(now - 3 * 24 * 3600 * 1000, sessionEpochMs);
     const sevenDaysAgo = Math.max(now - 7 * 24 * 3600 * 1000, sessionEpochMs);
 
-    // 4. Fetch income from exchange (skip in LOCAL_PAPER mode; Binance does not track local paper trades)
-    const isLocalPaper = broker?.mode === 'LOCAL_PAPER';
-    const incomeRecords = isLocalPaper ? [] : await this.getBinanceIncome();
+    // 4. Fetch income from Binance (skip in LOCAL_PAPER or Bybit modes)
+    const isBinanceDemo = broker?.mode === 'BINANCE_DEMO';
+    const incomeRecords = isBinanceDemo ? await this.getBinanceIncome() : [];
 
     const buildHorizonStats = (startTime: number, includeUnrealized: boolean): PnlHorizonStats => {
       const dbStats = this.getDbTradeStats(startTime, broker?.mode);

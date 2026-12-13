@@ -354,7 +354,7 @@ describe('BinanceClient & Broker Adapters Integration', () => {
       expect(res.status).toBe('NEW');
       expect(res.executedQty).toBe(0);
 
-      // Verify -5022 re-thrown unwrapped as BinanceApiError
+      // Verify -5022 throws PostOnlyRejectedError (preserving code: -5022)
       global.fetch = vi.fn().mockResolvedValue({
         ok: false,
         status: 400,
@@ -374,7 +374,29 @@ describe('BinanceClient & Broker Adapters Integration', () => {
           leverage: 10,
           quantity: 10,
         })
-      ).rejects.toMatchObject({ name: 'BinanceApiError', code: -5022 });
+      ).rejects.toMatchObject({ name: 'PostOnlyRejectedError', code: -5022 });
+
+      // Verify other BinanceApiErrors (e.g. -2019) are re-thrown unwrapped as BinanceApiError
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        headers: new Headers(),
+        text: async () =>
+          JSON.stringify({ code: -2019, msg: 'Margin is insufficient.' }),
+      });
+
+      await expect(
+        adapter.openOrder({
+          symbol: 'SOLUSDT',
+          side: 'BUY',
+          orderType: 'LIMIT',
+          timeInForce: 'GTX',
+          limitPrice: 155,
+          marginUsd: 150,
+          leverage: 10,
+          quantity: 10,
+        })
+      ).rejects.toMatchObject({ name: 'BinanceApiError', code: -2019 });
     });
 
     it('implements getOrder (-2013 -> null, 5xx -> ExchangeDegradedError), getSymbolUserTrades, and modifyOrder side', async () => {

@@ -10,14 +10,22 @@ import type {
   TechnicalSummary,
   ExchangeHealth,
   BrokerMode,
+  PropFirmProfileId,
 } from '@tradeos/shared';
+import { isLiveBrokerMode, PROPFIRM_PRESETS } from '@tradeos/shared';
 import {
   PORT,
   HOST,
   DB_PATH,
   SESSION_TOKEN,
+  EXCHANGE_FEED,
   BINANCE_DEMO_API_KEY,
   BINANCE_DEMO_API_SECRET,
+  BYBIT_TESTNET_API_KEY,
+  BYBIT_TESTNET_API_SECRET,
+  BYBIT_LIVE_API_KEY,
+  BYBIT_LIVE_API_SECRET,
+  BYBIT_RECV_WINDOW,
   CRYPTOPANIC_API_KEY,
 } from './config.js';
 import {
@@ -39,6 +47,9 @@ import { DecisionAuditService, computeSpearmanIC } from './services/decisionAudi
 import { PillarAttributionService } from './services/pillarAttributionService.js';
 import { BinanceClient } from './exchange/binanceClient.js';
 import { BinanceStreamsManager } from './exchange/binanceStreams.js';
+import { BybitClient } from './exchange/bybitClient.js';
+import { BybitStreamsManager } from './exchange/bybitStreams.js';
+import type { MarketStreams } from './exchange/marketStreams.js';
 import { BrokerFactory, type BrokerAdapter } from './exchange/broker.js';
 import { LocalPaperAdapter, type PaperAlgoTriggerEvent, type PaperDepthSnapshot } from './exchange/localPaperAdapter.js';
 import { CvdEngine } from './quant/cvd.js';
@@ -93,7 +104,7 @@ export async function bootstrapServer(): Promise<{
   wsHub: WsHub;
   tradeManager: TradeManager;
   db: ReturnType<typeof initializeDatabase>;
-  streamsManager: BinanceStreamsManager;
+  streamsManager: MarketStreams;
   confluenceEngine: ConfluenceEngine;
   autoPilotManager: AutoPilotManager;
   sentimentHarvester: SentimentHarvester;
@@ -135,8 +146,16 @@ export async function bootstrapServer(): Promise<{
   );
   let wsHub: WsHub | null = null;
   const alertNotifier = new AlertNotifier();
-  const propFirmRiskGuard = new PropFirmRiskGuard(propFirmRepo, {}, (st) =>
-    wsHub?.broadcastPropFirmStatus(st)
+  const settingsRepo = new SettingsRepo(db);
+  const savedProfileId = settingsRepo.get<PropFirmProfileId>('propfirm_profile');
+  const initialProfileConfig =
+    savedProfileId && savedProfileId in PROPFIRM_PRESETS
+      ? PROPFIRM_PRESETS[savedProfileId]
+      : PROPFIRM_PRESETS.UPCOMERS_50K;
+  const propFirmRiskGuard = new PropFirmRiskGuard(
+    propFirmRepo,
+    initialProfileConfig,
+    (st) => wsHub?.broadcastPropFirmStatus(st)
   );
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,
@@ -145,18 +164,27 @@ export async function bootstrapServer(): Promise<{
   });
   const pillarAttributionService = new PillarAttributionService(pillarRepo);
 
-  // 2. Initialize Binance REST Client & Adapters
-  const client = new BinanceClient({
-    apiKey: BINANCE_DEMO_API_KEY,
-    apiSecret: BINANCE_DEMO_API_SECRET,
-    onIpBan: (retryAfterSec, statusCode) => {
-      void alertNotifier.notifyCriticalEvent(
-        'BINANCE_IP_BAN_418',
-        `Binance HTTP ${statusCode} rate-limit / IP ban triggered (retryAfter=${retryAfterSec}s)`,
-        { statusCode, retryAfterSec }
-      );
-    },
-  });
+  const persistedBrokerMode = settingsRepo.get<{ mode?: BrokerMode } | BrokerMode>('broker_mode');
+  const savedBrokerMode =
+    typeof persistedBrokerMode === 'string'
+      ? persistedBrokerMode
+      : persistedBrokerMode?.mode;
+  const initialBrokerMode: BrokerMode =
+    EXCHANGE_FEED === 'bybit'
+      ? savedBrokerMode === 'LOCAL_PAPER' ||
+        savedBrokerMode === 'BYBIT_TESTNET' ||
+        savedBrokerMode === 'BYBIT_LIVE'
+        ? savedBrokerMode
+        : process.env.BROKER_MODE === 'LOCAL_PAPER'
+          ? 'LOCAL_PAPER'
+          : process.env.BROKER_MODE === 'BYBIT_LIVE'
+            ? 'BYBIT_LIVE'
+            : 'BYBIT_TESTNET'
+      : savedBrokerMode === 'LOCAL_PAPER' || savedBrokerMode === 'BINANCE_DEMO'
+        ? savedBrokerMode
+        : process.env.BROKER_MODE === 'LOCAL_PAPER'
+          ? 'LOCAL_PAPER'
+          : 'BINANCE_DEMO';
 
   const logger = {
     error: (obj: unknown, msg?: string) => console.error(msg, obj),
@@ -164,30 +192,62 @@ export async function bootstrapServer(): Promise<{
     info: (obj: unknown, msg?: string) => console.log(msg, obj),
   };
 
-  decisionAuditService.recoverDowntimeGaps(client).catch((err) => {
+  // 2. Initialize Exchange REST Client & Market Streams based on EXCHANGE_FEED
+  const client: BinanceClient | null =
+    EXCHANGE_FEED === 'binance'
+      ? new BinanceClient({
+          apiKey: BINANCE_DEMO_API_KEY,
+          apiSecret: BINANCE_DEMO_API_SECRET,
+          onIpBan: (retryAfterSec, statusCode) => {
+            void alertNotifier.notifyCriticalEvent(
+              'BINANCE_IP_BAN_418',
+              `Binance HTTP ${statusCode} rate-limit / IP ban triggered (retryAfter=${retryAfterSec}s)`,
+              { statusCode, retryAfterSec }
+            );
+          },
+        })
+      : null;
+
+  const bybitIsTestnet = initialBrokerMode !== 'BYBIT_LIVE';
+  const bybitClient: BybitClient | null =
+    EXCHANGE_FEED === 'bybit'
+      ? new BybitClient({
+          isTestnet: bybitIsTestnet,
+          apiKey: bybitIsTestnet ? BYBIT_TESTNET_API_KEY : BYBIT_LIVE_API_KEY,
+          apiSecret: bybitIsTestnet ? BYBIT_TESTNET_API_SECRET : BYBIT_LIVE_API_SECRET,
+          recvWindow: BYBIT_RECV_WINDOW,
+          onRateLimit: (retryAfterSec, statusCode) => {
+            void alertNotifier.notifyCriticalEvent(
+              'BYBIT_RATE_LIMIT',
+              `Bybit HTTP ${statusCode} rate-limit triggered (retryAfter=${retryAfterSec}s)`,
+              { statusCode, retryAfterSec }
+            );
+          },
+        })
+      : null;
+
+  if (bybitClient) {
+    await bybitClient.syncServerTime().catch((err) => {
+      logger.warn({ err }, 'Bybit server time sync failed; using local clock');
+    });
+    await bybitClient.getInstrumentsInfo().catch((err) => {
+      logger.warn({ err }, 'Bybit instruments-info preload failed; using defaults');
+    });
+  }
+
+  const recoveryClient = (bybitClient ?? client)!;
+  decisionAuditService.recoverDowntimeGaps(recoveryClient).catch((err) => {
     logger.error({ err }, 'Failed to recover downtime shadow gaps');
   });
 
-  await pillarAttributionService.recoverDowntimeGaps(client).catch((err) => {
+  await pillarAttributionService.recoverDowntimeGaps(recoveryClient).catch((err) => {
     logger.error({ err }, 'Failed to recover downtime pillar gaps');
   });
 
-  const settingsRepo = new SettingsRepo(db);
-  const persistedBrokerMode = settingsRepo.get<{ mode?: BrokerMode } | BrokerMode>('broker_mode');
-  const savedBrokerMode =
-    typeof persistedBrokerMode === 'string'
-      ? persistedBrokerMode
-      : persistedBrokerMode?.mode;
-  const initialBrokerMode: BrokerMode =
-    savedBrokerMode === 'LOCAL_PAPER' || savedBrokerMode === 'BINANCE_DEMO'
-      ? savedBrokerMode
-      : process.env.BROKER_MODE === 'LOCAL_PAPER'
-      ? 'LOCAL_PAPER'
-      : 'BINANCE_DEMO';
-
   const latestDepthMap = new Map<string, PaperDepthSnapshot>();
   const broker = BrokerFactory.getAdapter(initialBrokerMode, {
-    client,
+    client: client ?? undefined,
+    bybitClient: bybitClient ?? undefined,
     db,
     getDepthForSymbol: (sym) => latestDepthMap.get(sym.toUpperCase()),
   });
@@ -204,7 +264,7 @@ export async function bootstrapServer(): Promise<{
   }
 
   propFirmRiskGuard.setOnCriticalTransition((ev) => {
-    if (activeBroker.mode !== 'BINANCE_DEMO') return;
+    if (!isLiveBrokerMode(activeBroker.mode)) return;
     void alertNotifier.notifyCriticalEvent(
       ev.reason,
       `Upcomers $50K ${ev.reason}: ${ev.prevStatus} -> ${ev.nextStatus}`,
@@ -231,8 +291,11 @@ export async function bootstrapServer(): Promise<{
   const vwap15mMap = new Map<string, number>();
   const latestSnapshotAtMap = new Map<string, number>();
 
-  // 4. Initialize Binance Public & User Streams Manager
-  const streamsManager = new BinanceStreamsManager({ client });
+  // 4. Initialize Exchange Public & User Streams Manager
+  const streamsManager: MarketStreams =
+    EXCHANGE_FEED === 'bybit'
+      ? new BybitStreamsManager({ client: bybitClient! })
+      : new BinanceStreamsManager({ client: client! });
 
   // 5. Initialize Polka App and HTTP Server
   const app = polka();
@@ -244,8 +307,8 @@ export async function bootstrapServer(): Promise<{
     let markPrice = markPriceMap.get(sym) || 0;
     if (markPrice === 0) {
       try {
-        const mpData = await client.getMarkPrice(sym);
-        markPrice = parseFloat(mpData?.markPrice || '0');
+        const mpData = await streamsManager.getMarkPrice(sym);
+        markPrice = mpData?.markPrice || 0;
         if (markPrice > 0) {
           markPriceMap.set(sym, markPrice);
         }
@@ -263,7 +326,7 @@ export async function bootstrapServer(): Promise<{
     if (Number.isFinite(account.walletBalance) && account.walletBalance > 0) {
       lastWalletBalanceUsd = account.walletBalance;
     }
-    if (activeBroker.mode === 'BINANCE_DEMO' && typeof pnlService !== 'undefined') {
+    if (isLiveBrokerMode(activeBroker.mode) && typeof pnlService !== 'undefined') {
       try {
         const pnl = await pnlService.getPnlSummary(sym);
         lastSyncedBrokerRealizedPnlUsd = Number(
@@ -306,12 +369,14 @@ export async function bootstrapServer(): Promise<{
       currentRisk
     );
 
-    const isConnected = (streamsManager as any).publicWs?.readyState === 1;
-    const exchangeHealth: ExchangeHealth = client.isBanned()
+    const isConnected = streamsManager.isConnected();
+    const exchangeHealth: ExchangeHealth = client?.isBanned()
       ? 'BANNED'
-      : isConnected
-      ? 'HEALTHY'
-      : 'DEGRADED';
+      : streamsManager.isRateLimited()
+        ? 'DEGRADED'
+        : isConnected
+          ? 'HEALTHY'
+          : 'DEGRADED';
 
     const activePositions = tradesRepo.getAllActivePositions(activeBroker.mode);
     const trackedSymbols = new Set(activePositions.map((t) => t.symbol.toUpperCase()));
@@ -431,16 +496,8 @@ export async function bootstrapServer(): Promise<{
     const ctx = symbolQuantRegistry.getOrCreate(sym);
 
     // Pre-warm 1m candle history (500 candles) for smooth chart & indicator feeds
-    client.getKlines(sym, '1m', 500).then((raw) => {
-      if (Array.isArray(raw) && raw.length > 0) {
-        const klines = raw.map((k: any) => ({
-          time: Math.floor(Number(k[0]) / 1000),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }));
+    streamsManager.getHistoricalKlines(sym, '1m', 500).then((klines) => {
+      if (Array.isArray(klines) && klines.length > 0) {
         candleHistoryMap.set(sym, klines);
         mtfManager.setInitialCandles(sym, '1m', klines);
         ctx.alphaRegistry.warmup(klines);
@@ -448,16 +505,8 @@ export async function bootstrapServer(): Promise<{
     }).catch(() => {});
 
     // Pre-warm 15m candle history via REST (1000 candles) for SMC, Intermediate Structure & NoiseBandEngine
-    client.getKlines(sym, '15m', 1000).then((raw) => {
-      if (Array.isArray(raw)) {
-        const klines = raw.map((k: any) => ({
-          time: Math.floor(Number(k[0]) / 1000),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }));
+    streamsManager.getHistoricalKlines(sym, '15m', 1000).then((klines) => {
+      if (Array.isArray(klines) && klines.length > 0) {
         mtfManager.setInitialCandles(sym, '15m', klines);
         smcEngine.onCandleClosed(sym, '15m', klines);
         ctx.noiseBandEngine.loadKlines(klines);
@@ -467,16 +516,8 @@ export async function bootstrapServer(): Promise<{
     }).catch(() => {});
 
     // Pre-warm 1h candle history via REST (200 candles) for Macro Directional Regime
-    client.getKlines(sym, '1h', 200).then((raw) => {
-      if (Array.isArray(raw)) {
-        const klines = raw.map((k: any) => ({
-          time: Math.floor(Number(k[0]) / 1000),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }));
+    streamsManager.getHistoricalKlines(sym, '1h', 200).then((klines) => {
+      if (Array.isArray(klines) && klines.length > 0) {
         mtfManager.setInitialCandles(sym, '1h', klines);
         ctx.alphaRegistry.warmup(klines);
       }
@@ -540,7 +581,7 @@ export async function bootstrapServer(): Promise<{
       void alertNotifier.notifyTradeOpened(trade);
     },
     onTradeClosed: (trade) => {
-      if (trade.broker_mode === 'BINANCE_DEMO') {
+      if (isLiveBrokerMode(trade.broker_mode)) {
         const realizedNetPnlUsd = Number(
           ((trade.realized_pnl ?? 0) - (trade.fees_usd ?? 0)).toFixed(2)
         );
@@ -873,7 +914,7 @@ export async function bootstrapServer(): Promise<{
       .onTick(sym, event.markPrice)
       .catch(() => {})
       .finally(() => {
-        if (activeBroker.mode !== 'BINANCE_DEMO') return;
+        if (!isLiveBrokerMode(activeBroker.mode)) return;
         const nowPropFirmTs = Date.now();
         if (nowPropFirmTs - lastPropFirmEvalAt >= 500) {
           lastPropFirmEvalAt = nowPropFirmTs;
@@ -890,7 +931,7 @@ export async function bootstrapServer(): Promise<{
           }
           propFirmRiskGuard.evaluateLiveEquity({
             realizedCyclePnlUsd:
-              activeBroker.mode === 'BINANCE_DEMO' && lastSyncedBrokerRealizedPnlUsd !== null
+              isLiveBrokerMode(activeBroker.mode) && lastSyncedBrokerRealizedPnlUsd !== null
                 ? lastSyncedBrokerRealizedPnlUsd
                 : propFirmRiskGuard.getCurrentRealizedCyclePnl(),
             unrealizedPnlUsd: liveUnrealizedPnl,
@@ -1084,7 +1125,9 @@ export async function bootstrapServer(): Promise<{
         .catch(() => null);
     },
     db,
-    binanceClient: client,
+    binanceClient: client ?? undefined,
+    bybitClient: bybitClient ?? undefined,
+    exchangeFeed: EXCHANGE_FEED,
     streamsManager,
     cvdEngine,
     confluenceEngine,
@@ -1107,44 +1150,13 @@ export async function bootstrapServer(): Promise<{
     },
     getKlines: async (sym, interval, limit, startTime, endTime) => {
       try {
-        const raw = await client.getKlines(sym, interval, limit, startTime, endTime);
-        if (Array.isArray(raw) && raw.length > 0) {
-          return raw.map((k: any) => ({
-            time: Math.floor(Number(k[0]) / 1000),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-          }));
+        const klines = await streamsManager.getHistoricalKlines(sym, interval, limit, startTime, endTime);
+        if (Array.isArray(klines) && klines.length > 0) {
+          return klines;
         }
       } catch (err) {
-        console.warn('Binance client getKlines failed, trying public REST:', err);
+        console.warn('streamsManager getHistoricalKlines failed:', err);
       }
-
-      // Fallback: public Binance futures REST
-      try {
-        let url = `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
-        if (startTime !== undefined) url += `&startTime=${Math.floor(startTime)}`;
-        if (endTime !== undefined) url += `&endTime=${Math.floor(endTime)}`;
-        const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-        if (response.ok) {
-          const raw = (await response.json()) as (string | number)[][];
-          if (Array.isArray(raw) && raw.length > 0) {
-            return raw.map((row) => ({
-              time: Math.floor(Number(row[0]) / 1000),
-              open: Number(row[1]),
-              high: Number(row[2]),
-              low: Number(row[3]),
-              close: Number(row[4]),
-              volume: Number(row[5]),
-            }));
-          }
-        }
-      } catch (e) {
-        console.warn('Public REST fallback failed:', e);
-      }
-
       return candleHistoryMap.get(sym) || [];
     },
   });
@@ -1197,7 +1209,7 @@ export async function bootstrapServer(): Promise<{
     .then((acc) => {
       if (acc && Number.isFinite(acc.walletBalance) && acc.walletBalance > 0) {
         lastWalletBalanceUsd = acc.walletBalance;
-        if (activeBroker.mode === 'BINANCE_DEMO') {
+        if (isLiveBrokerMode(activeBroker.mode)) {
           wsHub?.broadcastPropFirmStatus(propFirmRiskGuard.getStatus(lastWalletBalanceUsd));
         }
       }
@@ -1207,40 +1219,11 @@ export async function bootstrapServer(): Promise<{
   // Pre-load 200 historical klines for immediate indicator warmup across 1m, 15m, and 1h
   const fetchBootKlines = async (sym: string, interval: string, limit: number = 200): Promise<KlineCandle[]> => {
     try {
-      const rawKlines = await client.getKlines(sym, interval, limit);
-      if (Array.isArray(rawKlines) && rawKlines.length > 0) {
-        return rawKlines.map((k: any) => ({
-          time: Math.floor(Number(k[0]) / 1000),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }));
-      }
-    } catch {
-      // Demo testnet timed out or failed, try production public REST fallback
-    }
-
-    try {
-      const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${interval}&limit=${limit}`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.ok) {
-        const raw = (await res.json()) as any[];
-        if (Array.isArray(raw) && raw.length > 0) {
-          return raw.map((k: any) => ({
-            time: Math.floor(Number(k[0]) / 1000),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-          }));
-        }
+      const klines = await streamsManager.getHistoricalKlines(sym, interval, limit);
+      if (Array.isArray(klines) && klines.length > 0) {
+        return klines;
       }
     } catch {}
-
     return [];
   };
 
@@ -1253,8 +1236,8 @@ export async function bootstrapServer(): Promise<{
     const ctx = symbolQuantRegistry.getOrCreate(sym);
 
     try {
-      const mpData = await client.getMarkPrice(sym);
-      const p = parseFloat(mpData?.markPrice || '0');
+      const mpData = await streamsManager.getMarkPrice(sym);
+      const p = mpData?.markPrice ?? 0;
       if (p > 0) markPriceMap.set(sym, p);
     } catch {}
 
@@ -1288,11 +1271,8 @@ export async function bootstrapServer(): Promise<{
     }
 
     try {
-      const depthResp = await fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${sym}&limit=20`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (depthResp.ok) {
-        const depthData = (await depthResp.json()) as any;
+      const depthData = await streamsManager.getInitialDepth(sym, 20);
+      if (depthData.bids.length > 0 || depthData.asks.length > 0) {
         latestDepthMap.set(sym.toUpperCase(), {
           bids: depthData.bids,
           asks: depthData.asks,

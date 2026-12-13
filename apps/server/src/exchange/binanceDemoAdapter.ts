@@ -12,13 +12,15 @@ import {
   ExchangeBannedError,
   ExchangeDegradedError,
 } from './binanceClient.js';
-import type {
-  BrokerAdapter,
-  PositionInfo,
-  OrderExecutionResult,
-  AlgoOrderParams,
-  AlgoOrderResult,
+import {
+  PostOnlyRejectedError,
+  type BrokerAdapter,
+  type PositionInfo,
+  type OrderExecutionResult,
+  type AlgoOrderParams,
+  type AlgoOrderResult,
 } from './broker.js';
+import type { SymbolPrecisionRule } from './bybitClient.js';
 
 export interface BinanceDemoAdapterOptions {
   client: BinanceClient;
@@ -205,6 +207,10 @@ export class BinanceDemoAdapter implements BrokerAdapter {
     return Math.max(minQty, Number(rawQty.toFixed(precision)));
   }
 
+  getSymbolRules(symbol: string): SymbolPrecisionRule | undefined {
+    return this.client.getSymbolRules(symbol);
+  }
+
   /**
    * Executes entry order on Binance Testnet.
    */
@@ -287,7 +293,11 @@ export class BinanceDemoAdapter implements BrokerAdapter {
         avgPrice,
       };
     } catch (err: any) {
+      if (err instanceof BinanceApiError && err.code === -5022) {
+        throw new PostOnlyRejectedError(err.message, err.code);
+      }
       if (
+        err instanceof PostOnlyRejectedError ||
         err instanceof BinanceApiError ||
         err instanceof ExchangeBannedError ||
         err instanceof ExchangeDegradedError
@@ -616,6 +626,13 @@ export class BinanceDemoAdapter implements BrokerAdapter {
     if (!side) {
       throw new BinanceApiError('side is required for BinanceDemoAdapter.modifyOrder', 400);
     }
-    return this.client.modifyOrder(symbol, orderId, price, quantity, side);
+    try {
+      return await this.client.modifyOrder(symbol, orderId, price, quantity, side);
+    } catch (err: any) {
+      if (err instanceof BinanceApiError && err.code === -5022) {
+        throw new PostOnlyRejectedError(err.message, err.code);
+      }
+      throw err;
+    }
   }
 }

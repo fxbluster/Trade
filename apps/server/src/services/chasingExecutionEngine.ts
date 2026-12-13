@@ -1,11 +1,18 @@
 import type { TradeSide, ChasingOrderState, ChasingStatus } from '@tradeos/shared';
-import type { BrokerAdapter } from '../exchange/broker.js';
+import { PostOnlyRejectedError, type BrokerAdapter } from '../exchange/broker.js';
 import {
   BinanceApiError,
   DEFAULT_SYMBOL_RULES,
   snapPriceToTick,
   snapQuantityToStep,
 } from '../exchange/binanceClient.js';
+
+function isPostOnlyRejectError(err: unknown): boolean {
+  return (
+    err instanceof PostOnlyRejectedError ||
+    (err instanceof BinanceApiError && err.code === -5022)
+  );
+}
 
 export interface ChasingEngineOptions {
   /** Minimum ms between order amendments (default 250) */
@@ -137,6 +144,10 @@ export class ChasingExecutionEngine {
       return this.tickSize;
     }
     const symUpper = symbol.toUpperCase();
+    const directRules = this.broker.getSymbolRules?.(symUpper);
+    if (directRules && Number.isFinite(directRules.tickSize) && directRules.tickSize > 0) {
+      return directRules.tickSize;
+    }
     const brokerClient = (this.broker as any)?.client;
     if (brokerClient && typeof brokerClient.getSymbolRules === 'function') {
       const rules = brokerClient.getSymbolRules(symUpper);
@@ -152,6 +163,10 @@ export class ChasingExecutionEngine {
    */
   resolveStepSize(symbol: string): number {
     const symUpper = symbol.toUpperCase();
+    const directRules = this.broker.getSymbolRules?.(symUpper);
+    if (directRules && Number.isFinite(directRules.stepSize) && directRules.stepSize > 0) {
+      return directRules.stepSize;
+    }
     const brokerClient = (this.broker as any)?.client;
     if (brokerClient && typeof brokerClient.getSymbolRules === 'function') {
       const rules = brokerClient.getSymbolRules(symUpper);
@@ -272,12 +287,12 @@ export class ChasingExecutionEngine {
     const initialDepth = await params.getDepth();
     let initialPrice = this.computeTarget(side, initialDepth.bestBid, initialDepth.bestAsk, tickSize);
 
-    // Place initial GTX limit order (wrap in -5022 1-tick backoff retry)
+    // Place initial GTX limit order (wrap in PostOnly 2-tick backoff retry)
     let orderId: string;
     try {
       orderId = await params.placeOrder(initialPrice);
     } catch (err: any) {
-      if (err instanceof BinanceApiError && err.code === -5022) {
+      if (isPostOnlyRejectError(err)) {
         const backoff = Math.max(2, this.passiveOffsetTicks) * tickSize;
         const backedOffPrice = snapPriceToTick(
           side === 'BUY' ? Math.max(tickSize, initialPrice - backoff) : initialPrice + backoff,
@@ -333,8 +348,39 @@ export class ChasingExecutionEngine {
         );
       }
 
-      // 2. Check fill or terminal exchange abort
-      const fill = await params.checkFill(orderId);
+      // 2. Check fill or terminal exchange abort (handle async PostOnly rejection via 2-tick backoff re-place)
+      let fill: CheckFillResult;
+      try {
+        fill = await params.checkFill(orderId);
+      } catch (err: any) {
+        if (isPostOnlyRejectError(err)) {
+          const backoff = Math.max(2, this.passiveOffsetTicks) * tickSize;
+          const backedOffPrice = snapPriceToTick(
+            side === 'BUY' ? Math.max(tickSize, currentPrice - backoff) : currentPrice + backoff,
+            tickSize
+          );
+          await sleep(250);
+          const freshDepth = await params.getDepth();
+          const requotedPrice = this.computeTarget(side, freshDepth.bestBid, freshDepth.bestAsk, tickSize);
+          const retryPrice = snapPriceToTick(
+            side === 'BUY'
+              ? Math.min(backedOffPrice, requotedPrice)
+              : Math.max(backedOffPrice, requotedPrice),
+            tickSize
+          );
+          orderId = await params.placeOrder(retryPrice);
+          currentPrice = retryPrice;
+          lastAmendTime = Date.now();
+          this.setState({
+            orderId,
+            amendCount: this.state!.amendCount + 1,
+            currentLimitPrice: currentPrice,
+            status: 'CHASING',
+          });
+          continue;
+        }
+        throw err;
+      }
       if (fill) {
         if (fill.status === 'TERMINAL') {
           this.setState({
@@ -418,8 +464,8 @@ export class ChasingExecutionEngine {
         // After amendment, re-emit as CHASING
         this.setState({ status: 'CHASING' });
       } catch (err: any) {
-        // -5022: Post-Only would trigger as taker → back off 2+ ticks
-        if (err instanceof BinanceApiError && err.code === -5022) {
+        // Post-Only would trigger as taker → back off 2+ ticks
+        if (isPostOnlyRejectError(err)) {
           const backoff = Math.max(2, this.passiveOffsetTicks) * tickSize;
           const backedOffPrice = snapPriceToTick(
             side === 'BUY' ? Math.max(tickSize, currentPrice - backoff) : currentPrice + backoff,

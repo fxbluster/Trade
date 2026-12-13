@@ -8,5 +8,6 @@
 | [tradeos-v220-dual-horizon-quant.md](./tradeos-v220-dual-horizon-quant.md) | 2026-12-01 | fxbluster | Implemented | Dual-Horizon 30-60m forward-looking quant overhaul (15m ATR & momentum, 1.0%+ SL, 480s+ opposite-exit guard, v2.20 telemetry & audit skill). |
 | [tradeos-v223-quant-microstructure-robustness.md](./tradeos-v223-quant-microstructure-robustness.md) | 2026-12-02 | fxbluster | Proposed | Next-gen microstructure (VPIN, Delta-OFI, Kyle's lambda), FundingArbitrageFactor, depth-walked L2 paper fills, Walk-Forward/Upcomers Monte Carlo harness, and optional TimesFM 2.5 sidecar. |
 | [live-shadow-arena.md](./live-shadow-arena.md) | 2026-12-07 | fxbluster | Draft | Parallel live Shadow Arena running up to 5 isolated virtual strategy variants on the production WebSocket stream for 1:1 microstructure comparison against live v2.6. |
+| [bybit-v5-migration-and-propfirm-profiles.md](./bybit-v5-migration-and-propfirm-profiles.md) | 2026-12-13 | fxbluster | Approved | Full Bybit V5 migration (Dual-Exchange `MarketStreams`, `BybitClient`/`BybitAdapter` for `BYBIT_TESTNET`/`BYBIT_LIVE`, configurable `HyroTrader`/`CFT`/`Upcomers` PropFirm profiles). |
 
 > **Archive Note:** Completed/superseded design documents and older root temporary drafts are archived in `docs/designs/archive/` (ignored by EGM via `.egmignore`).

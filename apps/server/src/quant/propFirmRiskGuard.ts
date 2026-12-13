@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import {
+  PROPFIRM_PRESETS,
   UPCOMERS_1STEP_50K_DEFAULT,
+  type PropFirmDrawdownMode,
+  type PropFirmProfileConfig,
+  type PropFirmProfileId,
   type UpcomersChallengeConfig,
   type PropFirmChallengeCycle,
   type PropFirmCycleStatus,
@@ -19,10 +23,37 @@ import {
 export { PropFirmConflictError, type PropFirmConflictCode };
 
 const ZERO_DISTANCE_EPSILON = 1e-8;
-const TOP_UP_THRESHOLD_USD = 49_000;
-const REQUIRED_PASSED_CYCLES = 5;
-const TOP_UP_MESSAGE =
+const TOP_UP_MESSAGE_PREFIX = 'Balans tələb olunan həddən aşağıdır.';
+const UPCOMERS_TOP_UP_MESSAGE =
   'Binance Testnet balansı $50,000.00 həddindən aşağıdır. Simulyasiya $50,000.00 kapitala sabitlənib; real ölçülü test üçün Binance Demo Faucet vasitəsilə USDT balansını $50,000.00-ə tamamlayın.';
+
+function isPropFirmProfileConfig(
+  cfg: Partial<UpcomersChallengeConfig> | PropFirmProfileConfig | undefined
+): cfg is PropFirmProfileConfig {
+  return Boolean(cfg && 'profileId' in cfg && 'drawdownMode' in cfg);
+}
+
+function profileToChallengeConfig(profile: PropFirmProfileConfig): UpcomersChallengeConfig {
+  if (profile.profileId === 'UPCOMERS_50K') {
+    return { ...UPCOMERS_1STEP_50K_DEFAULT };
+  }
+  const accountSizeUsd = profile.accountSizeUsd;
+  const profitTargetUsd = round2(accountSizeUsd * (profile.profitTargetPct / 100));
+  const dailyLossUsd = round2(accountSizeUsd * (profile.dailyLossPct / 100));
+  const maxDrawdownUsd = round2(accountSizeUsd * (profile.maxDrawdownPct / 100));
+  return {
+    accountSizeUsd,
+    profitTargetUsd,
+    contractualDailyLossUsd: dailyLossUsd,
+    internalDailyHaltUsd: dailyLossUsd,
+    contractualTrailingLossUsd: maxDrawdownUsd,
+    internalTrailingHaltUsd: maxDrawdownUsd,
+    trailingLockHwmUsd: accountSizeUsd + profitTargetUsd,
+    lockedTrailingFloorUsd: accountSizeUsd,
+    maxRiskPerTradeUsd: round2(accountSizeUsd * 0.005),
+    maxConcurrentPositions: 1,
+  };
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -64,6 +95,33 @@ export function calculateUpcomersMaxQty(
 
   const qty = Number((maxRiskUsd / stopDistance).toFixed(4));
   return Number.isFinite(qty) && qty > 0 ? qty : 0;
+}
+
+export function calculatePropFirmFloors(
+  highWaterMarkUsd: number,
+  config: UpcomersChallengeConfig,
+  drawdownMode: PropFirmDrawdownMode = 'TRAILING_LOCKED'
+): {
+  contractualFloorUsd: number;
+  internalHaltFloorUsd: number;
+  isFloorLocked: boolean;
+} {
+  if (drawdownMode === 'STATIC') {
+    return {
+      contractualFloorUsd: round2(config.accountSizeUsd - config.contractualTrailingLossUsd),
+      internalHaltFloorUsd: round2(config.accountSizeUsd - config.internalTrailingHaltUsd),
+      isFloorLocked: false,
+    };
+  }
+  if (drawdownMode === 'TRAILING') {
+    const safeHwm = Number.isFinite(highWaterMarkUsd) ? highWaterMarkUsd : config.accountSizeUsd;
+    return {
+      contractualFloorUsd: round2(safeHwm - config.contractualTrailingLossUsd),
+      internalHaltFloorUsd: round2(safeHwm - config.internalTrailingHaltUsd),
+      isFloorLocked: false,
+    };
+  }
+  return calculateUpcomersTrailingFloors(highWaterMarkUsd, config);
 }
 
 /**
@@ -167,7 +225,8 @@ export interface PropFirmCriticalTransitionEvent {
 
 export class PropFirmRiskGuard {
   private readonly repo: PropFirmRepo;
-  private readonly config: UpcomersChallengeConfig;
+  private config: UpcomersChallengeConfig;
+  private profileConfig: PropFirmProfileConfig;
   private readonly onStatusUpdate?: (status: PropFirmStatusResponse) => void;
   private onCriticalTransition?: (event: PropFirmCriticalTransitionEvent) => void;
   private readonly realizedCyclePnlByCycleId = new Map<string, number>();
@@ -177,15 +236,21 @@ export class PropFirmRiskGuard {
 
   constructor(
     repo: PropFirmRepo,
-    config?: Partial<UpcomersChallengeConfig>,
+    config?: Partial<UpcomersChallengeConfig> | PropFirmProfileConfig,
     onStatusUpdate?: (status: PropFirmStatusResponse) => void,
     onCriticalTransition?: (event: PropFirmCriticalTransitionEvent) => void
   ) {
     this.repo = repo;
-    this.config = {
-      ...UPCOMERS_1STEP_50K_DEFAULT,
-      ...config,
-    };
+    if (isPropFirmProfileConfig(config)) {
+      this.profileConfig = { ...config };
+      this.config = profileToChallengeConfig(config);
+    } else {
+      this.profileConfig = { ...PROPFIRM_PRESETS.UPCOMERS_50K };
+      this.config = {
+        ...UPCOMERS_1STEP_50K_DEFAULT,
+        ...config,
+      };
+    }
     this.onStatusUpdate = onStatusUpdate;
     this.onCriticalTransition = onCriticalTransition;
 
@@ -194,12 +259,34 @@ export class PropFirmRiskGuard {
       this.createFreshCycle(Date.now());
     } else {
       this.realizedCyclePnlByCycleId.set(existing.id, existing.realizedPnlUsd ?? 0);
-      const closedIds =
-        this.repo.listClosedTradeIdsSince?.(existing.startedAt, 'BINANCE_DEMO') ?? [];
-      for (const id of closedIds) {
-        this.recordedTradeIds.add(id);
+      for (const mode of ['BINANCE_DEMO', 'BYBIT_TESTNET', 'BYBIT_LIVE'] as const) {
+        const closedIds = this.repo.listClosedTradeIdsSince?.(existing.startedAt, mode) ?? [];
+        for (const id of closedIds) {
+          this.recordedTradeIds.add(id);
+        }
       }
     }
+  }
+
+  public getProfileConfig(): PropFirmProfileConfig {
+    return { ...this.profileConfig };
+  }
+
+  public switchProfile(
+    profileId: PropFirmProfileId,
+    liveWalletBalanceUsd?: number,
+    nowMs: number = Date.now()
+  ): PropFirmStatusResponse {
+    const preset = PROPFIRM_PRESETS[profileId];
+    if (!preset) {
+      throw new Error(`Unsupported PropFirm profile: ${profileId}`);
+    }
+    this.profileConfig = { ...preset };
+    this.config = profileToChallengeConfig(preset);
+    this.realizedCyclePnlByCycleId.clear();
+    this.recordedTradeIds.clear();
+    this.notifiedTargetCycleIds.clear();
+    return this.startNewCycle(liveWalletBalanceUsd, nowMs, { forceArchiveActive: true });
   }
 
   public setOnCriticalTransition(
@@ -264,6 +351,9 @@ export class PropFirmRiskGuard {
    * by 10x so $5K wallet trades behave identically to a $50K PropFirm simulation.
    */
   public getSimulationScale(liveWalletBalanceUsd?: number): number {
+    if (this.config.accountSizeUsd < 25_000) {
+      return 1;
+    }
     const wallet =
       typeof liveWalletBalanceUsd === 'number' && Number.isFinite(liveWalletBalanceUsd)
         ? liveWalletBalanceUsd
@@ -350,14 +440,20 @@ export class PropFirmRiskGuard {
         ? Math.max(0, params.estimatedCloseFeeUsd * scale)
         : 0;
 
-    // 3. Monotonic High-Water Mark & Trailing Floors ($53k -> $50k permanent lock)
+    // 3. Monotonic High-Water Mark & Drawdown Floors (STATIC / TRAILING / TRAILING_LOCKED)
     const highWaterMarkUsd = round2(Math.max(cycle.highWaterMarkUsd, currentEquityUsd));
-    const computedFloors = calculateUpcomersTrailingFloors(highWaterMarkUsd, this.config);
+    const computedFloors = calculatePropFirmFloors(
+      highWaterMarkUsd,
+      this.config,
+      this.profileConfig.drawdownMode
+    );
     const safetyCushionUsd = Math.max(
       0,
       this.config.contractualTrailingLossUsd - this.config.internalTrailingHaltUsd
     );
-    const isFloorLocked = cycle.isFloorLocked || computedFloors.isFloorLocked;
+    const isFloorLocked =
+      this.profileConfig.drawdownMode === 'TRAILING_LOCKED' &&
+      (cycle.isFloorLocked || computedFloors.isFloorLocked);
     const contractualTrailingFloorUsd = isFloorLocked
       ? round2(this.config.lockedTrailingFloorUsd)
       : computedFloors.contractualFloorUsd;
@@ -510,10 +606,11 @@ export class PropFirmRiskGuard {
 
   public startNewCycle(
     liveWalletBalanceUsd?: number,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    options?: { forceArchiveActive?: boolean }
   ): PropFirmStatusResponse {
     const nextCycle = this.buildFreshCycleRecord(nowMs);
-    const cycle = this.repo.rolloverCycle(nextCycle);
+    const cycle = this.repo.rolloverCycle(nextCycle, options);
 
     if (liveWalletBalanceUsd !== undefined && Number.isFinite(liveWalletBalanceUsd)) {
       this.lastLiveWalletBalanceUsd = liveWalletBalanceUsd;
@@ -555,12 +652,13 @@ export class PropFirmRiskGuard {
     const cycles = this.repo.listCycles(50);
     const consecutivePassedCycles = this.repo.countConsecutivePassedCycles();
     const totalCompletedCycles = cycles.filter((c) => isTerminalStatus(c.status)).length;
-    const remainingCycles = Math.max(0, REQUIRED_PASSED_CYCLES - consecutivePassedCycles);
+    const requiredPassedCycles = this.profileConfig.requiredPassedCycles;
+    const remainingCycles = Math.max(0, requiredPassedCycles - consecutivePassedCycles);
 
     return {
-      certified: consecutivePassedCycles >= REQUIRED_PASSED_CYCLES,
+      certified: consecutivePassedCycles >= requiredPassedCycles,
       consecutivePassedCycles,
-      requiredPassedCycles: REQUIRED_PASSED_CYCLES,
+      requiredPassedCycles,
       remainingCycles,
       totalCompletedCycles,
       cycles,
@@ -582,7 +680,11 @@ export class PropFirmRiskGuard {
   private buildFreshCycleRecord(nowMs: number): PropFirmChallengeCycle {
     const cycleNumber = this.repo.getNextCycleNumber();
     const startingBalanceUsd = round2(this.config.accountSizeUsd);
-    const floors = calculateUpcomersTrailingFloors(startingBalanceUsd, this.config);
+    const floors = calculatePropFirmFloors(
+      startingBalanceUsd,
+      this.config,
+      this.profileConfig.drawdownMode
+    );
 
     return {
       id: crypto.randomUUID(),
@@ -692,7 +794,12 @@ export class PropFirmRiskGuard {
     nowMs: number
   ): PropFirmStatusResponse {
     const safeWallet = Number.isFinite(liveWalletBalanceUsd) ? round2(liveWalletBalanceUsd) : 0;
-    const needsTopUp = safeWallet < TOP_UP_THRESHOLD_USD;
+    const needsTopUp = safeWallet < this.profileConfig.topUpThresholdUsd;
+    const topUpMessage = needsTopUp
+      ? this.profileConfig.profileId === 'UPCOMERS_50K'
+        ? UPCOMERS_TOP_UP_MESSAGE
+        : `${TOP_UP_MESSAGE_PREFIX} Simulyasiya $${this.config.accountSizeUsd.toLocaleString('en-US')}.00 kapitala sabitlənib; real ölçülü test üçün balansı minimum $${this.profileConfig.topUpThresholdUsd.toLocaleString('en-US')}.00-ə tamamlayın.`
+      : null;
 
     const verdict: PropFirmQuestionVerdict =
       cycle.netPnlUsd > 0.005
@@ -739,6 +846,17 @@ export class PropFirmRiskGuard {
       haltReason = 'CYCLE_TERMINAL';
     }
 
+    const totalCycleProfit = Math.max(0, cycle.netPnlUsd);
+    const dailyProfitSharePct =
+      cycle.profitTargetUsd > 0 && dailyPnlUsd > 0
+        ? round2((dailyPnlUsd / cycle.profitTargetUsd) * 100)
+        : 0;
+    const maxDailyProfitSharePct = this.profileConfig.maxDailyProfitSharePct;
+    const consistencyWarning =
+      maxDailyProfitSharePct !== undefined &&
+      totalCycleProfit > 0 &&
+      dailyProfitSharePct > maxDailyProfitSharePct;
+
     return {
       cycle: { ...cycle },
       verdict,
@@ -754,11 +872,17 @@ export class PropFirmRiskGuard {
       targetRemainingUsd,
       liveWalletBalanceUsd: safeWallet,
       needsTopUp,
-      topUpMessage: needsTopUp ? TOP_UP_MESSAGE : null,
+      topUpMessage,
       consecutivePassedCycles: this.repo.countConsecutivePassedCycles(),
-      requiredPassedCycles: REQUIRED_PASSED_CYCLES,
+      requiredPassedCycles: this.profileConfig.requiredPassedCycles,
       canTrade,
       haltReason,
+      profileId: this.profileConfig.profileId,
+      profileLabel: this.profileConfig.label,
+      drawdownMode: this.profileConfig.drawdownMode,
+      consistencyWarning,
+      dailyProfitSharePct,
+      maxDailyProfitSharePct,
       cycles: this.repo.listCycles(50),
       updatedAt: nowMs,
     };

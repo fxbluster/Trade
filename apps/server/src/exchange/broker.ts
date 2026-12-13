@@ -9,9 +9,20 @@ import type {
 } from '@tradeos/shared';
 import { BinanceClient, ExchangeDegradedError, ExchangeBannedError } from './binanceClient.js';
 import { BinanceDemoAdapter } from './binanceDemoAdapter.js';
+import { BybitClient, type SymbolPrecisionRule } from './bybitClient.js';
+import { BybitAdapter } from './bybitAdapter.js';
 import { LocalPaperAdapter, type PaperDepthSnapshot } from './localPaperAdapter.js';
 
 export { ExchangeDegradedError, ExchangeBannedError };
+
+export class PostOnlyRejectedError extends Error {
+  public readonly code?: number;
+  constructor(message: string = 'Post-Only order would immediately take liquidity', code?: number) {
+    super(message);
+    this.name = 'PostOnlyRejectedError';
+    this.code = code;
+  }
+}
 
 export interface PositionInfo {
   symbol: string;
@@ -70,10 +81,12 @@ export interface BrokerAdapter {
   getSymbolUserTrades?(symbol: string, startTimeMs: number): Promise<FillRecord[]>;
   setLeverage?(symbol: string, leverage: number): Promise<number>;
   modifyOrder?(symbol: string, orderId: string | number, price: number, quantity: number, side?: TradeSide): Promise<any>;
+  getSymbolRules?(symbol: string): SymbolPrecisionRule | undefined;
 }
 
 export interface BrokerFactoryOptions {
   client?: BinanceClient;
+  bybitClient?: BybitClient;
   db?: DatabaseSync;
   initialPaperBalance?: number;
   forceNew?: boolean;
@@ -83,10 +96,12 @@ export interface BrokerFactoryOptions {
 
 /**
  * BrokerFactory instantiates and retrieves active BrokerAdapter instances
- * based on requested BrokerMode ('BINANCE_DEMO' | 'LOCAL_PAPER').
+ * based on requested BrokerMode ('BINANCE_DEMO' | 'BYBIT_TESTNET' | 'BYBIT_LIVE' | 'LOCAL_PAPER').
  */
 export class BrokerFactory {
   private static demoAdapterInstance: BinanceDemoAdapter | null = null;
+  private static bybitTestnetAdapterInstance: BybitAdapter | null = null;
+  private static bybitLiveAdapterInstance: BybitAdapter | null = null;
   private static paperAdapterInstance: LocalPaperAdapter | null = null;
   private static customAdapters: Map<BrokerMode, BrokerAdapter> = new Map();
 
@@ -104,6 +119,22 @@ export class BrokerFactory {
         this.demoAdapterInstance = new BinanceDemoAdapter({ client });
       }
       return this.demoAdapterInstance;
+    }
+
+    if (mode === 'BYBIT_TESTNET') {
+      if (!this.bybitTestnetAdapterInstance || options.bybitClient || options.forceNew) {
+        const bybitClient = options.bybitClient || new BybitClient({ isTestnet: true });
+        this.bybitTestnetAdapterInstance = new BybitAdapter({ client: bybitClient, mode: 'BYBIT_TESTNET' });
+      }
+      return this.bybitTestnetAdapterInstance;
+    }
+
+    if (mode === 'BYBIT_LIVE') {
+      if (!this.bybitLiveAdapterInstance || options.bybitClient || options.forceNew) {
+        const bybitClient = options.bybitClient || new BybitClient({ isTestnet: false });
+        this.bybitLiveAdapterInstance = new BybitAdapter({ client: bybitClient, mode: 'BYBIT_LIVE' });
+      }
+      return this.bybitLiveAdapterInstance;
     }
 
     if (mode === 'LOCAL_PAPER') {
@@ -136,6 +167,8 @@ export class BrokerFactory {
    */
   static reset(): void {
     this.demoAdapterInstance = null;
+    this.bybitTestnetAdapterInstance = null;
+    this.bybitLiveAdapterInstance = null;
     this.paperAdapterInstance = null;
     this.customAdapters.clear();
   }

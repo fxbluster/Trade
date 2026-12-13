@@ -3,7 +3,7 @@ import { useMarketStore } from '../store/useMarketStore';
 import { useUiStore } from '../store/useUiStore';
 import { apiClient } from '../lib/apiClient';
 import { soundEffects } from '../lib/audio';
-import { computeOrderPreview } from '@tradeos/shared';
+import { computeOrderPreview, isLiveBrokerMode } from '@tradeos/shared';
 import { ShieldAlert, AlertTriangle, ArrowUpRight, ArrowDownRight, CheckCircle2 } from 'lucide-react';
 
 export const OrderTicket: React.FC = () => {
@@ -173,7 +173,7 @@ export const OrderTicket: React.FC = () => {
   const isCooldownActive = risk?.cooldown_until ? risk.cooldown_until > Date.now() : false;
   const isPropFirmBlocked = Boolean(propFirmStatus && !propFirmStatus.canTrade);
   const isPropFirmRiskClampWarning =
-    brokerMode === 'BINANCE_DEMO' && (orderDraft.preview?.maxLossUsd ?? 0) > 250;
+    isLiveBrokerMode(brokerMode) && (orderDraft.preview?.maxLossUsd ?? 0) > 250;
   const hasValidSl = typeof orderDraft.stopLoss === 'number' && orderDraft.stopLoss > 0;
   const deadSlSafe = orderDraft.preview ? orderDraft.preview.deadSlSafe : false;
   const isBlocked =

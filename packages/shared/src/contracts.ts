@@ -5,7 +5,13 @@
 
 import type { BlockReason, AutoPilotState } from './types.js';
 
-export type BrokerMode = 'BINANCE_DEMO' | 'LOCAL_PAPER';
+export type BrokerMode = 'LOCAL_PAPER' | 'BINANCE_DEMO' | 'BYBIT_TESTNET' | 'BYBIT_LIVE';
+
+export type ExchangeFeed = 'binance' | 'bybit';
+
+export function isLiveBrokerMode(mode: BrokerMode | string | null | undefined): boolean {
+  return mode === 'BINANCE_DEMO' || mode === 'BYBIT_TESTNET' || mode === 'BYBIT_LIVE';
+}
 
 export type TradeSide = 'BUY' | 'SELL';
 
@@ -926,6 +932,89 @@ export interface FactorTelemetryDbRecord {
 // Upcomers $50,000 1-Step Thunderbolt Prop Firm Challenge Contracts
 // ----------------------------------------------------------------------------
 
+export type PropFirmProfileId =
+  | 'UPCOMERS_50K'
+  | 'HYROTRADER_2STEP'
+  | 'HYROTRADER_1STEP'
+  | 'CFT_2STEP';
+
+export type PropFirmDrawdownMode = 'STATIC' | 'TRAILING' | 'TRAILING_LOCKED';
+
+export interface PropFirmProfileConfig {
+  profileId: PropFirmProfileId;
+  label: string;
+  accountSizeUsd: number;
+  profitTargetPct: number;
+  phase2TargetPct?: number;
+  dailyLossPct: number;
+  maxDrawdownPct: number;
+  drawdownMode: PropFirmDrawdownMode;
+  topUpThresholdUsd: number;
+  requiredPassedCycles: number;
+  maxDailyProfitSharePct?: number;
+}
+
+export const PROPFIRM_PRESETS: Record<PropFirmProfileId, PropFirmProfileConfig> = {
+  HYROTRADER_2STEP: {
+    profileId: 'HYROTRADER_2STEP',
+    label: 'HyroTrader 2-Step ($10K)',
+    accountSizeUsd: 10_000,
+    profitTargetPct: 10,
+    phase2TargetPct: 5,
+    dailyLossPct: 5,
+    maxDrawdownPct: 10,
+    drawdownMode: 'STATIC',
+    topUpThresholdUsd: 9_800,
+    requiredPassedCycles: 2,
+    maxDailyProfitSharePct: 40,
+  },
+  HYROTRADER_1STEP: {
+    profileId: 'HYROTRADER_1STEP',
+    label: 'HyroTrader 1-Step ($10K)',
+    accountSizeUsd: 10_000,
+    profitTargetPct: 10,
+    dailyLossPct: 4,
+    maxDrawdownPct: 6,
+    drawdownMode: 'STATIC',
+    topUpThresholdUsd: 9_800,
+    requiredPassedCycles: 1,
+    maxDailyProfitSharePct: 40,
+  },
+  CFT_2STEP: {
+    profileId: 'CFT_2STEP',
+    label: 'Crypto Fund Trader 2-Step ($10K)',
+    accountSizeUsd: 10_000,
+    profitTargetPct: 8,
+    phase2TargetPct: 5,
+    dailyLossPct: 5,
+    maxDrawdownPct: 10,
+    drawdownMode: 'STATIC',
+    topUpThresholdUsd: 9_800,
+    requiredPassedCycles: 2,
+  },
+  UPCOMERS_50K: {
+    profileId: 'UPCOMERS_50K',
+    label: 'Upcomers 1-Step Thunderbolt ($50K)',
+    accountSizeUsd: 50_000,
+    profitTargetPct: 5,
+    dailyLossPct: 2.5,
+    maxDrawdownPct: 5,
+    drawdownMode: 'TRAILING_LOCKED',
+    topUpThresholdUsd: 49_000,
+    requiredPassedCycles: 5,
+  },
+};
+
+export interface SetPropFirmProfileRequest {
+  profileId: PropFirmProfileId;
+}
+
+export interface PropFirmProfileResponse {
+  profileId: PropFirmProfileId;
+  config: PropFirmProfileConfig;
+  presets: Record<PropFirmProfileId, PropFirmProfileConfig>;
+}
+
 export interface UpcomersChallengeConfig {
   accountSizeUsd: number;
   profitTargetUsd: number;
@@ -1015,6 +1104,12 @@ export interface PropFirmStatusResponse {
   requiredPassedCycles: number;
   canTrade: boolean;
   haltReason: BlockReason | string | null;
+  profileId?: PropFirmProfileId;
+  profileLabel?: string;
+  drawdownMode?: PropFirmDrawdownMode;
+  consistencyWarning?: boolean;
+  dailyProfitSharePct?: number;
+  maxDailyProfitSharePct?: number;
   cycles: PropFirmChallengeCycle[];
   updatedAt: number;
 }

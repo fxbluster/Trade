@@ -157,6 +157,9 @@ export async function bootstrapServer(): Promise<{
     initialProfileConfig,
     (st) => wsHub?.broadcastPropFirmStatus(st)
   );
+  shadowArenaService.setPropFirmAccountSizeProvider(
+    () => propFirmRiskGuard.getConfig().accountSizeUsd
+  );
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,
     executionChaseLogsRepo,

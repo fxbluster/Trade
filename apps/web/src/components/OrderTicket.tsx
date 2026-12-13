@@ -172,8 +172,10 @@ export const OrderTicket: React.FC = () => {
   // Cooldown & PropFirm status checks
   const isCooldownActive = risk?.cooldown_until ? risk.cooldown_until > Date.now() : false;
   const isPropFirmBlocked = Boolean(propFirmStatus && !propFirmStatus.canTrade);
+  const propFirmMaxRiskUsd = Number(((propFirmStatus?.cycle?.startingBalanceUsd ?? 50_000) * 0.005).toFixed(2));
+  const propFirmShortName = (propFirmStatus?.profileLabel ?? 'PropFirm').split(' ')[0];
   const isPropFirmRiskClampWarning =
-    isLiveBrokerMode(brokerMode) && (orderDraft.preview?.maxLossUsd ?? 0) > 250;
+    isLiveBrokerMode(brokerMode) && (orderDraft.preview?.maxLossUsd ?? 0) > propFirmMaxRiskUsd;
   const hasValidSl = typeof orderDraft.stopLoss === 'number' && orderDraft.stopLoss > 0;
   const deadSlSafe = orderDraft.preview ? orderDraft.preview.deadSlSafe : false;
   const isBlocked =
@@ -203,7 +205,7 @@ export const OrderTicket: React.FC = () => {
           className="flex items-center space-x-1.5 px-2 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-mono"
         >
           <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-          <span>Upcomers Limit: risk auto-clamped to $250.00 max on submit</span>
+          <span>{propFirmShortName} Limit: risk auto-clamped to ${propFirmMaxRiskUsd.toFixed(2)} max on submit</span>
         </div>
       )}
 
@@ -500,7 +502,7 @@ export const OrderTicket: React.FC = () => {
         >
           <ShieldAlert className="w-4 h-4 flex-shrink-0" />
           <span>
-            UPCOMERS HALT LOCK: {propFirmStatus?.haltReason || 'Trading halted by Prop-Firm guard'}
+            PROPFIRM HALT LOCK: {propFirmStatus?.haltReason || 'Trading halted by Prop-Firm guard'}
           </span>
         </div>
       )}

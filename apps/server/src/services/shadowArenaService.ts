@@ -332,10 +332,15 @@ export class ShadowArenaService {
     private readonly repo: ShadowTradesRepo,
     presets: ShadowVariantConfig[] = DEFAULT_SHADOW_VARIANTS,
     enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false',
-    private readonly gateBlocksRepo?: GateBlocksRepo
+    private readonly gateBlocksRepo?: GateBlocksRepo,
+    private getPropFirmAccountSizeUsd?: () => number
   ) {
     this.enabled = enabled;
     this.initializeVariants(presets.slice(0, 12));
+  }
+
+  public setPropFirmAccountSizeProvider(provider: () => number): void {
+    this.getPropFirmAccountSizeUsd = provider;
   }
 
   private initializeVariants(presets: ShadowVariantConfig[]): void {
@@ -545,7 +550,10 @@ export class ShadowArenaService {
     const slDistPct = Math.abs(markPrice - stopLoss) / markPrice;
     if (slDistPct <= 0) return;
 
-    const targetRiskUsd = Math.min(250, cfg.accountRiskUsd * slotMarginMultiplier);
+    const activeAccountSizeUsd = this.getPropFirmAccountSizeUsd?.() ?? 50_000;
+    const scaleFactor = activeAccountSizeUsd > 0 ? activeAccountSizeUsd / 50_000 : 1;
+    const maxRiskCapUsd = activeAccountSizeUsd * 0.005;
+    const targetRiskUsd = Math.min(maxRiskCapUsd, cfg.accountRiskUsd * scaleFactor * slotMarginMultiplier);
     const riskCappedNotional = targetRiskUsd / slDistPct;
     const symRules = cfg.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
     const qty = symRules

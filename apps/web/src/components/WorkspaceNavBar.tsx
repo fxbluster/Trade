@@ -1,5 +1,6 @@
 import React from 'react';
 import { BarChart2, Brain, FlaskConical, Trophy } from 'lucide-react';
+import { PROPFIRM_PRESETS } from '@tradeos/shared';
 import { useMarketStore } from '../store/useMarketStore';
 import { useUiStore, type WorkspaceViewType } from '../store/useUiStore';
 import { formatUsd } from '../lib/formatters';
@@ -34,6 +35,13 @@ export const WorkspaceNavBar: React.FC = () => {
   const confluence = useMarketStore((s) => s.confluence);
 
   const hasOpenPosition = Boolean(activePosition && activePosition.status !== 'CLOSED');
+
+  const activePreset = propFirmStatus?.profileId ? PROPFIRM_PRESETS[propFirmStatus.profileId] : undefined;
+  const accountSizeUsd = propFirmStatus?.cycle?.startingBalanceUsd ?? activePreset?.accountSizeUsd ?? 50_000;
+  const profitTargetUsd = propFirmStatus?.cycle?.profitTargetUsd ?? (activePreset ? (accountSizeUsd * activePreset.profitTargetPct) / 100 : 2_500);
+  const shortSizeLabel = accountSizeUsd >= 1000 ? `$${Math.round(accountSizeUsd / 1000)}K` : `$${accountSizeUsd}`;
+  const firmShortName = (propFirmStatus?.profileLabel ?? activePreset?.label ?? 'Upcomers').split(' ')[0];
+  const formattedTarget = formatUsd(profitTargetUsd, true).replace(/\.00$/, '');
 
   const cycleNumber = propFirmStatus?.cycle?.cycleNumber;
   const cycleStatus = propFirmStatus?.cycle?.status;
@@ -98,7 +106,7 @@ export const WorkspaceNavBar: React.FC = () => {
           className={getTabButtonClass(activeWorkspaceView === 'PROPFIRM')}
         >
           <Trophy className="w-3.5 h-3.5 text-[#f0b90b] flex-shrink-0" />
-          <span>Fon Hesabı ($50K)</span>
+          <span>Fon Hesabı ({shortSizeLabel})</span>
           {typeof cycleNumber === 'number' && (
             <span className="px-1 py-0.5 rounded bg-[#020305] border border-[#151d2c] text-[#7d8590] text-[10px] font-semibold leading-none tabular-nums">
               #{cycleNumber}
@@ -150,11 +158,11 @@ export const WorkspaceNavBar: React.FC = () => {
           data-testid="workspace-pill-propfirm"
           onClick={() => handleSelectView('PROPFIRM')}
           className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#020305] border border-[#151d2c] hover:border-[#f0b90b]/50 text-[#7d8590] hover:text-[#e6edf3] whitespace-nowrap tabular-nums transition-colors"
-          title="Fon Hesabı ($50K) görünüşünə keç"
+          title={`Fon Hesabı (${shortSizeLabel}) görünüşünə keç`}
         >
-          <span>Upcomers:</span>
+          <span>{firmShortName}:</span>
           <span className={`font-semibold ${propFirmPnlColor}`}>{formattedNetPnl}</span>
-          <span className="text-[#7d8590]">/ +$2,500</span>
+          <span className="text-[#7d8590]">/ {formattedTarget}</span>
         </button>
 
         <button
@@ -179,7 +187,7 @@ export const WorkspaceNavBar: React.FC = () => {
             className="flex items-center px-2 py-0.5 rounded bg-[#f0b90b]/15 border border-[#f0b90b]/40 text-[#f0b90b] hover:bg-[#f0b90b]/25 font-bold whitespace-nowrap tabular-nums transition-colors"
             title="Binance Futures Testnet Faucet aç"
           >
-            Top-Up $50K ↗
+            Top-Up {shortSizeLabel} ↗
           </a>
         )}
       </div>

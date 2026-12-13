@@ -151,19 +151,25 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
   const verdict: PropFirmQuestionVerdict = status?.verdict ?? 'WAITING';
   const verdictMeta = getVerdictMeta(verdict);
 
+  const activePreset = status?.profileId ? PROPFIRM_PRESETS[status.profileId] : PROPFIRM_PRESETS.UPCOMERS_50K;
+  const accountSizeUsd = cycle?.startingBalanceUsd ?? activePreset.accountSizeUsd;
+  const profitTargetUsd = cycle?.profitTargetUsd ?? (accountSizeUsd * activePreset.profitTargetPct) / 100;
+  const dailyLossLimitUsd = (accountSizeUsd * activePreset.dailyLossPct) / 100;
+  const maxDrawdownLimitUsd = (accountSizeUsd * activePreset.maxDrawdownPct) / 100;
+
   const netPnlUsd = cycle?.netPnlUsd ?? 0;
   const netPnlPct = cycle?.netPnlPct ?? 0;
   const targetProgressPct = clampPct(status?.targetProgressPct ?? 0);
-  const targetRemainingUsd = Math.max(0, status?.targetRemainingUsd ?? 2_500);
+  const targetRemainingUsd = Math.max(0, status?.targetRemainingUsd ?? profitTargetUsd);
 
-  const dailyBufferRemainingUsd = Math.max(0, status?.dailyBufferRemainingUsd ?? 1_250);
+  const dailyBufferRemainingUsd = Math.max(0, status?.dailyBufferRemainingUsd ?? dailyLossLimitUsd);
   const dailyBufferPct = clampPct(status?.dailyBufferRemainingPct ?? 100);
   const isDailyHalt =
     dailyBufferRemainingUsd <= 0 ||
     cycle?.status === 'HALTED_DAILY_BUFFER' ||
     cycle?.status === 'FAILED_DAILY';
 
-  const trailingBufferRemainingUsd = Math.max(0, status?.trailingBufferRemainingUsd ?? 2_500);
+  const trailingBufferRemainingUsd = Math.max(0, status?.trailingBufferRemainingUsd ?? maxDrawdownLimitUsd);
   const trailingBufferPct = clampPct(status?.trailingBufferRemainingPct ?? 100);
   const isTrailingHalt =
     trailingBufferRemainingUsd <= 0 ||
@@ -430,7 +436,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
           <div className="flex items-center justify-between gap-2 text-[10px] text-[#e6edf3] whitespace-nowrap tabular-nums leading-tight">
             <span className="inline-flex items-center gap-1">
               <Target className="w-3 h-3 text-[#0ecb81] flex-shrink-0" />
-              <span>Hədəf: +$2,500.00</span>
+              <span>Hədəf: {formatUsd(profitTargetUsd, true)}</span>
             </span>
             <span className="font-semibold text-[#e6edf3]">
               Qalan: {formatUsd(targetRemainingUsd)}
@@ -461,7 +467,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
           {/* Daily Buffer */}
           <div data-testid="propfirm-daily-buffer" className="space-y-0.5">
             <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
-              <span className="text-[#e6edf3]">Gündəlik Zərər Həddi: $1,250.00</span>
+              <span className="text-[#e6edf3]">Gündəlik Zərər Həddi: {formatUsd(dailyLossLimitUsd)}</span>
               <span
                 className={`font-bold flex-shrink-0 ${
                   isDailyHalt
@@ -498,7 +504,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
             <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
               <span className="inline-flex items-center gap-1 text-[#e6edf3]">
                 <ShieldCheck className="w-3 h-3 text-[#0ecb81] flex-shrink-0" />
-                <span>Maksimum Geriləmə Həddi: $2,500.00</span>
+                <span>Maksimum Geriləmə Həddi: {formatUsd(maxDrawdownLimitUsd)}</span>
               </span>
               <span
                 className={`font-bold flex-shrink-0 ${

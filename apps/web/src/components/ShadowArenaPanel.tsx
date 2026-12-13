@@ -18,6 +18,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {
+  PROPFIRM_PRESETS,
   calculateLiquidationPrice,
   type ShadowLeaderboardResponse,
   type ShadowTradeRecord,
@@ -109,6 +110,15 @@ export const ShadowArenaPanel: React.FC = () => {
   const activeSymbol = useMarketStore((s) => s.symbol);
   const markPrice = useMarketStore((s) => s.markPrice);
   const setSymbol = useMarketStore((s) => s.setSymbol);
+  const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
+
+  const activePreset = propFirmStatus?.profileId ? PROPFIRM_PRESETS[propFirmStatus.profileId] : PROPFIRM_PRESETS.UPCOMERS_50K;
+  const challengeAccountSizeUsd = propFirmStatus?.cycle?.startingBalanceUsd ?? activePreset.accountSizeUsd;
+  const challengeTargetUsd = propFirmStatus?.cycle?.profitTargetUsd ?? (challengeAccountSizeUsd * activePreset.profitTargetPct) / 100;
+  const challengeDailyLimitUsd = (challengeAccountSizeUsd * activePreset.dailyLossPct) / 100;
+  const challengeMaxDdLimitUsd = (challengeAccountSizeUsd * activePreset.maxDrawdownPct) / 100;
+  const challengeShortSize = challengeAccountSizeUsd >= 1000 ? `$${Math.round(challengeAccountSizeUsd / 1000)}K` : `$${challengeAccountSizeUsd}`;
+  const challengeLabel = propFirmStatus?.profileLabel ?? activePreset.label;
 
   const loadData = useCallback(async () => {
     try {
@@ -223,12 +233,12 @@ export const ShadowArenaPanel: React.FC = () => {
       kellyPct = 100;
     }
 
-    const equity = 50_000 + totalNet;
-    const targetProgressPct = Math.max(0, Math.min(100, (totalNet / 2_500) * 100));
+    const equity = challengeAccountSizeUsd + totalNet;
+    const targetProgressPct = Math.max(0, Math.min(100, (totalNet / Math.max(1, challengeTargetUsd)) * 100));
     const maxDdUsd = selectedVariant?.maxDrawdownUsd ?? 0;
-    const maxDdPct = (maxDdUsd / 50_000) * 100;
-    const dailyRemaining = Math.max(0, 1_250 + Math.min(0, dailyNet));
-    const trailingRemaining = Math.max(0, 2_500 - maxDdUsd);
+    const maxDdPct = (maxDdUsd / Math.max(1, challengeAccountSizeUsd)) * 100;
+    const dailyRemaining = Math.max(0, challengeDailyLimitUsd + Math.min(0, dailyNet));
+    const trailingRemaining = Math.max(0, challengeMaxDdLimitUsd - maxDdUsd);
 
     return {
       totalFees,
@@ -243,7 +253,7 @@ export const ShadowArenaPanel: React.FC = () => {
       dailyRemaining,
       trailingRemaining,
     };
-  }, [closedTrades, selectedVariant]);
+  }, [closedTrades, selectedVariant, challengeAccountSizeUsd, challengeTargetUsd, challengeDailyLimitUsd, challengeMaxDdLimitUsd]);
 
   const activeLivePrice =
     activeOpenTrade && markPrice > 0 && activeOpenTrade.symbol.toUpperCase() === activeSymbol.toUpperCase()
@@ -465,7 +475,7 @@ export const ShadowArenaPanel: React.FC = () => {
             }`}
           >
             <Award className="w-3.5 h-3.5" />
-            <span>Upcomers $50K</span>
+            <span>Fon Hesabı ({challengeShortSize})</span>
           </button>
 
           <button
@@ -681,13 +691,13 @@ export const ShadowArenaPanel: React.FC = () => {
           {activeTab === 'UPCOMERS' && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-[#e6edf3]">Upcomers $50K Simulyasiya — {selectedVariant?.name}</span>
+                <span className="font-bold text-[#e6edf3]">{challengeLabel} Simulyasiya — {selectedVariant?.name}</span>
                 <span className="font-semibold text-[#e6edf3] tabular-nums">Virtual Balans: {formatUsd(analytics.equity)}</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
                 <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
                   <div className="flex justify-between text-[11px] mb-1.5">
-                    <span className="text-[#7d8590]">Hədəf (+$2,500)</span>
+                    <span className="text-[#7d8590]">Hədəf (+${challengeTargetUsd.toLocaleString('en-US')})</span>
                     <span className={analytics.totalNet >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
                       {formatUsd(analytics.totalNet, true)} ({analytics.targetProgressPct.toFixed(1)}%)
                     </span>
@@ -695,25 +705,25 @@ export const ShadowArenaPanel: React.FC = () => {
                   <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
                     <div className="h-full bg-[#0ecb81]" style={{ width: `${analytics.targetProgressPct}%` }} />
                   </div>
-                  <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan: {formatUsd(Math.max(0, 2_500 - analytics.totalNet))}</div>
+                  <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan: {formatUsd(Math.max(0, challengeTargetUsd - analytics.totalNet))}</div>
                 </div>
                 <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
                   <div className="flex justify-between text-[11px] mb-1.5">
-                    <span className="text-[#7d8590]">Gündəlik Zərər Həddi (-$1,250)</span>
+                    <span className="text-[#7d8590]">Gündəlik Zərər Həddi (-${challengeDailyLimitUsd.toLocaleString('en-US')})</span>
                     <span className="text-[#e6edf3]">{formatUsd(analytics.dailyNet, true)}</span>
                   </div>
                   <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
-                    <div className="h-full bg-[#2962ff]" style={{ width: `${Math.min(100, (analytics.dailyRemaining / 1_250) * 100)}%` }} />
+                    <div className="h-full bg-[#2962ff]" style={{ width: `${Math.min(100, (analytics.dailyRemaining / Math.max(1, challengeDailyLimitUsd)) * 100)}%` }} />
                   </div>
                   <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan Haqq: {formatUsd(analytics.dailyRemaining)}</div>
                 </div>
                 <div className="bg-[#0e1420] border border-[#151d2c] rounded p-3">
                   <div className="flex justify-between text-[11px] mb-1.5">
-                    <span className="text-[#7d8590]">Maksimum Geriləmə (-$2,500)</span>
+                    <span className="text-[#7d8590]">Maksimum Geriləmə (-${challengeMaxDdLimitUsd.toLocaleString('en-US')})</span>
                     <span className="text-[#f6465d]">-{formatUsd(analytics.maxDdUsd)}</span>
                   </div>
                   <div className="h-2 rounded bg-[#151d2c] overflow-hidden">
-                    <div className="h-full bg-[#0ecb81]" style={{ width: `${Math.min(100, (analytics.trailingRemaining / 2_500) * 100)}%` }} />
+                    <div className="h-full bg-[#0ecb81]" style={{ width: `${Math.min(100, (analytics.trailingRemaining / Math.max(1, challengeMaxDdLimitUsd)) * 100)}%` }} />
                   </div>
                   <div className="text-[10px] text-[#7d8590] mt-1.5">Qalan Haqq: {formatUsd(analytics.trailingRemaining)}</div>
                 </div>

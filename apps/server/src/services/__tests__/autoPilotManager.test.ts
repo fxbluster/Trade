@@ -1298,4 +1298,266 @@ describe('AutoPilotManager — Autonomous Algorithmic State Machine', () => {
     expect(enteredTelemetry?.chasingTelemetry).toBeDefined();
     expect(enteredTelemetry?.chasingTelemetry?.status).toBe('FILLED');
   });
+
+  const makeOpenTrade = (overrides: Partial<TradeRecord> = {}): TradeRecord => ({
+    id: 'test_trade_1',
+    symbol: 'SOLUSDT',
+    broker_mode: 'BINANCE_DEMO',
+    side: 'BUY',
+    status: 'OPEN',
+    entry_price: 100,
+    exit_price: null,
+    quantity: 1,
+    remaining_qty: 1,
+    leverage: 10,
+    margin_usd: 10,
+    stop_loss: 98,
+    initial_stop_loss: 98,
+    tp1: 103,
+    tp2: 105,
+    be_price: null,
+    is_breakeven: 0,
+    peak_price: null,
+    peak_mfe: null,
+    worst_price: null,
+    score: null,
+    trailing_stop_active: 0,
+    client_order_id: null,
+    client_sl_id: null,
+    client_tp1_id: null,
+    client_tp2_id: null,
+    entry_order_id: null,
+    sl_algo_id: null,
+    tp1_algo_id: null,
+    tp2_algo_id: null,
+    realized_pnl: 0,
+    fees_usd: 0,
+    exit_reason: null,
+    opened_at: Date.now(),
+    closed_at: null,
+    ...overrides,
+  });
+
+  // --------------------------------------------------------------------------
+  // Task 4: 4-Yol isFlatAndIdleForSwitch() & Extended AutoPilotConfig Fields
+  // --------------------------------------------------------------------------
+  it('isFlatAndIdleForSwitch() blocks in-flight/open states and allows flat IDLE/COOLDOWN_ACTIVE/BLOCKED_SESSION_TRADE_CAP', () => {
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(true);
+
+    (autoPilot as any).state = 'COOLDOWN_ACTIVE';
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(true);
+
+    (autoPilot as any).state = 'BLOCKED_SESSION_TRADE_CAP';
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(true);
+
+    (autoPilot as any).state = 'PLACING_ORDER';
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+
+    (autoPilot as any).state = 'LIMIT_CHASING';
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+
+    (autoPilot as any).state = 'CLOSING';
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+
+    (autoPilot as any).state = 'IDLE';
+    (autoPilot as any).isPlacingEntry = true;
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+    (autoPilot as any).isPlacingEntry = false;
+
+    (autoPilot as any).isManagingPosition = true;
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+    (autoPilot as any).isManagingPosition = false;
+
+    const tradesRepo = new TradesRepo(db);
+    tradesRepo.insert(makeOpenTrade({ id: 'open_switch_block_1', symbol: 'SOLUSDT' }));
+    expect(autoPilot.isFlatAndIdleForSwitch()).toBe(false);
+  });
+
+  it('updateConfig() honors slAtrMult, tp1AtrMult, tp2AtrMult on live entry', async () => {
+    autoPilot.updateConfig({
+      enabled: true,
+      consensusThreshold: 4,
+      marginAllocationPct: 10,
+      leverage: 10,
+      slAtrMult: 2.5,
+      tp1AtrMult: 4.0,
+      tp2AtrMult: 6.0,
+    });
+
+    const cfg = autoPilot.getConfig();
+    expect(cfg.slAtrMult).toBe(2.5);
+    expect(cfg.tp1AtrMult).toBe(4.0);
+    expect(cfg.tp2AtrMult).toBe(6.0);
+
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 5,
+      consensusMet: true,
+      compositeScore: 80,
+      recommendedAction: 'BUY',
+    });
+
+    // ATR = 1.5 -> SL = 100 - 2.5*1.5 = 96.25, TP1 = 100 + 4.0*1.5 = 106, TP2 = 100 + 6.0*1.5 = 109
+    await autoPilot.onTick('SOLUSDT', 100);
+    expect(mockBroker.openOrderCalls).toHaveLength(1);
+    expect(mockBroker.openOrderCalls[0].stopLoss).toBe(96.25);
+    expect(mockBroker.openOrderCalls[0].tp1).toBe(106);
+    expect(mockBroker.openOrderCalls[0].tp2).toBe(109);
+  });
+
+  it('updateConfig() honors maxConcurrentPositions, requireProtectedForSlot2, and slot2MinScore', async () => {
+    const tradesRepo = new TradesRepo(db);
+    tradesRepo.insert(
+      makeOpenTrade({
+        id: 'slot1_unprotected',
+        symbol: 'BTCUSDT',
+        entry_price: 60000,
+        quantity: 0.01,
+        remaining_qty: 0.01,
+        margin_usd: 60,
+        stop_loss: 59000,
+        tp1: 61500,
+        tp2: 63000,
+      })
+    );
+
+    const openSpy = vi
+      .spyOn(tradeManager, 'openPosition')
+      .mockResolvedValue(makeOpenTrade({ id: 'slot2_sol', symbol: 'SOLUSDT' }));
+
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 5,
+      consensusMet: true,
+      compositeScore: 71,
+      recommendedAction: 'BUY',
+    });
+
+    // 1. Default requireProtectedForSlot2=true & slot2MinScore=72 blocks unprotected slot 2
+    autoPilot.updateConfig({
+      enabled: true,
+      consensusThreshold: 70,
+      maxDailyTrades: 20,
+    });
+    await autoPilot.onTick('SOLUSDT', 100);
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // 2. Updating maxConcurrentPositions=3, requireProtectedForSlot2=false, slot2MinScore=70 allows slot 2
+    autoPilot.updateConfig({
+      maxConcurrentPositions: 3,
+      requireProtectedForSlot2: false,
+      slot2MinScore: 70,
+    });
+    await autoPilot.onTick('SOLUSDT', 100);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls[0][0].symbol).toBe('SOLUSDT');
+
+    openSpy.mockRestore();
+  });
+
+  it('updateConfig() honors symbolMinScores, counterMomentumSellMinScore, and counterImpulseGuardPct', async () => {
+    autoPilot.updateConfig({
+      enabled: true,
+      consensusThreshold: 68,
+      symbolMinScores: { SOLUSDT: 85 },
+      counterMomentumSellMinScore: 80,
+      counterImpulseGuardPct: 0.008,
+      maxDailyTrades: 20,
+    });
+
+    // 1. Blocked by symbolMinScores (score 78 < 85)
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 5,
+      consensusMet: true,
+      compositeScore: 78,
+      recommendedAction: 'BUY',
+    });
+    await autoPilot.onTick('SOLUSDT', 100);
+    expect(mockBroker.openOrderCalls).toHaveLength(0);
+
+    // 2. Blocked by counterMomentumSellMinScore (SELL with BULLISH MOMENTUM_RVOL, score 76 < 80)
+    autoPilot.updateConfig({ symbolMinScores: {} });
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bearishCount: 5,
+      consensusMet: true,
+      compositeScore: 76,
+      recommendedAction: 'SELL',
+      pillars: [
+        { id: 'MOMENTUM_RVOL', title: 'Mom', score: 70, bias: 'BULLISH', valueText: 'Bull', subText: '', confirmed: true, updatedAt: Date.now() },
+        { id: 'CVD_ABSORPTION', title: 'CVD', score: 50, bias: 'NEUTRAL', valueText: 'Flat', subText: '', confirmed: false, updatedAt: Date.now() },
+      ],
+    });
+    await autoPilot.onTick('SOLUSDT', 100);
+    expect(mockBroker.openOrderCalls).toHaveLength(0);
+
+    // 3. Blocked by counterImpulseGuardPct (BUY when 15m candle dropped -1.0% <= -0.8%)
+    (confluenceEngine as any).mtfManager = {
+      getCandles: () => [{ openTime: Date.now() - 60_000, open: 100, high: 100, low: 98.5, close: 99, volume: 100 }],
+    };
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 5,
+      consensusMet: true,
+      compositeScore: 88,
+      recommendedAction: 'BUY',
+      pillars: [],
+    });
+    await autoPilot.onTick('SOLUSDT', 99.0);
+    expect(mockBroker.openOrderCalls).toHaveLength(0);
+  });
+
+  it('updateConfig() honors beTriggerAtrMult, beMinPct, and timeDecayMs in manageOpenPosition', async () => {
+    const moveBeSpy = vi.spyOn(tradeManager, 'moveToBreakeven').mockResolvedValue(undefined as any);
+    const closeSpy = vi.spyOn(tradeManager, 'closePosition').mockResolvedValue(undefined as any);
+
+    const tradesRepo = new TradesRepo(db);
+    tradesRepo.insert(
+      makeOpenTrade({
+        id: 'be_decay_trade_1',
+        symbol: 'SOLUSDT',
+        stop_loss: 98,
+        tp1: 104,
+        tp2: 108,
+        opened_at: Date.now() - 5 * 3600_000, // 5h old
+      })
+    );
+
+    autoPilot.updateConfig({
+      enabled: true,
+      beTriggerAtrMult: 1.0,
+      beMinPct: 0.004,
+      timeDecayMs: 4 * 3600_000, // 4h
+    });
+
+    // ATR = 1.5 -> threshold = max(1.0*1.5, 100*0.004) = 1.5 (vs default 1.8*1.5=2.7); markPrice = 101.6 triggers BE
+    // Thesis is not lost (consensusMet true, score 80, BULLISH) -> no time decay exit yet
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 5,
+      consensusMet: true,
+      consensusBias: 'BULLISH',
+      compositeScore: 80,
+      recommendedAction: 'BUY',
+    });
+    await autoPilot.onTick('SOLUSDT', 101.6);
+    expect(moveBeSpy).toHaveBeenCalledWith('SOLUSDT');
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    // Now thesis is lost and trade age (5h) >= timeDecayMs (4h) -> triggers TIME_DECAY_EXIT
+    setConfluenceSnapshot({
+      symbol: 'SOLUSDT',
+      bullishCount: 1,
+      consensusMet: false,
+      consensusBias: 'NEUTRAL',
+      compositeScore: 40,
+      recommendedAction: 'WAIT',
+    });
+    await autoPilot.onTick('SOLUSDT', 100.1);
+    expect(closeSpy).toHaveBeenCalledWith('SOLUSDT', 'TIME_DECAY_EXIT');
+
+    moveBeSpy.mockRestore();
+    closeSpy.mockRestore();
+  });
 });

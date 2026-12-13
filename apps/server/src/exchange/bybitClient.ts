@@ -93,7 +93,9 @@ export class BybitClient {
       '';
     this.baseUrl =
       options.baseUrl ||
-      (this.isTestnet ? 'https://api-testnet.bybit.com' : 'https://api.bybit.com');
+      (this.isTestnet
+        ? process.env.BYBIT_TESTNET_BASE_URL || 'https://api-testnet.bybit.com'
+        : process.env.BYBIT_LIVE_BASE_URL || 'https://api.bybit.com');
     this.recvWindow = String(options.recvWindow ?? process.env.BYBIT_RECV_WINDOW ?? '5000');
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.onRateLimit = options.onRateLimit;

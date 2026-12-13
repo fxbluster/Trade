@@ -79,13 +79,13 @@ export class BybitStreamsManager implements MarketStreams {
     this.publicWsUrl =
       options.publicWsUrl ||
       (this.client.isTestnet
-        ? 'wss://stream-testnet.bybit.com/v5/public/linear'
-        : 'wss://stream.bybit.com/v5/public/linear');
+        ? process.env.BYBIT_TESTNET_PUBLIC_WS_URL || 'wss://stream-testnet.bybit.com/v5/public/linear'
+        : process.env.BYBIT_LIVE_PUBLIC_WS_URL || 'wss://stream.bybit.com/v5/public/linear');
     this.privateWsUrl =
       options.privateWsUrl ||
       (this.client.isTestnet
-        ? 'wss://stream-testnet.bybit.com/v5/private'
-        : 'wss://stream.bybit.com/v5/private');
+        ? process.env.BYBIT_TESTNET_PRIVATE_WS_URL || 'wss://stream-testnet.bybit.com/v5/private'
+        : process.env.BYBIT_LIVE_PRIVATE_WS_URL || 'wss://stream.bybit.com/v5/private');
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
     this.safetySyncIntervalMs = options.safetySyncIntervalMs ?? 45_000;
   }

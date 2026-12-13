@@ -1,7 +1,63 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ConfluenceSnapshot } from '@tradeos/shared';
+import type { ConfluenceSnapshot, ShadowTradeRecord } from '@tradeos/shared';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
 import { ShadowArenaService, DEFAULT_SHADOW_VARIANTS } from '../shadowArenaService.js';
+
+function createRegimeAwareRepo(db: ReturnType<typeof initializeDatabase>) {
+  const base = new ShadowTradesRepo(db);
+  const regimeByTradeId = new Map<string, string>();
+  const tradesById = new Map<string, ShadowTradeRecord>();
+
+  return {
+    upsertVariant: base.upsertVariant.bind(base),
+    listVariants: base.listVariants.bind(base),
+    getVariant: base.getVariant.bind(base),
+    setVariantEnabled: base.setVariantEnabled.bind(base),
+    updateVariantCircuitBreaker: base.updateVariantCircuitBreaker.bind(base),
+    resetAll: (resetAtMs?: number) => {
+      regimeByTradeId.clear();
+      tradesById.clear();
+      base.resetAll(resetAtMs);
+    },
+    insertTrade: (trade: ShadowTradeRecord, regimeId: string = 'LEGACY') => {
+      regimeByTradeId.set(trade.id, regimeId);
+      tradesById.set(trade.id, { ...trade });
+      base.insertTrade(trade);
+    },
+    updateTrade: (trade: ShadowTradeRecord) => {
+      tradesById.set(trade.id, { ...trade });
+      base.updateTrade(trade);
+    },
+    listOpenTrades: (regimeId?: string, variantId?: string) => {
+      return Array.from(tradesById.values()).filter((t) => {
+        if (t.status === 'CLOSED') return false;
+        if (regimeId && regimeByTradeId.get(t.id) !== regimeId) return false;
+        if (variantId && t.variant_id !== variantId) return false;
+        return true;
+      });
+    },
+    listClosedTrades: (variantId?: string, limit: number = 100, regimeId?: string) => {
+      return Array.from(tradesById.values())
+        .filter((t) => {
+          if (t.status !== 'CLOSED') return false;
+          if (variantId && t.variant_id !== variantId) return false;
+          if (regimeId && regimeByTradeId.get(t.id) !== regimeId) return false;
+          return true;
+        })
+        .slice(0, limit);
+    },
+    listRecentTrades: (variantId?: string, limit: number = 50, regimeId?: string) => {
+      return Array.from(tradesById.values())
+        .filter((t) => {
+          if (variantId && t.variant_id !== variantId) return false;
+          if (regimeId && regimeByTradeId.get(t.id) !== regimeId) return false;
+          return true;
+        })
+        .slice(0, limit);
+    },
+    getRegimeForTrade: (tradeId: string) => regimeByTradeId.get(tradeId),
+  };
+}
 
 function makeSnapshot(overrides: Partial<ConfluenceSnapshot> = {}): ConfluenceSnapshot {
   return {
@@ -220,5 +276,177 @@ describe('ShadowArenaService', () => {
     expect(toggled?.enabled).toBe(false);
     arena2.resetAll(t0 + 200_000);
     expect(arena2.listTrades(firstId, 50)).toHaveLength(0);
+  });
+
+  it('defaults to YOL_3_CHOP and labels liveBaseline as v2.7 Live Production', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = new ShadowTradesRepo(db);
+    const arena = new ShadowArenaService(repo, [DEFAULT_SHADOW_VARIANTS[0]!], true);
+
+    expect(arena.getActiveRegimeId()).toBe('YOL_3_CHOP');
+    const lb = arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] });
+    expect(lb.liveBaseline.label).toBe('v2.7 Live Production');
+  });
+
+  it('cancels pendingChases, drains openPositions under outgoing regime_id, and keeps incoming regime at 0 trades', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = createRegimeAwareRepo(db);
+    const variant = { ...DEFAULT_SHADOW_VARIANTS[0]!, maxConcurrentPositions: 2, requireProtectedForSlot2: false };
+    const arena = new ShadowArenaService(repo as unknown as ShadowTradesRepo, [variant], true);
+
+    arena.loadRegimeState('YOL_1_BULL');
+    expect(arena.getActiveRegimeId()).toBe('YOL_1_BULL');
+
+    const t0 = Date.UTC(2026, 11, 13, 12, 0, 0);
+    // 1. Open SOLUSDT BUY in YOL_1_BULL (no depth -> immediate fill)
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 100.0,
+      atr: 0.5,
+      candle15m: { time: t0 / 1000, open: 100.0, high: 100.1, low: 99.9, close: 100.0, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
+      nowMs: t0,
+    });
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(true);
+
+    // 2. Start pending Maker Limit Chase on ETHUSDT in YOL_1_BULL (with depth, passive limit 1499.99)
+    arena.onTick({
+      symbol: 'ETHUSDT',
+      markPrice: 1500.0,
+      atr: 10,
+      depth: { bids: [[1500.0, 10]], asks: [[1500.1, 10]] },
+      candle15m: { time: t0 / 1000, open: 1500.0, high: 1500.5, low: 1499.5, close: 1500.0, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'ETHUSDT', compositeScore: 80 }),
+      nowMs: t0 + 1_000,
+    });
+    expect(arena.hasOpenPosition(variant.id, 'ETHUSDT')).toBe(false);
+
+    // 3. Switch to YOL_2_BEAR: pendingChases cancelled, SOLUSDT moved to drainingPositions
+    arena.loadRegimeState('YOL_2_BEAR');
+    expect(arena.getActiveRegimeId()).toBe('YOL_2_BEAR');
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(false);
+    expect(arena.getDrainingCount('YOL_1_BULL')).toBe(1);
+    expect(arena.getDrainingCount('YOL_2_BEAR')).toBe(0);
+
+    // ETHUSDT tick at old passive limit with consensusMet=false must NOT fill (pendingChase was cancelled)
+    arena.onTick({
+      symbol: 'ETHUSDT',
+      markPrice: 1499.5,
+      atr: 10,
+      depth: { bids: [[1499.4, 10]], asks: [[1499.5, 10]] },
+      confluenceSnapshot: makeSnapshot({ symbol: 'ETHUSDT', consensusMet: false, recommendedAction: 'WAIT' }),
+      nowMs: t0 + 2_000,
+    });
+    expect(arena.hasOpenPosition(variant.id, 'ETHUSDT')).toBe(false);
+
+    // While draining, YOL_1_BULL leaderboard shows openCount=1, YOL_2_BEAR shows openCount=0
+    const bullWhileDraining = arena.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId: 'YOL_1_BULL',
+    });
+    const bearWhileDraining = arena.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId: 'YOL_2_BEAR',
+    });
+    expect(bullWhileDraining.variants[0]!.openCount).toBe(1);
+    expect(bearWhileDraining.variants[0]!.openCount).toBe(0);
+
+    // 4. Settle draining SOLUSDT position via STOP_LOSS at 98.9 in YOL_1_BULL
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 98.9,
+      atr: 0.5,
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', consensusMet: false, recommendedAction: 'WAIT' }),
+      nowMs: t0 + 5_000,
+    });
+    expect(arena.getDrainingCount('YOL_1_BULL')).toBe(0);
+
+    const bullAfter = arena.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId: 'YOL_1_BULL',
+    });
+    const bearAfter = arena.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId: 'YOL_2_BEAR',
+    });
+    expect(bullAfter.variants[0]!.trades).toBe(1);
+    expect(bullAfter.variants[0]!.losses).toBe(1);
+    expect(bullAfter.variants[0]!.openCount).toBe(0);
+    expect(bearAfter.variants[0]!.trades).toBe(0);
+    expect(bearAfter.variants[0]!.openCount).toBe(0);
+
+    // 5. Verify draining SL close in YOL_1_BULL did NOT pollute YOL_2_BEAR's SL_LOCKOUT / REENTRY_LOCKOUT
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 99.0,
+      atr: 0.5,
+      candle15m: { time: (t0 + 6_000) / 1000, open: 99.0, high: 99.1, low: 98.9, close: 99.0, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
+      nowMs: t0 + 6_000,
+    });
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(true);
+    const bearTrades = arena.listTrades(variant.id, 10, 'YOL_2_BEAR');
+    expect(bearTrades).toHaveLength(1);
+    expect(repo.getRegimeForTrade(bearTrades[0]!.id)).toBe('YOL_2_BEAR');
+  });
+
+  it('exportVariantSnapshots() and loadRegimeState() freeze and restore per-Yol variant state cleanly', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = createRegimeAwareRepo(db);
+    const v1 = { ...DEFAULT_SHADOW_VARIANTS[0]! };
+    const v2 = { ...DEFAULT_SHADOW_VARIANTS[1]! };
+    const arena = new ShadowArenaService(repo as unknown as ShadowTradesRepo, [v1, v2], true);
+
+    arena.loadRegimeState('YOL_1_BULL');
+    const t0 = Date.UTC(2026, 11, 13, 14, 0, 0);
+
+    // Disable v2 and trigger 2 consecutive losses on v1 to activate cooldown in YOL_1_BULL
+    arena.toggleVariant(v2.id, false);
+    for (let i = 0; i < 2; i += 1) {
+      const ts = t0 + i * 400_000;
+      arena.onTick({
+        symbol: 'SOLUSDT',
+        markPrice: 100.0,
+        atr: 0.5,
+        candle15m: { time: ts / 1000, open: 100.0, high: 100.1, low: 99.9, close: 100.0, volume: 1000 },
+        confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
+        nowMs: ts,
+      });
+      arena.onTick({
+        symbol: 'SOLUSDT',
+        markPrice: 98.5,
+        atr: 0.5,
+        confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', consensusMet: false, recommendedAction: 'WAIT' }),
+        nowMs: ts + 10_000,
+      });
+    }
+
+    const bullSnapshots = arena.exportVariantSnapshots();
+    const v1Snap = bullSnapshots.find((s) => s.variantId === v1.id)!;
+    const v2Snap = bullSnapshots.find((s) => s.variantId === v2.id)!;
+    expect(v1Snap.consecutiveLosses).toBe(2);
+    expect(v1Snap.cooldownUntil).toBeGreaterThan(t0);
+    expect(v2Snap.enabled).toBe(false);
+
+    // Switch to uninitialized YOL_2_BEAR -> fresh 0-trade state
+    arena.loadRegimeState('YOL_2_BEAR');
+    const bearSnapshots = arena.exportVariantSnapshots();
+    expect(bearSnapshots.find((s) => s.variantId === v1.id)!.consecutiveLosses).toBe(0);
+    expect(bearSnapshots.find((s) => s.variantId === v1.id)!.cooldownUntil).toBe(0);
+    expect(bearSnapshots.find((s) => s.variantId === v2.id)!.enabled).toBe(true);
+
+    // Restore YOL_1_BULL from bullSnapshots -> state matches frozen snapshot
+    arena.loadRegimeState('YOL_1_BULL', bullSnapshots);
+    const restored = arena.exportVariantSnapshots();
+    expect(restored.find((s) => s.variantId === v1.id)!.consecutiveLosses).toBe(2);
+    expect(restored.find((s) => s.variantId === v1.id)!.cooldownUntil).toBe(v1Snap.cooldownUntil);
+    expect(restored.find((s) => s.variantId === v2.id)!.enabled).toBe(false);
   });
 });

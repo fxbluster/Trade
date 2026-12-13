@@ -934,6 +934,7 @@ export interface FactorTelemetryDbRecord {
 
 export type PropFirmProfileId =
   | 'UPCOMERS_50K'
+  | 'HYROTRADER_2STEP_5K'
   | 'HYROTRADER_2STEP'
   | 'HYROTRADER_1STEP'
   | 'CFT_2STEP';
@@ -955,6 +956,19 @@ export interface PropFirmProfileConfig {
 }
 
 export const PROPFIRM_PRESETS: Record<PropFirmProfileId, PropFirmProfileConfig> = {
+  HYROTRADER_2STEP_5K: {
+    profileId: 'HYROTRADER_2STEP_5K',
+    label: 'HyroTrader 2-Step ($5K)',
+    accountSizeUsd: 5_000,
+    profitTargetPct: 10,
+    phase2TargetPct: 5,
+    dailyLossPct: 5,
+    maxDrawdownPct: 10,
+    drawdownMode: 'STATIC',
+    topUpThresholdUsd: 4_900,
+    requiredPassedCycles: 2,
+    maxDailyProfitSharePct: 40,
+  },
   HYROTRADER_2STEP: {
     profileId: 'HYROTRADER_2STEP',
     label: 'HyroTrader 2-Step ($10K)',

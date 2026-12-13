@@ -377,6 +377,24 @@ export class BybitClient {
     });
   }
 
+  /**
+   * Adjusts Bybit Demo Trading virtual UTA balance (`adjustType: 0` = add, `1` = reduce).
+   * Only supported on Bybit Demo Trading (`api-demo.bybit.com`).
+   */
+  public async adjustDemoMoney(
+    adjustType: 0 | 1,
+    utaDemoApplyMoney: Array<{ coin: string; amountStr: string }>
+  ): Promise<any> {
+    return this.request('/v5/account/demo-apply-money', {
+      method: 'POST',
+      signed: true,
+      params: {
+        adjustType,
+        utaDemoApplyMoney,
+      },
+    });
+  }
+
   public async getPositions(symbol?: string): Promise<any[]> {
     const params: Record<string, unknown> = {
       category: 'linear',

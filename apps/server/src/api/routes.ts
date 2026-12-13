@@ -1541,6 +1541,67 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     sendJson(res, 200, { ok: true, resetAt });
   });
 
+  // 40. POST /api/bybit/demo-balance — Adjust Bybit Demo Trading UTA balance to target USDT
+  app.post('/api/bybit/demo-balance', async (req: Request, res: Response) => {
+    if (ctx.broker?.mode !== 'BYBIT_TESTNET' || !ctx.bybitClient) {
+      return sendJson(res, 400, { error: 'Bybit Demo balance adjustment requires BYBIT_TESTNET mode' });
+    }
+    try {
+      const body = (req.body || {}) as { targetUsdt?: number; zeroNonUsdt?: boolean };
+      const targetUsdt = typeof body.targetUsdt === 'number' && Number.isFinite(body.targetUsdt) && body.targetUsdt >= 0
+        ? body.targetUsdt
+        : 5000;
+      const zeroNonUsdt = body.zeroNonUsdt !== false;
+
+      const wallet = await ctx.bybitClient.getWalletBalance('UNIFIED');
+      const coins: any[] = Array.isArray(wallet?.list?.[0]?.coin) ? wallet.list[0].coin : [];
+      const usdtRow = coins.find((c) => c.coin === 'USDT');
+      const currentUsdt = usdtRow ? parseFloat(usdtRow.walletBalance ?? '0') : 0;
+
+      const demoSupportedCoins = new Set(['BTC', 'ETH', 'USDT', 'USDC']);
+      const reduceItems: Array<{ coin: string; amountStr: string }> = [];
+      const addItems: Array<{ coin: string; amountStr: string }> = [];
+
+      if (zeroNonUsdt) {
+        for (const row of coins) {
+          const coinName = String(row.coin || '');
+          if (coinName === 'USDT' || !demoSupportedCoins.has(coinName)) continue;
+          const bal = parseFloat(row.walletBalance ?? '0');
+          if (Number.isFinite(bal) && bal > 0.000001) {
+            reduceItems.push({ coin: coinName, amountStr: String(bal) });
+          }
+        }
+      }
+
+      const deltaUsdt = Number((targetUsdt - currentUsdt).toFixed(2));
+      if (deltaUsdt < -0.01) {
+        reduceItems.push({ coin: 'USDT', amountStr: Math.abs(deltaUsdt).toFixed(2) });
+      } else if (deltaUsdt > 0.01) {
+        addItems.push({ coin: 'USDT', amountStr: deltaUsdt.toFixed(2) });
+      }
+
+      if (reduceItems.length > 0) {
+        await ctx.bybitClient.adjustDemoMoney(1, reduceItems);
+      }
+      if (addItems.length > 0) {
+        await ctx.bybitClient.adjustDemoMoney(0, addItems);
+      }
+
+      const updatedAccount = await ctx.broker.getAccount();
+      sendJson(res, 200, {
+        ok: true,
+        previousUsdt: currentUsdt,
+        targetUsdt,
+        reduced: reduceItems,
+        added: addItems,
+        account: updatedAccount,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: `Failed to adjust Bybit Demo balance: ${msg}` });
+    }
+  });
+
   return app;
 }
 

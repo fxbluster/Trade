@@ -1105,9 +1105,13 @@ export class AutoPilotManager {
       }
 
       const isPropFirmDemoActive = Boolean(this.propFirmRiskGuard);
-      // Always size orders against the real wallet balance (e.g. 10% of $5,000 = $500 margin);
-      // PropFirmRiskGuard scales the resulting PnL 10x into the $50K simulation.
-      const sizingBasisUsd = balance;
+      const propFirmAccountSizeUsd = this.propFirmRiskGuard?.getConfig().accountSizeUsd;
+      // For sub-$25K challenges (e.g. HyroTrader $5K, 1:1 unscaled), cap sizing basis to the challenge
+      // account size so a larger demo wallet never over-sizes trades against the $5K daily loss limit.
+      const sizingBasisUsd =
+        propFirmAccountSizeUsd !== undefined && propFirmAccountSizeUsd < 25_000
+          ? Math.min(balance, propFirmAccountSizeUsd)
+          : balance;
 
       const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
       const score = snapshot?.compositeScore ?? 75;
@@ -1117,7 +1121,7 @@ export class AutoPilotManager {
           confluenceScore: score,
           walletBalance: balance,
           availableBalance: account.availableBalance,
-          sizingBasisBalance: undefined,
+          sizingBasisBalance: sizingBasisUsd < balance ? sizingBasisUsd : undefined,
           leverage,
           atr14: atr,
           consecutiveLosses: this.consecutiveLosses,

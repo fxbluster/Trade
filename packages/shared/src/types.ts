@@ -221,3 +221,38 @@ export interface ShadowLeaderboardResponse {
   liveBaseline: ShadowBaselineStats;
   variants: ShadowVariantStats[];
 }
+
+export type YolRegimeId = 'YOL_1_BULL' | 'YOL_2_BEAR' | 'YOL_3_CHOP' | 'YOL_4_PANIC';
+
+export interface RegimeSummary {
+  regimeId: YolRegimeId;
+  label: string;
+  initialized: boolean;
+  championVariantId: string;
+  championName: string;
+  trades: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  netPnlUsd: number;
+}
+
+export interface RegimeStatusResponse {
+  activeYol: YolRegimeId;
+  pendingYol: YolRegimeId | null;
+  pinnedYol: YolRegimeId | null;
+  consecutiveBars: number;
+  requiredBars: number;
+  indicators: {
+    adx: number | null;
+    ema50: number | null;
+    ema200: number | null;
+    yzPercentile: number | null;
+  };
+  regimes: RegimeSummary[];
+  updatedAt: number;
+}
+
+export interface RegimeOverrideRequest {
+  regimeId: YolRegimeId | null;
+  pin?: boolean;
+}

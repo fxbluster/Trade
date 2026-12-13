@@ -59,4 +59,8 @@ export type {
   ShadowVariantStats,
   ShadowBaselineStats,
   ShadowLeaderboardResponse,
+  YolRegimeId,
+  RegimeSummary,
+  RegimeStatusResponse,
+  RegimeOverrideRequest,
 } from './types.js';

@@ -3,7 +3,7 @@
  * Single source of truth for backend (apps/server) and frontend (apps/web).
  */
 
-import type { BlockReason, AutoPilotState } from './types.js';
+import type { BlockReason, AutoPilotState, RegimeStatusResponse } from './types.js';
 
 export type BrokerMode = 'LOCAL_PAPER' | 'BINANCE_DEMO' | 'BYBIT_TESTNET' | 'BYBIT_LIVE';
 
@@ -117,6 +117,18 @@ export interface AutoPilotConfig {
   circuitBreakerCooldownMs: number; // 3,600,000 (1 hour)
   maxDailyTrades?: number; // default 5 (configurable: 2, 3, 5, 10)
   dailyDrawdownLimitPct?: number; // default 2.0 (2% daily equity drawdown ceiling)
+  slAtrMult?: number;
+  tp1AtrMult?: number;
+  tp2AtrMult?: number;
+  beTriggerAtrMult?: number;
+  beMinPct?: number;
+  timeDecayMs?: number;
+  counterImpulseGuardPct?: number;
+  counterMomentumSellMinScore?: number;
+  maxConcurrentPositions?: number;
+  requireProtectedForSlot2?: boolean;
+  slot2MinScore?: number;
+  symbolMinScores?: Record<string, number>;
 }
 
 export interface WebhookAlertPayload {
@@ -525,6 +537,10 @@ export type WsServerMessage =
   | {
       type: 'PROPFIRM_STATUS';
       data: PropFirmStatusResponse;
+    }
+  | {
+      type: 'REGIME_STATUS';
+      data: RegimeStatusResponse;
     };
 
 // ----------------------------------------------------------------------------

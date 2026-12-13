@@ -223,6 +223,20 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   },
 ];
 
+interface PendingShadowChase {
+  symbol: string;
+  side: TradeSide;
+  score: number;
+  limitPrice: number;
+  anchorPrice: number;
+  atr: number;
+  startedAt: number;
+  lastAmendAt: number;
+  amendCount: number;
+  slotMarginMultiplier: number;
+  ctx: ShadowTickContext;
+}
+
 interface VariantRuntimeState {
   config: ShadowVariantConfig;
   startedAt: number;
@@ -232,6 +246,7 @@ interface VariantRuntimeState {
   lastCloseAt: number;
   lastSlCloseAtBySym: Map<string, number>;
   openPositions: Map<string, ShadowTradeRecord>;
+  pendingChases: Map<string, PendingShadowChase>;
   lastMarkPriceBySym: Map<string, number>;
   lastPeakFlushByTradeId: Map<string, number>;
   dirtyOpenTradeIds: Set<string>;
@@ -320,6 +335,31 @@ export function evaluateShadowSignalOverrides(
   return { eligible, side, score, blockReason };
 }
 
+const CHASE_DEBOUNCE_MS = 250;
+const CHASE_MAX_AMENDMENTS = 10;
+const CHASE_TIMEOUT_MS = 15_000;
+const CHASE_MAX_DEVIATION_PCT = 0.002;
+
+function extractBbo(depth: ShadowTickContext['depth']): { bestBid: number; bestAsk: number } | null {
+  if (!depth || !depth.bids?.length || !depth.asks?.length) return null;
+  const b0 = depth.bids[0]!;
+  const a0 = depth.asks[0]!;
+  const bestBid = Array.isArray(b0) ? b0[0] : b0.price;
+  const bestAsk = Array.isArray(a0) ? a0[0] : a0.price;
+  if (!Number.isFinite(bestBid) || !Number.isFinite(bestAsk) || bestBid <= 0 || bestAsk <= 0) return null;
+  return { bestBid, bestAsk };
+}
+
+function computePassiveLimitPrice(
+  side: TradeSide,
+  bbo: { bestBid: number; bestAsk: number },
+  tickSize: number
+): number {
+  const raw = side === 'BUY' ? bbo.bestBid - tickSize : bbo.bestAsk + tickSize;
+  const decimals = getDecimalPrecision(tickSize);
+  return Number(Math.max(tickSize, raw).toFixed(decimals));
+}
+
 /**
  * Isolated multi-variant paper execution runner fed by live WebSocket ticks.
  */
@@ -333,7 +373,8 @@ export class ShadowArenaService {
     presets: ShadowVariantConfig[] = DEFAULT_SHADOW_VARIANTS,
     enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false',
     private readonly gateBlocksRepo?: GateBlocksRepo,
-    private getPropFirmAccountSizeUsd?: () => number
+    private getPropFirmAccountSizeUsd?: () => number,
+    private canPropFirmTrade?: () => boolean
   ) {
     this.enabled = enabled;
     this.initializeVariants(presets.slice(0, 12));
@@ -341,6 +382,10 @@ export class ShadowArenaService {
 
   public setPropFirmAccountSizeProvider(provider: () => number): void {
     this.getPropFirmAccountSizeUsd = provider;
+  }
+
+  public setPropFirmCanTradeProvider(provider: () => boolean): void {
+    this.canPropFirmTrade = provider;
   }
 
   private initializeVariants(presets: ShadowVariantConfig[]): void {
@@ -387,6 +432,7 @@ export class ShadowArenaService {
         lastCloseAt: row.last_close_at,
         lastSlCloseAtBySym: slMap,
         openPositions,
+        pendingChases: new Map(),
         lastMarkPriceBySym: new Map(),
         lastPeakFlushByTradeId: new Map(),
         dirtyOpenTradeIds: new Set(),
@@ -411,10 +457,23 @@ export class ShadowArenaService {
         state.lastMarkPriceBySym.set(sym, markPrice);
         const existing = state.openPositions.get(sym);
         if (existing) {
+          state.pendingChases.delete(sym);
           this.manageOpenPosition(state, existing, markPrice, atr, ctx, nowMs);
           continue;
         }
-        if (!state.config.enabled) continue;
+        if (!state.config.enabled) {
+          state.pendingChases.delete(sym);
+          continue;
+        }
+        if (this.canPropFirmTrade && !this.canPropFirmTrade()) {
+          state.pendingChases.delete(sym);
+          continue;
+        }
+        const pendingChase = state.pendingChases.get(sym);
+        if (pendingChase) {
+          this.processPendingChase(state, pendingChase, markPrice, ctx, nowMs);
+          continue;
+        }
         this.evaluateEntry(state, sym, markPrice, atr, ctx, nowMs);
       } catch {
         // Never allow shadow variant errors to affect production AutoPilot
@@ -535,6 +594,110 @@ export class ShadowArenaService {
       slotMarginMultiplier = 0.35;
     }
 
+    const symRules = cfg.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
+    const bbo = extractBbo(ctx.depth);
+
+    // 1:1 Maker Limit Chasing (Post-Only GTX) when L2 BBO depth is available
+    if (bbo && ctx.entryIsMaker === undefined) {
+      const tickSize = symRules?.tickSize ?? (markPrice < 10 ? 0.0001 : 0.01);
+      const limitPrice = computePassiveLimitPrice(side, bbo, tickSize);
+      state.pendingChases.set(sym, {
+        symbol: sym,
+        side,
+        score,
+        limitPrice,
+        anchorPrice: markPrice,
+        atr,
+        startedAt: nowMs,
+        lastAmendAt: nowMs,
+        amendCount: 0,
+        slotMarginMultiplier,
+        ctx,
+      });
+      return;
+    }
+
+    this.executeEntryFill(state, sym, side, score, markPrice, atr, slotMarginMultiplier, ctx, nowMs);
+  }
+
+  private processPendingChase(
+    state: VariantRuntimeState,
+    chase: PendingShadowChase,
+    markPrice: number,
+    ctx: ShadowTickContext,
+    nowMs: number
+  ): void {
+    const sym = chase.symbol;
+    const bbo = extractBbo(ctx.depth);
+
+    // Check if maker limit order filled (price touched or crossed our passive limit)
+    const filled =
+      chase.side === 'BUY'
+        ? markPrice <= chase.limitPrice || (bbo !== null && bbo.bestAsk <= chase.limitPrice)
+        : markPrice >= chase.limitPrice || (bbo !== null && bbo.bestBid >= chase.limitPrice);
+
+    if (filled) {
+      state.pendingChases.delete(sym);
+      const makerCtx: ShadowTickContext = { ...ctx, entryIsMaker: true };
+      this.executeEntryFill(
+        state,
+        sym,
+        chase.side,
+        chase.score,
+        chase.limitPrice,
+        chase.atr,
+        chase.slotMarginMultiplier,
+        makerCtx,
+        nowMs
+      );
+      return;
+    }
+
+    // Timeout check (15s matching ChasingExecutionEngine)
+    if (nowMs - chase.startedAt >= CHASE_TIMEOUT_MS) {
+      state.pendingChases.delete(sym);
+      this.recordRejection(state, 'MAKER_CHASE_TIMEOUT', sym, chase.side, chase.score, markPrice, nowMs);
+      return;
+    }
+
+    // Max price deviation check (0.20% matching ChasingExecutionEngine)
+    const deviationPct = chase.anchorPrice > 0 ? Math.abs(markPrice - chase.anchorPrice) / chase.anchorPrice : 0;
+    if (deviationPct > CHASE_MAX_DEVIATION_PCT) {
+      state.pendingChases.delete(sym);
+      this.recordRejection(state, 'MAKER_CHASE_ABORTED', sym, chase.side, chase.score, markPrice, nowMs);
+      return;
+    }
+
+    // Amend passive limit price behind BBO (max 10 amendments, debounce 250ms)
+    if (bbo && nowMs - chase.lastAmendAt >= CHASE_DEBOUNCE_MS) {
+      if (chase.amendCount >= CHASE_MAX_AMENDMENTS) {
+        state.pendingChases.delete(sym);
+        this.recordRejection(state, 'MAKER_CHASE_MAX_AMENDS', sym, chase.side, chase.score, markPrice, nowMs);
+        return;
+      }
+      const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
+      const tickSize = symRules?.tickSize ?? (markPrice < 10 ? 0.0001 : 0.01);
+      const nextLimit = computePassiveLimitPrice(chase.side, bbo, tickSize);
+      if (nextLimit !== chase.limitPrice) {
+        chase.limitPrice = nextLimit;
+        chase.amendCount += 1;
+        chase.lastAmendAt = nowMs;
+      }
+    }
+  }
+
+  private executeEntryFill(
+    state: VariantRuntimeState,
+    sym: string,
+    side: TradeSide,
+    score: number,
+    markPrice: number,
+    atr: number,
+    slotMarginMultiplier: number,
+    ctx: ShadowTickContext,
+    nowMs: number
+  ): void {
+    const cfg = state.config;
     const { stopLoss, tp1, tp2 } = computeSlTpLevels({
       anchorPrice: markPrice,
       side,
@@ -970,6 +1133,7 @@ export class ShadowArenaService {
       state.lastCloseAt = 0;
       state.lastSlCloseAtBySym.clear();
       state.openPositions.clear();
+      state.pendingChases.clear();
       state.dirtyOpenTradeIds.clear();
       state.lastPeakFlushByTradeId.clear();
       state.oppositeSignalStreak.clear();

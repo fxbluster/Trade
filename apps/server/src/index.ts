@@ -160,6 +160,9 @@ export async function bootstrapServer(): Promise<{
   shadowArenaService.setPropFirmAccountSizeProvider(
     () => propFirmRiskGuard.getConfig().accountSizeUsd
   );
+  shadowArenaService.setPropFirmCanTradeProvider(
+    () => propFirmRiskGuard.getStatus().canTrade
+  );
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,
     executionChaseLogsRepo,

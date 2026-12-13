@@ -159,7 +159,7 @@ export class AutoPilotManager {
     dailyDrawdownLimitPct: 2.0, // Default 2.0%
   };
 
-  private readonly maxConcurrentPositions = 2;
+  private maxConcurrentPositions = 2;
   private openTradeId: string | null = null;
   private openTradeIds: Map<string, string> = new Map();
   private activeSymbol: string = 'SOLUSDT';
@@ -251,6 +251,12 @@ export class AutoPilotManager {
     const persistedConfig = this.settingsRepo.get<AutoPilotConfig>('autopilot_config');
     if (persistedConfig) {
       this.config = { ...this.config, ...persistedConfig };
+      if (this.config.maxConcurrentPositions !== undefined) {
+        this.maxConcurrentPositions = Math.max(
+          1,
+          Math.min(3, Math.floor(this.config.maxConcurrentPositions))
+        );
+      }
       this.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold);
       this.forEachQuantContextFn?.((ctx) =>
         ctx.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold)
@@ -281,6 +287,24 @@ export class AutoPilotManager {
 
   public getConfig(): AutoPilotConfig {
     return { ...this.config };
+  }
+
+  /**
+   * Returns true only when AutoPilot has no in-flight entry/close/management
+   * and zero active positions in DB (flat COOLDOWN_ACTIVE / BLOCKED_SESSION_TRADE_CAP still allow switching).
+   */
+  public isFlatAndIdleForSwitch(): boolean {
+    if (this.isPlacingEntry || this.isManagingPosition) {
+      return false;
+    }
+    if (
+      this.state === 'PLACING_ORDER' ||
+      this.state === 'LIMIT_CHASING' ||
+      this.state === 'CLOSING'
+    ) {
+      return false;
+    }
+    return this.tradesRepo.getAllActivePositions(this.broker.mode).length === 0;
   }
 
   public getOpenTradeId(): string | null {
@@ -352,6 +376,44 @@ export class AutoPilotManager {
     }
     if (partial.dailyDrawdownLimitPct !== undefined) {
       this.config.dailyDrawdownLimitPct = Math.max(0.5, Math.min(10.0, partial.dailyDrawdownLimitPct));
+    }
+    if (partial.slAtrMult !== undefined) {
+      this.config.slAtrMult = Math.max(0.5, Math.min(5.0, partial.slAtrMult));
+    }
+    if (partial.tp1AtrMult !== undefined) {
+      this.config.tp1AtrMult = Math.max(0.5, Math.min(10.0, partial.tp1AtrMult));
+    }
+    if (partial.tp2AtrMult !== undefined) {
+      this.config.tp2AtrMult = Math.max(1.0, Math.min(15.0, partial.tp2AtrMult));
+    }
+    if (partial.beTriggerAtrMult !== undefined) {
+      this.config.beTriggerAtrMult = Math.max(0.3, Math.min(5.0, partial.beTriggerAtrMult));
+    }
+    if (partial.beMinPct !== undefined) {
+      this.config.beMinPct = Math.max(0.0005, Math.min(0.05, partial.beMinPct));
+    }
+    if (partial.timeDecayMs !== undefined) {
+      this.config.timeDecayMs = Math.max(60_000, partial.timeDecayMs);
+    }
+    if (partial.counterImpulseGuardPct !== undefined) {
+      this.config.counterImpulseGuardPct = Math.max(0.001, Math.min(0.1, partial.counterImpulseGuardPct));
+    }
+    if (partial.counterMomentumSellMinScore !== undefined) {
+      this.config.counterMomentumSellMinScore = Math.max(50, Math.min(95, partial.counterMomentumSellMinScore));
+    }
+    if (partial.maxConcurrentPositions !== undefined) {
+      const clamped = Math.max(1, Math.min(3, Math.floor(partial.maxConcurrentPositions)));
+      this.config.maxConcurrentPositions = clamped;
+      this.maxConcurrentPositions = clamped;
+    }
+    if (partial.requireProtectedForSlot2 !== undefined) {
+      this.config.requireProtectedForSlot2 = partial.requireProtectedForSlot2;
+    }
+    if (partial.slot2MinScore !== undefined) {
+      this.config.slot2MinScore = Math.max(50, Math.min(95, partial.slot2MinScore));
+    }
+    if (partial.symbolMinScores !== undefined) {
+      this.config.symbolMinScores = { ...partial.symbolMinScores };
     }
 
     try {
@@ -924,7 +986,44 @@ export class AutoPilotManager {
 
     if (!side) return;
 
-    if (this.shouldDeferEntryFn?.(sym, snapshot.compositeScore ?? 0)) {
+    const score = snapshot.compositeScore ?? 0;
+
+    if (this.config.counterImpulseGuardPct !== undefined) {
+      const candles15m = this.getConfluenceForSymbol(sym).mtfManager?.getCandles(sym, '15m');
+      const latest15m =
+        candles15m && candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
+      const openPrice15m = latest15m?.open ?? 0;
+      if (openPrice15m > 0) {
+        const impulsePct = (markPrice - openPrice15m) / openPrice15m;
+        const isCounterImpulse =
+          (side === 'SELL' && impulsePct >= this.config.counterImpulseGuardPct) ||
+          (side === 'BUY' && impulsePct <= -this.config.counterImpulseGuardPct);
+        if (isCounterImpulse) {
+          this.tryRecordGateBlock(sym, markPrice, 'COUNTER_IMPULSE_GUARD');
+          return;
+        }
+      }
+    }
+
+    const symMinScore = this.config.symbolMinScores?.[sym.toUpperCase()];
+    if (symMinScore !== undefined && score < symMinScore) {
+      this.tryRecordGateBlock(sym, markPrice, `SYMBOL_MIN_SCORE_${sym.toUpperCase()}`);
+      return;
+    }
+
+    if (this.config.counterMomentumSellMinScore !== undefined && side === 'SELL') {
+      const pillars = snapshot.pillars ?? [];
+      const momPillar = pillars.find((p) => p.id === 'MOMENTUM_RVOL');
+      const cvdPillar = pillars.find((p) => p.id === 'CVD_ABSORPTION');
+      if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
+        if (score < this.config.counterMomentumSellMinScore) {
+          this.tryRecordGateBlock(sym, markPrice, 'ANTI_IMPULSE_SELL_BLOCKED');
+          return;
+        }
+      }
+    }
+
+    if (this.shouldDeferEntryFn?.(sym, score)) {
       this.tryRecordGateBlock(sym, markPrice, 'DEFERRED_TO_PEER');
       return;
     }
@@ -933,17 +1032,19 @@ export class AutoPilotManager {
     let slotMarginMultiplier = 1.0;
     const activeCount = activeTrades.length;
     const baseThreshold = this.config.consensusThreshold ?? 70;
-    const score = snapshot.compositeScore ?? 0;
     if (activeCount === 1) {
-      const slot2MinScore = Math.max(baseThreshold + 2, 72);
+      const slot2MinScore = this.config.slot2MinScore ?? Math.max(baseThreshold + 2, 72);
       if (score < slot2MinScore) {
         this.tryRecordGateBlock(sym, markPrice, 'SLOT2_SCORE');
         return;
       }
-      const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
-      if (!hasProtected) {
-        this.tryRecordGateBlock(sym, markPrice, 'WAIT_SLOT1_PROTECTED');
-        return;
+      const requireProtected = this.config.requireProtectedForSlot2 ?? true;
+      if (requireProtected) {
+        const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
+        if (!hasProtected) {
+          this.tryRecordGateBlock(sym, markPrice, 'WAIT_SLOT1_PROTECTED');
+          return;
+        }
       }
       slotMarginMultiplier = 0.75;
     } else if (activeCount === 2) {
@@ -2049,8 +2150,10 @@ export class AutoPilotManager {
     }
 
     if (trade.is_breakeven === 0) {
-      // [v2.20] Move SL to BE+fee buffer at max(1.8 * 15m ATR, 0.85% profit); exchange TP1 (1.00%) handles 50% partial fill.
-      const triggerThreshold = Math.max(1.8 * atr, trade.entry_price * 0.0085);
+      // [v2.20] Move SL to BE+fee buffer at max(beTriggerAtrMult * 15m ATR, beMinPct profit); exchange TP1 (1.00%) handles 50% partial fill.
+      const beTriggerAtrMult = this.config.beTriggerAtrMult ?? 1.8;
+      const beMinPct = this.config.beMinPct ?? 0.0085;
+      const triggerThreshold = Math.max(beTriggerAtrMult * atr, trade.entry_price * beMinPct);
 
       if (profitPerUnit >= triggerThreshold) {
         try {
@@ -2318,7 +2421,8 @@ export class AutoPilotManager {
         return;
       }
 
-      if (tradeAgeMs >= 8 * 60 * 60_000 && profitPerUnit >= -trade.entry_price * 0.0025) {
+      const timeDecayMs = this.config.timeDecayMs ?? 8 * 60 * 60_000;
+      if (tradeAgeMs >= timeDecayMs && profitPerUnit >= -trade.entry_price * 0.0025) {
         const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
         const thesisLost =
           snapshot &&
@@ -2445,6 +2549,9 @@ export class AutoPilotManager {
       leverage,
       clusters,
       useClusterTp1: Boolean(snapshot?.macroRegime),
+      slAtrMult: this.config.slAtrMult,
+      tp1AtrMult: this.config.tp1AtrMult,
+      tp2AtrMult: this.config.tp2AtrMult,
     });
   }
 }

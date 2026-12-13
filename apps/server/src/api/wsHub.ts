@@ -13,6 +13,7 @@ import type {
   AutoPilotConfig,
   FactorTelemetryEvent,
   PropFirmStatusResponse,
+  RegimeStatusResponse,
 } from '@tradeos/shared';
 import { SESSION_TOKEN } from '../config.js';
 
@@ -357,6 +358,17 @@ export class WsHub {
       data: this.pendingPropFirmStatus,
     };
     this.pendingPropFirmStatus = null;
+    this.broadcast(msg);
+  }
+
+  /**
+   * Broadcasts 4-Yol adaptive regime status updates.
+   */
+  public broadcastRegimeStatus(status: RegimeStatusResponse): void {
+    const msg: WsServerMessage = {
+      type: 'REGIME_STATUS',
+      data: status,
+    };
     this.broadcast(msg);
   }
 

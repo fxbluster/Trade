@@ -246,7 +246,7 @@ describe('ShadowArenaService', () => {
       nowMs: t0 + 60_000,
     });
 
-    let open = repo.listOpenTrades(DEFAULT_SHADOW_VARIANTS[0]!.id);
+    let open = repo.listOpenTrades(undefined, DEFAULT_SHADOW_VARIANTS[0]!.id);
     expect(open).toHaveLength(1);
     expect(open[0]!.status).toBe('PARTIALLY_CLOSED');
     expect(open[0]!.tp1_hit).toBe(1);

@@ -22,6 +22,8 @@ import type {
   PropFirmStatusResponse,
   PropFirmProfileId,
   ExchangePositionSummary,
+  RegimeStatusResponse,
+  RegimeOverrideRequest,
 } from '@tradeos/shared';
 import type { WsStatus, TickData, AnalysisData, PositionEventData, AutoPilotStatusData } from '../lib/wsClient';
 import { apiClient } from '../lib/apiClient';
@@ -94,6 +96,9 @@ export interface MarketStoreState {
   // Upcomers $50K Prop Firm Challenge Status
   propFirmStatus: PropFirmStatusResponse | null;
 
+  // 4-Yol Adaptive Regime Status
+  regimeStatus: RegimeStatusResponse | null;
+
   // Actions
   setSymbol: (symbol: string) => Promise<void>;
   setCandleInterval: (interval: '5s' | '15s' | '1m' | '5m' | '15m' | '1h') => Promise<void>;
@@ -124,6 +129,9 @@ export interface MarketStoreState {
   refreshPropFirmStatus: () => Promise<void>;
   startNewPropFirmCycle: () => Promise<PropFirmStatusResponse>;
   setPropFirmProfile: (profileId: PropFirmProfileId) => Promise<PropFirmStatusResponse>;
+  setRegimeStatus: (status: RegimeStatusResponse | null) => void;
+  fetchRegimeStatus: () => Promise<void>;
+  overrideRegime: (req: RegimeOverrideRequest) => Promise<RegimeStatusResponse>;
 }
 
 const defaultAccount: AccountInfo = {
@@ -210,6 +218,9 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
 
   // Upcomers $50K Prop Firm Challenge Status
   propFirmStatus: null,
+
+  // 4-Yol Adaptive Regime Status
+  regimeStatus: null,
 
   setSymbol: async (symbol: string) => {
     const sym = symbol.toUpperCase();
@@ -491,6 +502,7 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
     try {
       const state = await apiClient.getState();
       get().applySnapshot(state);
+      void get().fetchRegimeStatus();
     } catch (err) {
       console.error('Failed to refresh state:', err);
     }
@@ -596,6 +608,26 @@ export const useMarketStore = create<MarketStoreState>((set, get) => ({
   setPropFirmProfile: async (profileId: PropFirmProfileId) => {
     const res = await apiClient.setPropFirmProfile(profileId);
     set({ propFirmStatus: res.status });
+    return res.status;
+  },
+
+  setRegimeStatus: (status: RegimeStatusResponse | null) => {
+    set({ regimeStatus: status });
+  },
+
+  fetchRegimeStatus: async () => {
+    try {
+      if (typeof apiClient.getRegimeStatus !== 'function') return;
+      const status = await apiClient.getRegimeStatus();
+      set({ regimeStatus: status });
+    } catch {
+      // Regime endpoint may not be online yet in test/offline dev
+    }
+  },
+
+  overrideRegime: async (req: RegimeOverrideRequest) => {
+    const res = await apiClient.overrideRegime(req);
+    set({ regimeStatus: res.status });
     return res.status;
   },
 }));

@@ -15,6 +15,7 @@ import type {
   SizingBreakdown,
   FactorTelemetryEvent,
   PropFirmStatusResponse,
+  RegimeStatusResponse,
 } from '@tradeos/shared';
 import { getSessionToken, invalidateSessionToken } from './apiClient';
 
@@ -70,6 +71,7 @@ type MessageHandlers = {
   onAutoPilotStatus?: (data: AutoPilotStatusData) => void;
   onFactorTelemetry?: (data: FactorTelemetryEvent) => void;
   onPropFirmStatus?: (status: PropFirmStatusResponse) => void;
+  onRegimeStatus?: (status: RegimeStatusResponse) => void;
   onStatusChange?: (status: WsStatus) => void;
 };
 
@@ -198,6 +200,9 @@ class WsClient {
               break;
             case 'PROPFIRM_STATUS':
               this.handlers.onPropFirmStatus?.(msg.data);
+              break;
+            case 'REGIME_STATUS':
+              this.handlers.onRegimeStatus?.(msg.data);
               break;
           }
         } catch (err) {

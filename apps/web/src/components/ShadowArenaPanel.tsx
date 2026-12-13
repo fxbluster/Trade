@@ -9,6 +9,8 @@ import {
   FlaskConical,
   Pause,
   Percent,
+  Pin,
+  PinOff,
   Play,
   RefreshCw,
   RotateCcw,
@@ -20,9 +22,11 @@ import {
 import {
   PROPFIRM_PRESETS,
   calculateLiquidationPrice,
+  type RegimeSummary,
   type ShadowLeaderboardResponse,
   type ShadowTradeRecord,
   type TradeRecord,
+  type YolRegimeId,
 } from '@tradeos/shared';
 import { apiClient } from '../lib/apiClient';
 import { formatUsd } from '../lib/formatters';
@@ -83,6 +87,15 @@ function toChartTrade(t: ShadowTradeRecord): TradeRecord {
 
 type ShadowBottomTab = 'POSITION' | 'JOURNAL' | 'UPCOMERS' | 'LOGS';
 
+const YOL_LABELS: Record<YolRegimeId, string> = {
+  YOL_1_BULL: 'Yol 1: Yüksəliş',
+  YOL_2_BEAR: 'Yol 2: Eniş',
+  YOL_3_CHOP: 'Yol 3: Yan',
+  YOL_4_PANIC: 'Yol 4: Panika',
+};
+
+const YOL_ORDER: YolRegimeId[] = ['YOL_1_BULL', 'YOL_2_BEAR', 'YOL_3_CHOP', 'YOL_4_PANIC'];
+
 interface GateBlockEvent {
   id: number;
   source: string;
@@ -100,6 +113,7 @@ export const ShadowArenaPanel: React.FC = () => {
   const [trades, setTrades] = useState<ShadowTradeRecord[]>([]);
   const [blockEvents, setBlockEvents] = useState<GateBlockEvent[]>([]);
   const [selectedVariantId, setSelectedVariantId] = useState<string>('v27_2slot_anti_imp');
+  const [selectedRegimeId, setSelectedRegimeId] = useState<YolRegimeId | null>(null);
   const [selectedOpenTradeId, setSelectedOpenTradeId] = useState<string | null>(null);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<ShadowBottomTab>('POSITION');
@@ -111,6 +125,11 @@ export const ShadowArenaPanel: React.FC = () => {
   const markPrice = useMarketStore((s) => s.markPrice);
   const setSymbol = useMarketStore((s) => s.setSymbol);
   const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
+  const regimeStatus = useMarketStore((s) => s.regimeStatus);
+  const fetchRegimeStatus = useMarketStore((s) => s.fetchRegimeStatus);
+  const overrideRegime = useMarketStore((s) => s.overrideRegime);
+
+  const viewedRegimeId = selectedRegimeId ?? regimeStatus?.activeYol;
 
   const activePreset = propFirmStatus?.profileId ? PROPFIRM_PRESETS[propFirmStatus.profileId] : PROPFIRM_PRESETS.UPCOMERS_50K;
   const challengeAccountSizeUsd = propFirmStatus?.cycle?.startingBalanceUsd ?? activePreset.accountSizeUsd;
@@ -124,7 +143,7 @@ export const ShadowArenaPanel: React.FC = () => {
     try {
       setError(null);
       const [lb, tr, blk] = await Promise.all([
-        apiClient.getShadowLeaderboard(),
+        apiClient.getShadowLeaderboard(viewedRegimeId),
         apiClient.getShadowTrades(selectedVariantId || undefined, 100),
         apiClient.getAuditBlocks(selectedVariantId || undefined, 100).catch(() => ({ events: [] })),
       ]);
@@ -137,7 +156,11 @@ export const ShadowArenaPanel: React.FC = () => {
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedVariantId]);
+  }, [selectedVariantId, viewedRegimeId]);
+
+  useEffect(() => {
+    void fetchRegimeStatus();
+  }, [fetchRegimeStatus]);
 
   useEffect(() => {
     void loadData();
@@ -166,6 +189,44 @@ export const ShadowArenaPanel: React.FC = () => {
       setLoading(false);
     }
   };
+
+  const handlePinToggle = async (regimeId: YolRegimeId) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const isCurrentlyPinned = regimeStatus?.pinnedYol === regimeId;
+      await overrideRegime(
+        isCurrentlyPinned ? { regimeId: null, pin: false } : { regimeId, pin: true }
+      );
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const regimeSummaries = useMemo<RegimeSummary[]>(() => {
+    const byId = new Map<YolRegimeId, RegimeSummary>();
+    for (const r of regimeStatus?.regimes ?? []) {
+      byId.set(r.regimeId, r);
+    }
+    return YOL_ORDER.map((id) => {
+      const existing = byId.get(id);
+      if (existing) return existing;
+      return {
+        regimeId: id,
+        label: YOL_LABELS[id],
+        initialized: false,
+        championVariantId: 'v27_control',
+        championName: 'v2.7 Baseline',
+        trades: 0,
+        profitFactor: 0,
+        maxDrawdownUsd: 0,
+        netPnlUsd: 0,
+      };
+    });
+  }, [regimeStatus]);
 
   const baseline = leaderboard?.liveBaseline;
   const selectedVariant = useMemo(
@@ -355,6 +416,89 @@ export const ShadowArenaPanel: React.FC = () => {
             {error}
           </div>
         )}
+
+        {/* 4-Yol Frozen/Active Regime Status Strip */}
+        <div
+          data-testid="shadow-4yol-strip"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 pt-1 border-t border-[#151d2c]"
+        >
+          {regimeSummaries.map((r) => {
+            const isActive = regimeStatus?.activeYol === r.regimeId;
+            const isPending = regimeStatus?.pendingYol === r.regimeId;
+            const isPinned = regimeStatus?.pinnedYol === r.regimeId;
+            const isViewed = viewedRegimeId === r.regimeId;
+            const statusText = isActive ? 'AKTİV' : r.initialized ? 'DONMUŞ' : 'YENİ';
+            const statusTone = isActive
+              ? 'bg-[#0ecb81]/15 text-[#0ecb81] border-[#0ecb81]/40'
+              : r.initialized
+              ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/35'
+              : 'bg-[#151d2c] text-[#7d8590] border-[#1f293d]';
+
+            return (
+              <div
+                key={r.regimeId}
+                role="button"
+                tabIndex={0}
+                data-testid={`shadow-yol-card-${r.regimeId}`}
+                onClick={() => setSelectedRegimeId(r.regimeId)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedRegimeId(r.regimeId);
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded border cursor-pointer transition-colors ${
+                  isViewed
+                    ? 'bg-[#151d2c]/90 border-[#2962ff]'
+                    : 'bg-[#0e1420]/70 border-[#151d2c] hover:border-[#2962ff]/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-[#e6edf3] truncate">
+                    {YOL_LABELS[r.regimeId]}
+                  </span>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    {isPending && (
+                      <span className="px-1 py-0.5 rounded bg-[#f0b90b]/15 text-[#f0b90b] text-[10px] font-bold leading-none">
+                        GÖZLƏYİR {regimeStatus?.consecutiveBars}/{regimeStatus?.requiredBars}
+                      </span>
+                    )}
+                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold leading-none ${statusTone}`}>
+                      {statusText}
+                    </span>
+                    <button
+                      type="button"
+                      title={isPinned ? 'Sabitləməni ləğv et (Avto rejim)' : 'Bu Yolu sabitlə'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePinToggle(r.regimeId);
+                      }}
+                      disabled={loading}
+                      className={`p-0.5 rounded border ${
+                        isPinned
+                          ? 'border-[#58a6ff]/60 bg-[#58a6ff]/20 text-[#58a6ff]'
+                          : 'border-[#151d2c] bg-[#080c14] text-[#7d8590] hover:text-[#e6edf3]'
+                      }`}
+                    >
+                      {isPinned ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#7d8590]">
+                  <span className="truncate text-[#c9d1d9]" title={r.championName}>
+                    {r.championName}
+                  </span>
+                  <span className="whitespace-nowrap">
+                    {r.trades} tr · PF {r.profitFactor.toFixed(2)} ·{' '}
+                    <span className={r.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                      {formatUsd(r.netPnlUsd, true)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
 
         {/* Collapsible Leaderboard Drawer */}
         {isLeaderboardOpen && (

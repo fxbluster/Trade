@@ -68,6 +68,11 @@ export const App: React.FC = () => {
         setIsPinGateOpen(true);
       }
     });
+    marketStore.fetchRegimeStatus().catch((err) => {
+      if (isPinRequiredError(err) || (err as { status?: number })?.status === 401) {
+        setIsPinGateOpen(true);
+      }
+    });
 
     wsClient.connect();
 
@@ -130,6 +135,9 @@ export const App: React.FC = () => {
       },
       onPropFirmStatus: (status) => {
         useMarketStore.getState().setPropFirmStatus(status);
+      },
+      onRegimeStatus: (status) => {
+        useMarketStore.getState().setRegimeStatus(status);
       },
       onStatusChange: (status) => {
         useMarketStore.getState().setWsStatus(status);

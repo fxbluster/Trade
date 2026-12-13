@@ -23,6 +23,9 @@ import type {
   ShadowLeaderboardResponse,
   ShadowTradeRecord,
   ShadowVariantStats,
+  YolRegimeId,
+  RegimeStatusResponse,
+  RegimeOverrideRequest,
 } from '@tradeos/shared';
 
 const SESSION_TOKEN_STORAGE_KEY = 'tradeos_session_token';
@@ -438,8 +441,20 @@ export const apiClient = {
     });
   },
 
-  async getShadowLeaderboard(): Promise<ShadowLeaderboardResponse> {
-    return request<ShadowLeaderboardResponse>('/api/shadow/leaderboard');
+  async getShadowLeaderboard(regimeId?: YolRegimeId): Promise<ShadowLeaderboardResponse> {
+    const query = regimeId ? `?regimeId=${encodeURIComponent(regimeId)}` : '';
+    return request<ShadowLeaderboardResponse>(`/api/shadow/leaderboard${query}`);
+  },
+
+  async getRegimeStatus(): Promise<RegimeStatusResponse> {
+    return request<RegimeStatusResponse>('/api/regime/status');
+  },
+
+  async overrideRegime(payload: RegimeOverrideRequest): Promise<{ ok: true; status: RegimeStatusResponse }> {
+    return request<{ ok: true; status: RegimeStatusResponse }>('/api/regime/override', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   async getShadowTrades(variantId?: string, limit: number = 50): Promise<{ trades: ShadowTradeRecord[] }> {

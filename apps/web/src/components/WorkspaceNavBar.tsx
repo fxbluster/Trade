@@ -1,9 +1,32 @@
 import React from 'react';
-import { BarChart2, Brain, FlaskConical, Trophy } from 'lucide-react';
-import { PROPFIRM_PRESETS } from '@tradeos/shared';
+import { BarChart2, Brain, FlaskConical, Pin, Trophy } from 'lucide-react';
+import { PROPFIRM_PRESETS, type YolRegimeId } from '@tradeos/shared';
 import { useMarketStore } from '../store/useMarketStore';
 import { useUiStore, type WorkspaceViewType } from '../store/useUiStore';
 import { formatUsd } from '../lib/formatters';
+
+const YOL_META: Record<YolRegimeId, { label: string; shortLabel: string; tone: string }> = {
+  YOL_1_BULL: {
+    label: 'Yol 1: Yüksəliş',
+    shortLabel: 'Yol 1',
+    tone: 'bg-[#0ecb81]/15 text-[#0ecb81] border-[#0ecb81]/40 hover:border-[#0ecb81]/70',
+  },
+  YOL_2_BEAR: {
+    label: 'Yol 2: Eniş',
+    shortLabel: 'Yol 2',
+    tone: 'bg-[#f6465d]/15 text-[#f6465d] border-[#f6465d]/40 hover:border-[#f6465d]/70',
+  },
+  YOL_3_CHOP: {
+    label: 'Yol 3: Yan',
+    shortLabel: 'Yol 3',
+    tone: 'bg-[#f0b90b]/15 text-[#f0b90b] border-[#f0b90b]/40 hover:border-[#f0b90b]/70',
+  },
+  YOL_4_PANIC: {
+    label: 'Yol 4: Panika',
+    shortLabel: 'Yol 4',
+    tone: 'bg-[#f6465d]/25 text-[#ff7b72] border-[#f6465d]/60 hover:border-[#ff7b72]',
+  },
+};
 
 function getQuantBadgeTone(action: string | undefined): string {
   switch (action) {
@@ -33,6 +56,7 @@ export const WorkspaceNavBar: React.FC = () => {
   const activePosition = useMarketStore((s) => s.activePosition);
   const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
   const confluence = useMarketStore((s) => s.confluence);
+  const regimeStatus = useMarketStore((s) => s.regimeStatus);
 
   const hasOpenPosition = Boolean(activePosition && activePosition.status !== 'CLOSED');
 
@@ -153,6 +177,40 @@ export const WorkspaceNavBar: React.FC = () => {
 
       {/* Right: Clickable 1-Line Live Telemetry Status Pills */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
+        {regimeStatus && (() => {
+          const activeMeta = YOL_META[regimeStatus.activeYol];
+          const pendingMeta = regimeStatus.pendingYol ? YOL_META[regimeStatus.pendingYol] : null;
+          const isPinned = Boolean(regimeStatus.pinnedYol);
+          return (
+            <button
+              type="button"
+              data-testid="workspace-pill-regime"
+              onClick={() => handleSelectView('SHADOW_ARENA')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded border font-semibold whitespace-nowrap tabular-nums transition-colors ${activeMeta.tone}`}
+              title={`Aktiv rejim: ${activeMeta.label}${pendingMeta ? ` → Gözləyir: ${pendingMeta.label} (${regimeStatus.consecutiveBars}/${regimeStatus.requiredBars})` : ''}${isPinned ? ' (Sabitlənib)' : ''}`}
+            >
+              <span>{activeMeta.label}</span>
+              {pendingMeta && (
+                <span
+                  data-testid="workspace-pill-regime-pending"
+                  className="px-1 py-0.2 rounded bg-[#020305]/70 text-[#e6edf3] text-[10px] font-bold leading-none"
+                >
+                  → {pendingMeta.shortLabel} ({regimeStatus.consecutiveBars}/{regimeStatus.requiredBars})
+                </span>
+              )}
+              {isPinned && (
+                <span
+                  data-testid="workspace-pill-regime-pinned"
+                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-[#020305]/70 text-[#58a6ff] text-[10px] font-bold leading-none"
+                >
+                  <Pin className="w-2.5 h-2.5" />
+                  <span>SABİT</span>
+                </span>
+              )}
+            </button>
+          );
+        })()}
+
         <button
           type="button"
           data-testid="workspace-pill-propfirm"

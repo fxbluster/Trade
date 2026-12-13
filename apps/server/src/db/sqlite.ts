@@ -35,6 +35,7 @@ import type {
   PropFirmChallengeCycle,
   PropFirmCycleStatus,
   PropFirmDailySnapshot,
+  YolRegimeId,
 } from '@tradeos/shared';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -128,6 +129,7 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
   ensureNextGenTelemetrySchema(db);
   ensurePropFirmSchema(db);
   ensureShadowArenaSchema(db);
+  ensureRegimeSchema(db);
 
   if (dbPath !== ':memory:') {
     const dbSize = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
@@ -140,6 +142,7 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
       ensureNextGenTelemetrySchema(freshDb);
       ensurePropFirmSchema(freshDb);
       ensureShadowArenaSchema(freshDb);
+      ensureRegimeSchema(freshDb);
       return freshDb;
     }
     pruneTelemetryTables(db);
@@ -165,6 +168,7 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
     ensureNextGenTelemetrySchema(cleanDb);
     ensurePropFirmSchema(cleanDb);
     ensureShadowArenaSchema(cleanDb);
+    ensureRegimeSchema(cleanDb);
 
     const escaped = dbPath.replace(/'/g, "''");
     cleanDb.exec(`ATTACH DATABASE '${escaped}' AS old_db;`);
@@ -183,6 +187,9 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
       'propfirm_daily_snapshots',
       'shadow_variants',
       'shadow_trades',
+      'regime_champions',
+      'regime_shadow_snapshots',
+      'regime_promotions',
     ];
     for (const tbl of fullCopyTables) {
       try {
@@ -370,6 +377,7 @@ const SHADOW_ARENA_SCHEMA_DDL = `
     pillars_json TEXT,
     factor_telemetry_json TEXT,
     sizing_breakdown_json TEXT,
+    regime_id TEXT NOT NULL DEFAULT 'LEGACY',
     opened_at INTEGER NOT NULL,
     closed_at INTEGER
   );
@@ -391,6 +399,59 @@ export function ensureShadowArenaSchema(db: DatabaseSync): void {
       db.exec(`ALTER TABLE shadow_trades ADD COLUMN ${col} TEXT`);
     }
   }
+  if (!cols.has('regime_id')) {
+    db.exec("ALTER TABLE shadow_trades ADD COLUMN regime_id TEXT NOT NULL DEFAULT 'LEGACY'");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_shadow_trades_regime_status ON shadow_trades(regime_id, status);');
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_shadow_trades_regime_variant_closed ON shadow_trades(regime_id, variant_id, closed_at DESC);'
+  );
+}
+
+const REGIME_SCHEMA_DDL = `
+  CREATE TABLE IF NOT EXISTS regime_champions (
+    regime_id TEXT PRIMARY KEY,
+    champion_variant_id TEXT NOT NULL,
+    champion_name TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    initialized INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS regime_shadow_snapshots (
+    regime_id TEXT NOT NULL,
+    variant_id TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL,
+    consecutive_losses INTEGER NOT NULL DEFAULT 0,
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    last_close_at INTEGER NOT NULL DEFAULT 0,
+    last_sl_close_by_sym_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (regime_id, variant_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_regime_shadow_snapshots_regime ON regime_shadow_snapshots(regime_id);
+
+  CREATE TABLE IF NOT EXISTS regime_promotions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    regime_id TEXT NOT NULL,
+    from_variant_id TEXT NOT NULL,
+    to_variant_id TEXT NOT NULL,
+    candidate_pf REAL NOT NULL,
+    baseline_pf REAL NOT NULL,
+    candidate_mdd REAL NOT NULL,
+    trades_count INTEGER NOT NULL,
+    promoted_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_regime_promotions_regime_time ON regime_promotions(regime_id, promoted_at DESC);
+`;
+
+/**
+ * Idempotently creates 4-Yol regime tables and indexes.
+ */
+export function ensureRegimeSchema(db: DatabaseSync): void {
+  db.exec(REGIME_SCHEMA_DDL);
 }
 
 /**
@@ -2606,7 +2667,7 @@ export class ShadowTradesRepo {
       .run(consecutiveLosses, cooldownUntil, lastCloseAt, lastSlCloseBySymJson, variantId);
   }
 
-  public insertTrade(trade: ShadowTradeRecord): void {
+  public insertTrade(trade: ShadowTradeRecord, regimeId: string = 'LEGACY'): void {
     this.db
       .prepare(`
         INSERT INTO shadow_trades (
@@ -2614,8 +2675,8 @@ export class ShadowTradesRepo {
           initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
           tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
           partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
-          pillars_json, factor_telemetry_json, sizing_breakdown_json, opened_at, closed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id, opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         trade.id,
@@ -2646,6 +2707,7 @@ export class ShadowTradesRepo {
         trade.pillars_json ?? null,
         trade.factor_telemetry_json ?? null,
         trade.sizing_breakdown_json ?? null,
+        regimeId,
         trade.opened_at,
         trade.closed_at
       );
@@ -2682,39 +2744,57 @@ export class ShadowTradesRepo {
       );
   }
 
-  public listOpenTrades(variantId?: string): ShadowTradeRecord[] {
+  public listOpenTrades(regimeId?: string, variantId?: string): ShadowTradeRecord[] {
+    const clauses = ["status != 'CLOSED'"];
+    const args: string[] = [];
+    if (regimeId) {
+      clauses.push('regime_id = ?');
+      args.push(regimeId);
+    }
     if (variantId) {
-      return this.db
-        .prepare("SELECT * FROM shadow_trades WHERE variant_id = ? AND status != 'CLOSED' ORDER BY opened_at ASC")
-        .all(variantId) as unknown as ShadowTradeRecord[];
+      clauses.push('variant_id = ?');
+      args.push(variantId);
     }
     return this.db
-      .prepare("SELECT * FROM shadow_trades WHERE status != 'CLOSED' ORDER BY opened_at ASC")
-      .all() as unknown as ShadowTradeRecord[];
+      .prepare(`SELECT * FROM shadow_trades WHERE ${clauses.join(' AND ')} ORDER BY opened_at ASC`)
+      .all(...args) as unknown as ShadowTradeRecord[];
   }
 
-  public listClosedTrades(variantId?: string, limit: number = 100): ShadowTradeRecord[] {
-    const safeLimit = Math.max(1, Math.min(500, limit));
+  public listClosedTrades(variantId?: string, limit: number = 100, regimeId?: string): ShadowTradeRecord[] {
+    const safeLimit = Math.max(1, Math.min(10000, limit));
+    const clauses = ["status = 'CLOSED'"];
+    const args: (string | number)[] = [];
     if (variantId) {
-      return this.db
-        .prepare("SELECT * FROM shadow_trades WHERE variant_id = ? AND status = 'CLOSED' ORDER BY closed_at DESC LIMIT ?")
-        .all(variantId, safeLimit) as unknown as ShadowTradeRecord[];
+      clauses.push('variant_id = ?');
+      args.push(variantId);
     }
+    if (regimeId) {
+      clauses.push('regime_id = ?');
+      args.push(regimeId);
+    }
+    args.push(safeLimit);
     return this.db
-      .prepare("SELECT * FROM shadow_trades WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT ?")
-      .all(safeLimit) as unknown as ShadowTradeRecord[];
+      .prepare(`SELECT * FROM shadow_trades WHERE ${clauses.join(' AND ')} ORDER BY closed_at DESC LIMIT ?`)
+      .all(...args) as unknown as ShadowTradeRecord[];
   }
 
-  public listRecentTrades(variantId?: string, limit: number = 50): ShadowTradeRecord[] {
+  public listRecentTrades(variantId?: string, limit: number = 50, regimeId?: string): ShadowTradeRecord[] {
     const safeLimit = Math.max(1, Math.min(100, limit));
+    const clauses: string[] = [];
+    const args: (string | number)[] = [];
     if (variantId) {
-      return this.db
-        .prepare('SELECT * FROM shadow_trades WHERE variant_id = ? ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?')
-        .all(variantId, safeLimit) as unknown as ShadowTradeRecord[];
+      clauses.push('variant_id = ?');
+      args.push(variantId);
     }
+    if (regimeId) {
+      clauses.push('regime_id = ?');
+      args.push(regimeId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    args.push(safeLimit);
     return this.db
-      .prepare('SELECT * FROM shadow_trades ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?')
-      .all(safeLimit) as unknown as ShadowTradeRecord[];
+      .prepare(`SELECT * FROM shadow_trades ${where} ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?`)
+      .all(...args) as unknown as ShadowTradeRecord[];
   }
 
   public resetAll(resetAtMs: number = Date.now()): void {
@@ -2791,6 +2871,160 @@ export class GateBlocksRepo {
     return this.db
       .prepare(`SELECT * FROM gate_block_events ${where} ORDER BY timestamp DESC LIMIT ?`)
       .all(...args, limit) as unknown as GateBlockEventRow[];
+  }
+}
+
+export interface RegimeChampionRow {
+  regime_id: YolRegimeId;
+  champion_variant_id: string;
+  champion_name: string;
+  config_json: string;
+  initialized: number;
+  updated_at: number;
+}
+
+export interface RegimeShadowSnapshotRow {
+  regime_id: YolRegimeId;
+  variant_id: string;
+  config_json: string;
+  enabled: number;
+  started_at: number;
+  reset_at: number;
+  consecutive_losses: number;
+  cooldown_until: number;
+  last_close_at: number;
+  last_sl_close_by_sym_json: string;
+}
+
+export interface RegimePromotionRow {
+  id?: number;
+  regime_id: YolRegimeId;
+  from_variant_id: string;
+  to_variant_id: string;
+  candidate_pf: number;
+  baseline_pf: number;
+  candidate_mdd: number;
+  trades_count: number;
+  promoted_at: number;
+}
+
+/**
+ * Repository for 4-Yol regime champions, frozen shadow variant snapshots, and promotion logs.
+ */
+export class RegimeRepo {
+  constructor(private db: DatabaseSync) {
+    ensureRegimeSchema(db);
+  }
+
+  public getChampion(regimeId: YolRegimeId): RegimeChampionRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM regime_champions WHERE regime_id = ?')
+      .get(regimeId) as unknown as RegimeChampionRow | undefined;
+    return row ?? null;
+  }
+
+  public listChampions(): RegimeChampionRow[] {
+    return this.db
+      .prepare('SELECT * FROM regime_champions ORDER BY regime_id ASC')
+      .all() as unknown as RegimeChampionRow[];
+  }
+
+  public upsertChampion(row: RegimeChampionRow): void {
+    this.db
+      .prepare(`
+        INSERT INTO regime_champions (
+          regime_id, champion_variant_id, champion_name, config_json, initialized, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(regime_id) DO UPDATE SET
+          champion_variant_id = excluded.champion_variant_id,
+          champion_name = excluded.champion_name,
+          config_json = excluded.config_json,
+          initialized = excluded.initialized,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        row.regime_id,
+        row.champion_variant_id,
+        row.champion_name,
+        row.config_json,
+        row.initialized,
+        row.updated_at
+      );
+  }
+
+  public listSnapshots(regimeId: YolRegimeId): RegimeShadowSnapshotRow[] {
+    return this.db
+      .prepare('SELECT * FROM regime_shadow_snapshots WHERE regime_id = ? ORDER BY started_at ASC, variant_id ASC')
+      .all(regimeId) as unknown as RegimeShadowSnapshotRow[];
+  }
+
+  public upsertSnapshots(
+    regimeId: YolRegimeId,
+    snapshots: Array<Omit<RegimeShadowSnapshotRow, 'regime_id'> & { regime_id?: YolRegimeId }>
+  ): void {
+    runTransaction(this.db, () => {
+      const stmt = this.db.prepare(`
+        INSERT INTO regime_shadow_snapshots (
+          regime_id, variant_id, config_json, enabled, started_at, reset_at,
+          consecutive_losses, cooldown_until, last_close_at, last_sl_close_by_sym_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(regime_id, variant_id) DO UPDATE SET
+          config_json = excluded.config_json,
+          enabled = excluded.enabled,
+          started_at = excluded.started_at,
+          reset_at = excluded.reset_at,
+          consecutive_losses = excluded.consecutive_losses,
+          cooldown_until = excluded.cooldown_until,
+          last_close_at = excluded.last_close_at,
+          last_sl_close_by_sym_json = excluded.last_sl_close_by_sym_json
+      `);
+      for (const snap of snapshots) {
+        stmt.run(
+          regimeId,
+          snap.variant_id,
+          snap.config_json,
+          snap.enabled,
+          snap.started_at,
+          snap.reset_at,
+          snap.consecutive_losses,
+          snap.cooldown_until,
+          snap.last_close_at,
+          snap.last_sl_close_by_sym_json
+        );
+      }
+    });
+  }
+
+  public insertPromotion(row: Omit<RegimePromotionRow, 'id'>): void {
+    this.db
+      .prepare(`
+        INSERT INTO regime_promotions (
+          regime_id, from_variant_id, to_variant_id, candidate_pf,
+          baseline_pf, candidate_mdd, trades_count, promoted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        row.regime_id,
+        row.from_variant_id,
+        row.to_variant_id,
+        row.candidate_pf,
+        row.baseline_pf,
+        row.candidate_mdd,
+        row.trades_count,
+        row.promoted_at
+      );
+  }
+
+  public listPromotions(regimeId?: YolRegimeId, limit: number = 50): RegimePromotionRow[] {
+    const safeLimit = Math.max(1, Math.min(500, limit));
+    if (regimeId) {
+      return this.db
+        .prepare('SELECT * FROM regime_promotions WHERE regime_id = ? ORDER BY promoted_at DESC, id DESC LIMIT ?')
+        .all(regimeId, safeLimit) as unknown as RegimePromotionRow[];
+    }
+    return this.db
+      .prepare('SELECT * FROM regime_promotions ORDER BY promoted_at DESC, id DESC LIMIT ?')
+      .all(safeLimit) as unknown as RegimePromotionRow[];
   }
 }
 

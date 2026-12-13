@@ -3,13 +3,17 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   initializeDatabase,
   runTransaction,
+  ensureRegimeSchema,
+  ensureShadowArenaSchema,
   TradesRepo,
   FillsRepo,
   RiskStateRepo,
   SettingsRepo,
-  AuditLogRepo
+  AuditLogRepo,
+  RegimeRepo,
+  ShadowTradesRepo,
 } from '../sqlite.js';
-import type { TradeRecord, FillRecord, RiskStateRecord } from '@tradeos/shared';
+import type { TradeRecord, FillRecord, RiskStateRecord, ShadowTradeRecord } from '@tradeos/shared';
 
 describe('SQLite WAL Database Engine & Repositories', () => {
   let db: DatabaseSync;
@@ -421,6 +425,223 @@ describe('SQLite WAL Database Engine & Repositories', () => {
       expect(list.length).toBe(1);
       expect(list[0]?.event_type).toBe('COOLDOWN_BYPASS');
       expect(list[0]?.reason).toContain('user override');
+    });
+  });
+
+  describe('4-Yol Regime Schema, Legacy Isolation & RegimeRepo', () => {
+    it('creates regime_champions, regime_shadow_snapshots, and regime_promotions tables', () => {
+      ensureRegimeSchema(db);
+      const tables = new Set(
+        (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(
+          (r) => r.name
+        )
+      );
+
+      expect(tables.has('regime_champions')).toBe(true);
+      expect(tables.has('regime_shadow_snapshots')).toBe(true);
+      expect(tables.has('regime_promotions')).toBe(true);
+    });
+
+    it('migrates pre-4-Yol shadow_trades rows to regime_id = LEGACY', () => {
+      const legacyDb = new DatabaseSync(':memory:');
+      legacyDb.exec(`
+        CREATE TABLE shadow_variants (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          config_json TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          started_at INTEGER NOT NULL,
+          reset_at INTEGER NOT NULL,
+          consecutive_losses INTEGER NOT NULL DEFAULT 0,
+          cooldown_until INTEGER NOT NULL DEFAULT 0,
+          last_close_at INTEGER NOT NULL DEFAULT 0,
+          last_sl_close_by_sym_json TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE shadow_trades (
+          id TEXT PRIMARY KEY,
+          variant_id TEXT NOT NULL REFERENCES shadow_variants(id) ON DELETE CASCADE,
+          symbol TEXT NOT NULL,
+          side TEXT NOT NULL,
+          status TEXT NOT NULL,
+          entry_price REAL NOT NULL,
+          exit_price REAL,
+          initial_stop_loss REAL NOT NULL,
+          stop_loss REAL NOT NULL,
+          tp1 REAL NOT NULL,
+          tp2 REAL NOT NULL,
+          qty REAL NOT NULL,
+          remaining_qty REAL NOT NULL,
+          atr REAL NOT NULL,
+          tp1_hit INTEGER NOT NULL DEFAULT 0,
+          is_breakeven INTEGER NOT NULL DEFAULT 0,
+          trailing_stop_active INTEGER NOT NULL DEFAULT 0,
+          peak_price REAL NOT NULL,
+          peak_mfe REAL NOT NULL DEFAULT 0,
+          worst_price REAL NOT NULL,
+          partial_realized_pnl_usd REAL NOT NULL DEFAULT 0,
+          realized_pnl_usd REAL NOT NULL DEFAULT 0,
+          fees_usd REAL NOT NULL DEFAULT 0,
+          exit_reason TEXT,
+          score REAL NOT NULL DEFAULT 0,
+          opened_at INTEGER NOT NULL,
+          closed_at INTEGER
+        );
+      `);
+      legacyDb
+        .prepare(
+          `INSERT INTO shadow_variants (id, name, config_json, enabled, started_at, reset_at)
+           VALUES ('v27_control', 'v2.7 Control', '{}', 1, 1000, 1000)`
+        )
+        .run();
+      legacyDb
+        .prepare(
+          `INSERT INTO shadow_trades (
+            id, variant_id, symbol, side, status, entry_price, exit_price,
+            initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+            peak_price, worst_price, opened_at, closed_at
+          ) VALUES ('legacy-t1', 'v27_control', 'SOLUSDT', 'BUY', 'CLOSED', 150, 155, 145, 145, 155, 160, 1, 0, 2, 155, 149, 1000, 2000)`
+        )
+        .run();
+
+      ensureShadowArenaSchema(legacyDb);
+
+      const row = legacyDb
+        .prepare('SELECT regime_id FROM shadow_trades WHERE id = ?')
+        .get('legacy-t1') as { regime_id: string } | undefined;
+      expect(row?.regime_id).toBe('LEGACY');
+
+      const shadowRepo = new ShadowTradesRepo(legacyDb);
+      expect(shadowRepo.listRecentTrades('v27_control', 50, 'YOL_3_CHOP')).toHaveLength(0);
+      expect(shadowRepo.listRecentTrades('v27_control', 50, 'LEGACY')).toHaveLength(1);
+      legacyDb.close();
+    });
+
+    it('round-trips champions, snapshots, and promotions via RegimeRepo', () => {
+      const regimeRepo = new RegimeRepo(db);
+      const now = Date.now();
+
+      expect(regimeRepo.getChampion('YOL_1_BULL')).toBeNull();
+
+      regimeRepo.upsertChampion({
+        regime_id: 'YOL_1_BULL',
+        champion_variant_id: 'v27_control',
+        champion_name: 'v2.7 Control',
+        config_json: JSON.stringify({ leverage: 5 }),
+        initialized: 1,
+        updated_at: now,
+      });
+
+      const champ = regimeRepo.getChampion('YOL_1_BULL');
+      expect(champ).not.toBeNull();
+      expect(champ?.champion_variant_id).toBe('v27_control');
+      expect(champ?.initialized).toBe(1);
+      expect(regimeRepo.listChampions()).toHaveLength(1);
+
+      regimeRepo.upsertSnapshots('YOL_1_BULL', [
+        {
+          variant_id: 'v27_control',
+          config_json: JSON.stringify({ id: 'v27_control' }),
+          enabled: 1,
+          started_at: now - 5000,
+          reset_at: now - 5000,
+          consecutive_losses: 1,
+          cooldown_until: 0,
+          last_close_at: now - 1000,
+          last_sl_close_by_sym_json: '{"SOLUSDT":123}',
+        },
+        {
+          variant_id: 'v27_aggressive',
+          config_json: JSON.stringify({ id: 'v27_aggressive' }),
+          enabled: 1,
+          started_at: now - 5000,
+          reset_at: now - 5000,
+          consecutive_losses: 0,
+          cooldown_until: 0,
+          last_close_at: 0,
+          last_sl_close_by_sym_json: '{}',
+        },
+      ]);
+
+      const snapshots = regimeRepo.listSnapshots('YOL_1_BULL');
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots.find((s) => s.variant_id === 'v27_control')?.consecutive_losses).toBe(1);
+      expect(regimeRepo.listSnapshots('YOL_2_BEAR')).toHaveLength(0);
+
+      regimeRepo.insertPromotion({
+        regime_id: 'YOL_1_BULL',
+        from_variant_id: 'v27_control',
+        to_variant_id: 'v27_aggressive',
+        candidate_pf: 1.85,
+        baseline_pf: 1.2,
+        candidate_mdd: 80,
+        trades_count: 22,
+        promoted_at: now,
+      });
+
+      const promos = regimeRepo.listPromotions('YOL_1_BULL');
+      expect(promos).toHaveLength(1);
+      expect(promos[0]?.to_variant_id).toBe('v27_aggressive');
+      expect(promos[0]?.trades_count).toBe(22);
+      expect(regimeRepo.listPromotions('YOL_2_BEAR')).toHaveLength(0);
+    });
+
+    it('scopes ShadowTradesRepo queries and inserts by regimeId', () => {
+      const shadowRepo = new ShadowTradesRepo(db);
+      const now = Date.now();
+      shadowRepo.upsertVariant({
+        id: 'v27_control',
+        name: 'v2.7 Control',
+        config_json: '{}',
+        enabled: 1,
+        started_at: now,
+        reset_at: now,
+      });
+
+      const makeTrade = (id: string, status: ShadowTradeRecord['status'], closedAt: number | null): ShadowTradeRecord => ({
+        id,
+        variant_id: 'v27_control',
+        symbol: 'SOLUSDT',
+        side: 'BUY',
+        status,
+        entry_price: 150,
+        exit_price: status === 'CLOSED' ? 155 : null,
+        initial_stop_loss: 145,
+        stop_loss: 145,
+        tp1: 155,
+        tp2: 160,
+        qty: 1,
+        remaining_qty: status === 'CLOSED' ? 0 : 1,
+        atr: 2,
+        tp1_hit: 0,
+        is_breakeven: 0,
+        trailing_stop_active: 0,
+        peak_price: 155,
+        peak_mfe: 5,
+        worst_price: 149,
+        partial_realized_pnl_usd: 0,
+        realized_pnl_usd: status === 'CLOSED' ? 5 : 0,
+        fees_usd: 0.1,
+        exit_reason: status === 'CLOSED' ? 'TP1' : null,
+        score: 75,
+        opened_at: now,
+        closed_at: closedAt,
+      });
+
+      shadowRepo.insertTrade(makeTrade('bull-open', 'OPEN', null), 'YOL_1_BULL');
+      shadowRepo.insertTrade(makeTrade('bull-closed', 'CLOSED', now + 1000), 'YOL_1_BULL');
+      shadowRepo.insertTrade(makeTrade('bear-open', 'OPEN', null), 'YOL_2_BEAR');
+      shadowRepo.insertTrade(makeTrade('legacy-default', 'CLOSED', now + 500));
+
+      expect(shadowRepo.listOpenTrades('YOL_1_BULL').map((t) => t.id)).toEqual(['bull-open']);
+      expect(shadowRepo.listOpenTrades('YOL_2_BEAR').map((t) => t.id)).toEqual(['bear-open']);
+      expect(shadowRepo.listOpenTrades()).toHaveLength(2);
+
+      expect(shadowRepo.listRecentTrades('v27_control', 50, 'YOL_1_BULL').map((t) => t.id)).toEqual([
+        'bull-closed',
+        'bull-open',
+      ]);
+      expect(shadowRepo.listRecentTrades(undefined, 50, 'YOL_2_BEAR').map((t) => t.id)).toEqual(['bear-open']);
+      expect(shadowRepo.listRecentTrades(undefined, 50, 'LEGACY').map((t) => t.id)).toEqual(['legacy-default']);
     });
   });
 });

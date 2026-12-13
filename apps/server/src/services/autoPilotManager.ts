@@ -1632,6 +1632,17 @@ export class AutoPilotManager {
         const serializedChaseTelemetry = JSON.stringify(finalChasingTelemetry);
 
         if (finalStatus !== 'FILLED' || executedQty <= 0) {
+          // Safety net: Bybit /v5/order/history can lag 150-300ms after a PostOnly cancel race or IOC fill.
+          // Check live exchange positions before declaring FAILED so a filled position is never orphaned.
+          const liveFallbackPos = await this.broker.getPosition(symbol).catch(() => null);
+          if (liveFallbackPos && Math.abs(liveFallbackPos.positionAmt) > 0 && !this.tradesRepo.getActivePosition(this.broker.mode, symbol)) {
+            executedQty = Math.abs(liveFallbackPos.positionAmt);
+            effectivePrice = liveFallbackPos.entryPrice > 0 ? liveFallbackPos.entryPrice : effectivePrice;
+            finalStatus = 'FILLED';
+          }
+        }
+
+        if (finalStatus !== 'FILLED' || executedQty <= 0) {
           const remaining = this.syncOpenTradesFromDb();
           const nextState: AutoPilotState = remaining.length > 0 ? 'POSITION_OPEN' : 'IDLE';
           this.state = nextState;

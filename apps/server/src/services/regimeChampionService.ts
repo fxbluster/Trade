@@ -1,0 +1,554 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type {
+  AutoPilotConfig,
+  KlineCandle,
+  RegimeOverrideRequest,
+  RegimeStatusResponse,
+  RegimeSummary,
+  ShadowTradeRecord,
+  ShadowVariantConfig,
+  YolRegimeId,
+} from '@tradeos/shared';
+import {
+  runTransaction,
+  type RegimeRepo,
+  type RegimeShadowSnapshotRow,
+  type SettingsRepo,
+  type ShadowTradesRepo,
+} from '../db/sqlite.js';
+import type { RegimeDetectorService } from '../quant/regimeDetector.js';
+import type { AutoPilotManager } from './autoPilotManager.js';
+import {
+  DEFAULT_SHADOW_VARIANTS,
+  type ShadowArenaService,
+  type ShadowVariantSnapshot,
+} from './shadowArenaService.js';
+
+export const ALL_YOL_REGIMES: readonly YolRegimeId[] = [
+  'YOL_1_BULL',
+  'YOL_2_BEAR',
+  'YOL_3_CHOP',
+  'YOL_4_PANIC',
+];
+
+export const YOL_LABELS: Record<YolRegimeId, string> = {
+  YOL_1_BULL: 'Yol 1: Yüksəliş',
+  YOL_2_BEAR: 'Yol 2: Eniş',
+  YOL_3_CHOP: 'Yol 3: Yan',
+  YOL_4_PANIC: 'Yol 4: Panika',
+};
+
+const VALID_YOL_SET = new Set<YolRegimeId>(ALL_YOL_REGIMES);
+const SETTING_PINNED_YOL = 'pinned_yol';
+
+const PROMOTION_MIN_TRADES = 20;
+const PROMOTION_MIN_PF = 1.35;
+const PROMOTION_PF_MARGIN = 0.25;
+const PROMOTION_MDD_FLOOR = 150;
+
+export function isValidYolRegimeId(value: unknown): value is YolRegimeId {
+  return typeof value === 'string' && VALID_YOL_SET.has(value as YolRegimeId);
+}
+
+/**
+ * Maps promoted ShadowVariantConfig parameters to AutoPilotConfig fields.
+ */
+export function mapShadowConfigToAutoPilot(
+  config: ShadowVariantConfig
+): Partial<AutoPilotConfig> {
+  const mapped: Partial<AutoPilotConfig> = {
+    consensusThreshold: config.consensusThreshold,
+    leverage: config.leverage,
+    counterImpulseGuardPct: config.counterImpulseGuardPct,
+    maxConcurrentPositions: config.maxConcurrentPositions,
+  };
+
+  if (config.slAtrMult !== undefined) mapped.slAtrMult = config.slAtrMult;
+  if (config.tp1AtrMult !== undefined) mapped.tp1AtrMult = config.tp1AtrMult;
+  if (config.tp2AtrMult !== undefined) mapped.tp2AtrMult = config.tp2AtrMult;
+  if (config.beTriggerAtrMult !== undefined) mapped.beTriggerAtrMult = config.beTriggerAtrMult;
+  if (config.beMinPct !== undefined) mapped.beMinPct = config.beMinPct;
+  if (config.timeDecayMs !== undefined) mapped.timeDecayMs = config.timeDecayMs;
+  if (config.counterMomentumSellMinScore !== undefined) {
+    mapped.counterMomentumSellMinScore = config.counterMomentumSellMinScore;
+  }
+  if (config.requireProtectedForSlot2 !== undefined) {
+    mapped.requireProtectedForSlot2 = config.requireProtectedForSlot2;
+  }
+  if (config.slot2MinScore !== undefined) mapped.slot2MinScore = config.slot2MinScore;
+  if (config.symbolMinScores !== undefined) {
+    mapped.symbolMinScores = { ...config.symbolMinScores };
+  }
+
+  return mapped;
+}
+
+function computeClosedTradeStats(trades: ShadowTradeRecord[]): {
+  trades: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  netPnlUsd: number;
+} {
+  if (trades.length === 0) {
+    return { trades: 0, profitFactor: 0, maxDrawdownUsd: 0, netPnlUsd: 0 };
+  }
+
+  const ordered = trades
+    .slice()
+    .sort((a, b) => (a.closed_at ?? a.opened_at) - (b.closed_at ?? b.opened_at));
+
+  let grossWin = 0;
+  let grossLoss = 0;
+  let equity = 0;
+  let peak = 0;
+  let maxDd = 0;
+
+  for (const t of ordered) {
+    const net = (t.realized_pnl_usd ?? 0) - (t.fees_usd ?? 0);
+    if (net > 0) grossWin += net;
+    else if (net < 0) grossLoss += Math.abs(net);
+    equity += net;
+    if (equity > peak) peak = equity;
+    const dd = peak - equity;
+    if (dd > maxDd) maxDd = dd;
+  }
+
+  const pf = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 999 : 0;
+  return {
+    trades: ordered.length,
+    profitFactor: Number(pf.toFixed(2)),
+    maxDrawdownUsd: Number(maxDd.toFixed(2)),
+    netPnlUsd: Number(equity.toFixed(2)),
+  };
+}
+
+function toDbSnapshots(
+  regimeId: YolRegimeId,
+  snapshots: ShadowVariantSnapshot[]
+): RegimeShadowSnapshotRow[] {
+  return snapshots.map((s) => ({
+    regime_id: regimeId,
+    variant_id: s.variantId,
+    config_json: JSON.stringify(s.config),
+    enabled: s.enabled ? 1 : 0,
+    started_at: s.startedAt,
+    reset_at: s.resetAt,
+    consecutive_losses: s.consecutiveLosses,
+    cooldown_until: s.cooldownUntil,
+    last_close_at: s.lastCloseAt,
+    last_sl_close_by_sym_json: JSON.stringify(s.lastSlCloseAtBySym ?? {}),
+  }));
+}
+
+function fromDbSnapshots(rows: RegimeShadowSnapshotRow[]): ShadowVariantSnapshot[] {
+  return rows.map((row) => {
+    let parsedConfig: ShadowVariantConfig;
+    try {
+      parsedConfig = JSON.parse(row.config_json) as ShadowVariantConfig;
+    } catch {
+      parsedConfig =
+        DEFAULT_SHADOW_VARIANTS.find((v) => v.id === row.variant_id) ??
+        DEFAULT_SHADOW_VARIANTS[0]!;
+    }
+
+    let lastSlCloseAtBySym: Record<string, number> = {};
+    try {
+      lastSlCloseAtBySym = JSON.parse(row.last_sl_close_by_sym_json || '{}') as Record<
+        string,
+        number
+      >;
+    } catch {
+      lastSlCloseAtBySym = {};
+    }
+
+    return {
+      variantId: row.variant_id,
+      config: parsedConfig,
+      enabled: row.enabled === 1,
+      startedAt: row.started_at,
+      resetAt: row.reset_at,
+      consecutiveLosses: row.consecutive_losses,
+      cooldownUntil: row.cooldown_until,
+      lastCloseAt: row.last_close_at,
+      lastSlCloseAtBySym,
+    };
+  });
+}
+
+export interface RegimeChampionManagerDeps {
+  db: DatabaseSync;
+  regimeDetector: RegimeDetectorService;
+  regimeRepo: RegimeRepo;
+  shadowTradesRepo: ShadowTradesRepo;
+  shadowArenaService: ShadowArenaService;
+  autoPilotManager: Pick<AutoPilotManager, 'isFlatAndIdleForSwitch' | 'updateConfig' | 'getConfig'>;
+  settingsRepo: Pick<SettingsRepo, 'get' | 'set'>;
+  onStatusChange?: (status: RegimeStatusResponse) => void;
+}
+
+export interface PromotionResult {
+  regimeId: YolRegimeId;
+  fromVariantId: string;
+  toVariantId: string;
+  candidatePf: number;
+  baselinePf: number;
+  candidateMdd: number;
+  tradesCount: number;
+}
+
+export type OverrideRegimeResult =
+  | { ok: true; status: RegimeStatusResponse }
+  | { ok: false; statusCode: 409; error: string };
+
+/**
+ * Orchestrates 4-Yol regime transitions, SQLite freeze/unfreeze snapshots,
+ * pending switch deferral while live positions are open, and within-regime auto-promotion.
+ */
+export class RegimeChampionManager {
+  private activeYol: YolRegimeId;
+  private pendingSwitchYol: YolRegimeId | null = null;
+  private pinnedYol: YolRegimeId | null = null;
+
+  constructor(private readonly deps: RegimeChampionManagerDeps) {
+    const savedPinned = this.deps.settingsRepo.get<unknown>(SETTING_PINNED_YOL);
+    this.pinnedYol = isValidYolRegimeId(savedPinned) ? savedPinned : null;
+
+    if (this.pinnedYol) {
+      this.activeYol = this.pinnedYol;
+      this.deps.regimeDetector.setActiveYol(this.pinnedYol);
+    } else {
+      this.activeYol = this.deps.regimeDetector.getState().activeYol;
+    }
+
+    this.initializeActiveRegime();
+  }
+
+  private initializeActiveRegime(): void {
+    const existingChamp = this.deps.regimeRepo.getChampion(this.activeYol);
+    const existingSnaps = this.deps.regimeRepo.listSnapshots(this.activeYol);
+
+    if (existingChamp && existingChamp.initialized === 1 && existingSnaps.length > 0) {
+      const champConfig = this.parseChampionConfig(existingChamp.config_json);
+      this.deps.shadowArenaService.loadRegimeState(
+        this.activeYol,
+        fromDbSnapshots(existingSnaps)
+      );
+      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(champConfig));
+      return;
+    }
+
+    const defaultChamp = DEFAULT_SHADOW_VARIANTS[0]!;
+    const nowMs = Date.now();
+    this.deps.shadowArenaService.loadRegimeState(this.activeYol);
+    const seededSnaps = this.deps.shadowArenaService.exportVariantSnapshots();
+    this.deps.regimeRepo.upsertChampion({
+      regime_id: this.activeYol,
+      champion_variant_id: defaultChamp.id,
+      champion_name: defaultChamp.name,
+      config_json: JSON.stringify(defaultChamp),
+      initialized: 1,
+      updated_at: nowMs,
+    });
+    this.deps.regimeRepo.upsertSnapshots(
+      this.activeYol,
+      toDbSnapshots(this.activeYol, seededSnaps)
+    );
+    this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(defaultChamp));
+  }
+
+  private parseChampionConfig(configJson: string): ShadowVariantConfig {
+    try {
+      return JSON.parse(configJson) as ShadowVariantConfig;
+    } catch {
+      return DEFAULT_SHADOW_VARIANTS[0]!;
+    }
+  }
+
+  private getCurrentChampionConfig(regimeId: YolRegimeId): ShadowVariantConfig {
+    const row = this.deps.regimeRepo.getChampion(regimeId);
+    if (!row) return DEFAULT_SHADOW_VARIANTS[0]!;
+    return this.parseChampionConfig(row.config_json);
+  }
+
+  private switchRegime(fromYol: YolRegimeId, toYol: YolRegimeId): void {
+    if (fromYol === toYol) return;
+    const nowMs = Date.now();
+    const outgoingChampConfig = this.getCurrentChampionConfig(fromYol);
+
+    let incomingChampConfig: ShadowVariantConfig = outgoingChampConfig;
+
+    // 1. Freeze outgoing Yol snapshots
+    const outgoingSnapshots = this.deps.shadowArenaService.exportVariantSnapshots();
+    this.deps.regimeRepo.upsertSnapshots(
+      fromYol,
+      toDbSnapshots(fromYol, outgoingSnapshots)
+    );
+
+    if (!this.deps.regimeRepo.getChampion(fromYol)) {
+      this.deps.regimeRepo.upsertChampion({
+        regime_id: fromYol,
+        champion_variant_id: DEFAULT_SHADOW_VARIANTS[0]!.id,
+        champion_name: DEFAULT_SHADOW_VARIANTS[0]!.name,
+        config_json: JSON.stringify(outgoingChampConfig),
+        initialized: 1,
+        updated_at: nowMs,
+      });
+    }
+
+    // 2. Unfreeze incoming Yol OR seed fresh 0-trade variants
+    const targetChamp = this.deps.regimeRepo.getChampion(toYol);
+    const targetSnaps = this.deps.regimeRepo.listSnapshots(toYol);
+
+    if (targetChamp && targetChamp.initialized === 1 && targetSnaps.length > 0) {
+      incomingChampConfig = this.parseChampionConfig(targetChamp.config_json);
+      this.deps.shadowArenaService.loadRegimeState(toYol, fromDbSnapshots(targetSnaps));
+    } else {
+      this.deps.shadowArenaService.loadRegimeState(toYol);
+      const seededSnaps = this.deps.shadowArenaService.exportVariantSnapshots().map((s) =>
+        s.variantId === DEFAULT_SHADOW_VARIANTS[0]!.id
+          ? {
+              ...s,
+              config: {
+                ...outgoingChampConfig,
+                id: DEFAULT_SHADOW_VARIANTS[0]!.id,
+                name: DEFAULT_SHADOW_VARIANTS[0]!.name,
+                enabled: s.enabled,
+              },
+            }
+          : s
+      );
+      this.deps.shadowArenaService.loadRegimeState(toYol, seededSnaps);
+
+      incomingChampConfig = seededSnaps[0]?.config ?? outgoingChampConfig;
+      this.deps.regimeRepo.upsertChampion({
+        regime_id: toYol,
+        champion_variant_id: DEFAULT_SHADOW_VARIANTS[0]!.id,
+        champion_name: incomingChampConfig.name,
+        config_json: JSON.stringify(incomingChampConfig),
+        initialized: 1,
+        updated_at: nowMs,
+      });
+      this.deps.regimeRepo.upsertSnapshots(toYol, toDbSnapshots(toYol, seededSnaps));
+    }
+
+    // 3. Apply incoming champion config to AutoPilotManager & sync detector
+    this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(incomingChampConfig));
+    this.activeYol = toYol;
+    this.pendingSwitchYol = null;
+    this.deps.regimeDetector.setActiveYol(toYol);
+
+    this.deps.onStatusChange?.(this.getStatus());
+  }
+
+  /**
+   * Processes a closed 1h BTCUSDT anchor candle, applying or deferring any confirmed regime shift.
+   */
+  public onClosed1hCandle(candle1h: KlineCandle, candles1h: KlineCandle[]): void {
+    const result = this.deps.regimeDetector.onClosedCandle(candle1h, candles1h);
+
+    if (this.pinnedYol) {
+      if (this.deps.regimeDetector.getState().activeYol !== this.pinnedYol) {
+        this.deps.regimeDetector.setActiveYol(this.pinnedYol);
+      }
+      this.pendingSwitchYol = null;
+      this.deps.onStatusChange?.(this.getStatus());
+      return;
+    }
+
+    if (result.transitioned && result.toYol !== this.activeYol) {
+      if (this.deps.autoPilotManager.isFlatAndIdleForSwitch()) {
+        this.switchRegime(this.activeYol, result.toYol);
+        return;
+      }
+
+      // Defer switch while AutoPilot has an open position or active order
+      this.pendingSwitchYol = result.toYol;
+      this.deps.regimeDetector.setActiveYol(this.activeYol);
+      this.deps.onStatusChange?.(this.getStatus());
+      return;
+    }
+
+    // If a switch was deferred and 1h candles reverted to activeYol before flat, clear pendingSwitchYol
+    if (this.pendingSwitchYol && !result.transitioned && result.pendingYol === null) {
+      this.pendingSwitchYol = null;
+    }
+
+    this.deps.onStatusChange?.(this.getStatus());
+  }
+
+  /**
+   * Called when AutoPilot transitions to a flat state (IDLE / COOLDOWN_ACTIVE / BLOCKED_SESSION_TRADE_CAP).
+   */
+  public onAutoPilotFlat(): void {
+    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return;
+
+    if (this.pendingSwitchYol && this.pendingSwitchYol !== this.activeYol && !this.pinnedYol) {
+      this.switchRegime(this.activeYol, this.pendingSwitchYol);
+    }
+
+    this.evaluateAutoPromotion();
+  }
+
+  /**
+   * Evaluates whether a shadow variant in the active Yol qualifies for automatic promotion.
+   */
+  public evaluateAutoPromotion(nowMs: number = Date.now()): PromotionResult | null {
+    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
+
+    const regimeId = this.activeYol;
+    const champRow = this.deps.regimeRepo.getChampion(regimeId);
+    const currentChampionId =
+      champRow?.champion_variant_id ?? DEFAULT_SHADOW_VARIANTS[0]!.id;
+
+    const leaderboard = this.deps.shadowArenaService.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId,
+    });
+
+    const baselineStats = leaderboard.variants.find(
+      (v) => v.variantId === currentChampionId
+    );
+    const baselinePf = baselineStats?.profitFactor ?? 0;
+    const baselineMdd = baselineStats?.maxDrawdownUsd ?? 0;
+
+    const minPfRequired = Math.max(PROMOTION_MIN_PF, baselinePf + PROMOTION_PF_MARGIN);
+    const maxMddAllowed = Math.max(baselineMdd, PROMOTION_MDD_FLOOR);
+
+    const eligible = leaderboard.variants.filter(
+      (v) =>
+        v.enabled &&
+        v.variantId !== currentChampionId &&
+        v.trades >= PROMOTION_MIN_TRADES &&
+        v.profitFactor >= minPfRequired &&
+        v.maxDrawdownUsd <= maxMddAllowed
+    );
+
+    if (eligible.length === 0) return null;
+
+    eligible.sort((a, b) => {
+      if (b.profitFactor !== a.profitFactor) return b.profitFactor - a.profitFactor;
+      if (a.maxDrawdownUsd !== b.maxDrawdownUsd) return a.maxDrawdownUsd - b.maxDrawdownUsd;
+      if (b.netPnlUsd !== a.netPnlUsd) return b.netPnlUsd - a.netPnlUsd;
+      return a.variantId.localeCompare(b.variantId);
+    });
+
+    const winner = eligible[0]!;
+    const variantConfigs = this.deps.shadowArenaService.getVariantConfigs();
+    const winnerConfig =
+      variantConfigs.find((c) => c.id === winner.variantId) ??
+      DEFAULT_SHADOW_VARIANTS.find((c) => c.id === winner.variantId);
+    if (!winnerConfig) return null;
+
+    runTransaction(this.deps.db, () => {
+      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(winnerConfig));
+      this.deps.regimeRepo.upsertChampion({
+        regime_id: regimeId,
+        champion_variant_id: winner.variantId,
+        champion_name: winner.name,
+        config_json: JSON.stringify(winnerConfig),
+        initialized: 1,
+        updated_at: nowMs,
+      });
+      this.deps.regimeRepo.insertPromotion({
+        regime_id: regimeId,
+        from_variant_id: currentChampionId,
+        to_variant_id: winner.variantId,
+        candidate_pf: winner.profitFactor,
+        baseline_pf: baselinePf,
+        candidate_mdd: winner.maxDrawdownUsd,
+        trades_count: winner.trades,
+        promoted_at: nowMs,
+      });
+    });
+
+    this.deps.onStatusChange?.(this.getStatus());
+
+    return {
+      regimeId,
+      fromVariantId: currentChampionId,
+      toVariantId: winner.variantId,
+      candidatePf: winner.profitFactor,
+      baselinePf,
+      candidateMdd: winner.maxDrawdownUsd,
+      tradesCount: winner.trades,
+    };
+  }
+
+  /**
+   * Manually switches and/or pins/unpins the active regime when AutoPilot is flat.
+   */
+  public overrideRegime(req: RegimeOverrideRequest): OverrideRegimeResult {
+    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Cannot override regime while AutoPilot has an open position or active order',
+      };
+    }
+
+    if (req.regimeId === null) {
+      this.pinnedYol = null;
+      this.deps.settingsRepo.set(SETTING_PINNED_YOL, null);
+      const status = this.getStatus();
+      this.deps.onStatusChange?.(status);
+      return { ok: true, status };
+    }
+
+    this.pinnedYol = req.pin === true ? req.regimeId : null;
+    this.deps.settingsRepo.set(SETTING_PINNED_YOL, this.pinnedYol);
+    this.pendingSwitchYol = null;
+
+    if (req.regimeId !== this.activeYol) {
+      this.switchRegime(this.activeYol, req.regimeId);
+    } else {
+      this.deps.onStatusChange?.(this.getStatus());
+    }
+
+    return { ok: true, status: this.getStatus() };
+  }
+
+  public getStatus(): RegimeStatusResponse {
+    const det = this.deps.regimeDetector.getState();
+    const championsByRegime = new Map(
+      this.deps.regimeRepo.listChampions().map((c) => [c.regime_id, c])
+    );
+
+    const regimes: RegimeSummary[] = ALL_YOL_REGIMES.map((regimeId) => {
+      const champ = championsByRegime.get(regimeId);
+      const initialized = champ ? champ.initialized === 1 : false;
+      const championVariantId =
+        champ?.champion_variant_id ?? DEFAULT_SHADOW_VARIANTS[0]!.id;
+      const championName =
+        champ?.champion_name ?? DEFAULT_SHADOW_VARIANTS[0]!.name;
+
+      const closed = initialized
+        ? this.deps.shadowTradesRepo.listClosedTrades(championVariantId, 10_000, regimeId)
+        : [];
+      const stats = computeClosedTradeStats(closed);
+
+      return {
+        regimeId,
+        label: YOL_LABELS[regimeId],
+        initialized,
+        championVariantId,
+        championName,
+        trades: stats.trades,
+        profitFactor: stats.profitFactor,
+        maxDrawdownUsd: stats.maxDrawdownUsd,
+        netPnlUsd: stats.netPnlUsd,
+      };
+    });
+
+    return {
+      activeYol: this.activeYol,
+      pendingYol: this.pendingSwitchYol ?? det.pendingYol,
+      pinnedYol: this.pinnedYol,
+      consecutiveBars: det.consecutiveBars,
+      requiredBars: det.requiredBars,
+      indicators: det.indicators,
+      regimes,
+      updatedAt: Date.now(),
+    };
+  }
+}

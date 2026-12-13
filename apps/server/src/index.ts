@@ -42,6 +42,7 @@ import {
   PropFirmRepo,
   ShadowTradesRepo,
   GateBlocksRepo,
+  RegimeRepo,
 } from './db/sqlite.js';
 import { DecisionAuditService, computeSpearmanIC } from './services/decisionAuditService.js';
 import { PillarAttributionService } from './services/pillarAttributionService.js';
@@ -71,11 +72,13 @@ import { ChasingExecutionEngine } from './services/chasingExecutionEngine.js';
 import { TwapExecutionSlicer } from './services/twapExecutionSlicer.js';
 import { StrategyDecayEngine } from './quant/strategyDecayEngine.js';
 import { PropFirmRiskGuard } from './quant/propFirmRiskGuard.js';
+import { RegimeDetectorService } from './quant/regimeDetector.js';
 import { AlertNotifier } from './services/alertNotifier.js';
 import { TradeManager } from './services/tradeManager.js';
 import { AutoPilotManager } from './services/autoPilotManager.js';
 import { MarketRecorderService } from './services/marketRecorderService.js';
 import { ShadowArenaService } from './services/shadowArenaService.js';
+import { RegimeChampionManager } from './services/regimeChampionService.js';
 import { PnlService } from './services/pnlService.js';
 import { WsHub } from './api/wsHub.js';
 import { registerRoutes } from './api/routes.js';
@@ -124,6 +127,7 @@ export async function bootstrapServer(): Promise<{
   propFirmRiskGuard: PropFirmRiskGuard;
   marketRecorder: MarketRecorderService;
   shadowArenaService: ShadowArenaService;
+  regimeChampionManager: RegimeChampionManager;
   close: () => Promise<void>;
 }> {
   // 1. Initialize SQLite WAL Database Engine
@@ -138,6 +142,7 @@ export async function bootstrapServer(): Promise<{
   const propFirmRepo = new PropFirmRepo(db);
   const shadowTradesRepo = new ShadowTradesRepo(db);
   const gateBlocksRepo = new GateBlocksRepo(db);
+  const regimeRepo = new RegimeRepo(db);
   const shadowArenaService = new ShadowArenaService(
     shadowTradesRepo,
     undefined,
@@ -497,6 +502,7 @@ export async function bootstrapServer(): Promise<{
   strategyDecayEngine.registerFactor('SENTIMENT_MACRO', 0.05);
 
   let autoPilotManagerRef: AutoPilotManager | null = null;
+  let regimeChampionManagerRef: RegimeChampionManager | null = null;
 
   const prewarmSymbolKlines = (sym: string): void => {
     const ctx = symbolQuantRegistry.getOrCreate(sym);
@@ -641,6 +647,13 @@ export async function bootstrapServer(): Promise<{
           symbolQuantRegistry.applyCalibratedWeights(w)
         );
       }
+      if (
+        newState === 'IDLE' ||
+        newState === 'COOLDOWN_ACTIVE' ||
+        newState === 'BLOCKED_SESSION_TRADE_CAP'
+      ) {
+        regimeChampionManagerRef?.onAutoPilotFlat();
+      }
     },
     shouldDeferEntry: (sym, myScore) => {
       const now = Date.now();
@@ -659,6 +672,27 @@ export async function bootstrapServer(): Promise<{
     },
   });
   autoPilotManagerRef = autoPilotManager;
+
+  const regimeDetector = new RegimeDetectorService(settingsRepo);
+  const regimeChampionManager = new RegimeChampionManager({
+    db,
+    regimeDetector,
+    regimeRepo,
+    shadowTradesRepo,
+    shadowArenaService,
+    autoPilotManager,
+    settingsRepo,
+    onStatusChange: (status) => wsHub?.broadcastRegimeStatus(status),
+  });
+  regimeChampionManagerRef = regimeChampionManager;
+
+  const regimePromoTimer = setInterval(() => {
+    try {
+      regimeChampionManager.evaluateAutoPromotion();
+    } catch (err) {
+      console.warn('[RegimeChampion] Periodic auto-promotion check failed:', err);
+    }
+  }, 60_000);
 
   const wirePaperAdapterCallbacks = (adapter: BrokerAdapter): void => {
     if (
@@ -987,6 +1021,10 @@ export async function bootstrapServer(): Promise<{
         ctx.noiseBandEngine.loadKlines(closedCandles);
         vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(closedCandles));
       }
+      if (interval === '1h' && sym === 'BTCUSDT') {
+        regimeChampionManager.onClosed1hCandle(event.candle, closedCandles);
+        regimeChampionManager.evaluateAutoPromotion();
+      }
     }
 
     // Trigger Decision Audit shadow tracking on confirmed 1m candle close
@@ -1145,6 +1183,7 @@ export async function bootstrapServer(): Promise<{
     autoPilotManager,
     marketRecorder,
     shadowArenaService,
+    regimeChampionManager,
     activeSymbol,
     getActiveSymbol: () => activeSymbol,
     getMarkPrice: (sym) => markPriceMap.get(sym) || 0,
@@ -1270,6 +1309,10 @@ export async function bootstrapServer(): Promise<{
       if (candles1h.length > 0) {
         mtfManager.setInitialCandles(sym, '1h', candles1h);
         ctx.alphaRegistry.warmup(candles1h);
+        if (sym === 'BTCUSDT') {
+          regimeDetector.warmup(candles1h);
+          wsHub?.broadcastRegimeStatus(regimeChampionManager.getStatus());
+        }
         console.log(`[BOOT] Preloaded ${candles1h.length} 1h candles for ${sym}. Macro Regime & ADX initialized!`);
       }
     } catch (err: any) {
@@ -1333,6 +1376,9 @@ export async function bootstrapServer(): Promise<{
       sentimentHarvester.stop();
     } catch {}
     try {
+      clearInterval(regimePromoTimer);
+    } catch {}
+    try {
       shadowArenaService.flushPendingState();
     } catch {}
     try {
@@ -1377,6 +1423,7 @@ export async function bootstrapServer(): Promise<{
     propFirmRiskGuard,
     marketRecorder,
     shadowArenaService,
+    regimeChampionManager,
     close,
   };
 }

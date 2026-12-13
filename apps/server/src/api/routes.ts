@@ -18,7 +18,8 @@ import {
   type TrajectoryHorizon,
   type PillarAttributionResponse,
   type ConfluenceSnapshot,
-  type CvdSnapshot
+  type CvdSnapshot,
+  type YolRegimeId,
 } from '@tradeos/shared';
 import {
   EXCHANGE_FEED,
@@ -60,6 +61,10 @@ import { scanMarket } from '../quant/scanner.js';
 import { promptGeminiMentor } from '../services/geminiClient.js';
 import type { MarketRecorderService } from '../services/marketRecorderService.js';
 import type { ShadowArenaService } from '../services/shadowArenaService.js';
+import {
+  isValidYolRegimeId,
+  type RegimeChampionManager,
+} from '../services/regimeChampionService.js';
 import type { GateBlocksRepo } from '../db/sqlite.js';
 import {
   validateHost,
@@ -104,6 +109,7 @@ export interface AppContext {
   propFirmRiskGuard?: PropFirmRiskGuard;
   marketRecorder?: MarketRecorderService;
   shadowArenaService?: ShadowArenaService;
+  regimeChampionManager?: RegimeChampionManager;
   gateBlocksRepo?: GateBlocksRepo;
   getPropFirmWalletBalance?: () => number;
   activeSymbol?: string;
@@ -1478,10 +1484,19 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
   });
 
-  // 36. GET /api/shadow/leaderboard — Live Shadow Arena leaderboard vs v2.6 production
-  app.get('/api/shadow/leaderboard', (_req: Request, res: Response) => {
+  // 36. GET /api/shadow/leaderboard — Live Shadow Arena leaderboard vs v2.7 production
+  app.get('/api/shadow/leaderboard', (req: Request, res: Response) => {
     if (!ctx.shadowArenaService) {
       return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
+    }
+    const query = (req.query || {}) as Record<string, string>;
+    let regimeId: YolRegimeId | undefined;
+    if (query.regimeId !== undefined && String(query.regimeId).trim() !== '') {
+      const candidate = String(query.regimeId).trim();
+      if (!isValidYolRegimeId(candidate)) {
+        return sendJson(res, 400, { error: 'Invalid regimeId parameter' });
+      }
+      regimeId = candidate;
     }
     try {
       const brokerMode = ctx.broker.mode;
@@ -1493,11 +1508,47 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         ...tradesRepo.listClosed(brokerMode, 500, 0),
         ...openLive,
       ];
-      sendJson(res, 200, ctx.shadowArenaService.getLeaderboard({ brokerMode, liveTrades }));
+      sendJson(
+        res,
+        200,
+        ctx.shadowArenaService.getLeaderboard({ brokerMode, liveTrades, regimeId })
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { error: `Failed to compute shadow leaderboard: ${msg}` });
     }
+  });
+
+  // 36b. GET /api/regime/status — 4-Yol adaptive regime status & per-regime summary
+  app.get('/api/regime/status', (_req: Request, res: Response) => {
+    if (!ctx.regimeChampionManager) {
+      return sendJson(res, 503, { error: 'RegimeChampionManager not initialized' });
+    }
+    sendJson(res, 200, ctx.regimeChampionManager.getStatus());
+  });
+
+  // 36c. POST /api/regime/override — Manually switch and/or pin/unpin active Yol (409 if not flat)
+  app.post('/api/regime/override', (req: Request, res: Response) => {
+    if (!ctx.regimeChampionManager) {
+      return sendJson(res, 503, { error: 'RegimeChampionManager not initialized' });
+    }
+    const body = (req.body || {}) as { regimeId?: unknown; pin?: unknown };
+    if (body.regimeId !== null && !isValidYolRegimeId(body.regimeId)) {
+      return sendJson(res, 400, {
+        error: 'regimeId must be null or one of YOL_1_BULL, YOL_2_BEAR, YOL_3_CHOP, YOL_4_PANIC',
+      });
+    }
+    if (body.pin !== undefined && typeof body.pin !== 'boolean') {
+      return sendJson(res, 400, { error: 'pin must be a boolean when provided' });
+    }
+    const result = ctx.regimeChampionManager.overrideRegime({
+      regimeId: body.regimeId,
+      pin: body.pin,
+    });
+    if (!result.ok) {
+      return sendJson(res, result.statusCode, { error: result.error });
+    }
+    sendJson(res, 200, result);
   });
 
   // 37. GET /api/shadow/trades — List recent shadow trades optionally filtered by variantId

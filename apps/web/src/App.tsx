@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col min-h-screen lg:h-screen w-full bg-[#020305] text-[#e6edf3] font-sans lg:overflow-hidden select-none">
+    <div className="block lg:flex lg:flex-col min-h-screen lg:h-screen w-full bg-[#020305] text-[#e6edf3] font-sans lg:overflow-hidden lg:select-none">
       {/* 1. Global Navigation TopBar */}
       <TopBar />
 
@@ -191,11 +191,11 @@ export const App: React.FC = () => {
       <WorkspaceNavBar />
 
       {/* 2. Main 70 / 30 Two-Column Cockpit Layout */}
-      <main className="flex-1 flex flex-col lg:flex-row min-h-0 lg:overflow-hidden p-2 gap-2">
+      <main className="block lg:flex-1 lg:flex lg:flex-row lg:min-h-0 lg:overflow-hidden p-2 space-y-2 lg:space-y-0 lg:gap-2">
         {/* Left / Center Zone (70%): Active Workspace View */}
         <section
           data-testid="workspace-main-canvas"
-          className="flex-[7] flex flex-col min-w-0 lg:h-full gap-2 lg:overflow-hidden"
+          className="lg:flex-[7] flex flex-col min-w-0 lg:h-full gap-2 lg:overflow-hidden"
         >
           {activeWorkspaceView === 'TRADING' && (
             <div
@@ -315,7 +315,7 @@ export const App: React.FC = () => {
           {activeWorkspaceView === 'SHADOW_ARENA' && (
             <div
               data-testid="workspace-view-SHADOW_ARENA"
-              className="flex-1 flex flex-col min-h-0 lg:overflow-hidden"
+              className="lg:flex-1 flex flex-col lg:min-h-0 lg:overflow-hidden"
             >
               <ShadowArenaPanel />
             </div>

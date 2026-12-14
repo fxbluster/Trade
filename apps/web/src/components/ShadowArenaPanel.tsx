@@ -468,9 +468,9 @@ export const ShadowArenaPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Live Chart Canvas (Only visible in POSITION / Trading tab) */}
+      {/* 2. Live Chart Canvas (Desktop only; hidden on mobile so page scrolls cleanly without chart touch-lock) */}
       {activeTab === 'POSITION' && (
-        <div className="h-[260px] lg:h-auto lg:flex-[6] lg:min-h-[260px] relative overflow-hidden">
+        <div className="hidden lg:block lg:flex-[6] lg:min-h-[260px] relative overflow-hidden">
           <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
           {openTrades.length > 1 && (
             <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center gap-1 bg-[#080c14]/95 border border-[#151d2c] rounded px-2 py-1">
@@ -497,6 +497,25 @@ export const ShadowArenaPanel: React.FC = () => {
       {/* 3. Active Tab Content */}
       <div className={`${activeTab === 'POSITION' ? 'lg:flex-[4] min-h-[220px]' : 'lg:flex-1 lg:min-h-0'} flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg lg:overflow-hidden`}>
         <div className="flex-1 lg:overflow-auto p-3">
+          {activeTab === 'POSITION' && openTrades.length > 1 && (
+            <div className="lg:hidden flex flex-wrap items-center gap-1 mb-2.5 pb-2 border-b border-[#151d2c]">
+              <span className="text-[10px] text-[#7d8590] mr-1">Slotlar:</span>
+              {openTrades.map((t, idx) => (
+                <button
+                  key={`m-slot-${t.id}`}
+                  type="button"
+                  onClick={() => setSelectedOpenTradeId(t.id)}
+                  className={`px-2 py-1 rounded text-[11px] font-mono ${
+                    activeOpenTrade?.id === t.id
+                      ? 'bg-[#2962ff] text-white font-bold'
+                      : 'bg-[#0e1420] text-[#7d8590]'
+                  }`}
+                >
+                  #{idx + 1} {t.symbol} {t.side}
+                </button>
+              ))}
+            </div>
+          )}
           {activeTab === 'POSITION' && (
             activeOpenTrade ? (
               <div className="space-y-2.5 font-mono">

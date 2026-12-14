@@ -652,6 +652,18 @@ export class RegimeChampionManager {
       };
     });
 
+    const recentPromotions = this.deps.regimeRepo.listPromotions(undefined, 10).map((p) => ({
+      id: p.id,
+      regimeId: p.regime_id,
+      fromVariantId: p.from_variant_id,
+      toVariantId: p.to_variant_id,
+      candidatePf: p.candidate_pf,
+      baselinePf: p.baseline_pf,
+      candidateMdd: p.candidate_mdd,
+      tradesCount: p.trades_count,
+      promotedAt: p.promoted_at,
+    }));
+
     return {
       activeYol: this.activeYol,
       pendingYol: this.pendingSwitchYol ?? det.pendingYol,
@@ -660,6 +672,7 @@ export class RegimeChampionManager {
       requiredBars: det.requiredBars,
       indicators: det.indicators,
       regimes,
+      recentPromotions,
       updatedAt: Date.now(),
     };
   }

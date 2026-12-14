@@ -236,6 +236,18 @@ export interface RegimeSummary {
   netPnlUsd: number;
 }
 
+export interface RegimePromotionEvent {
+  id: number;
+  regimeId: YolRegimeId;
+  fromVariantId: string;
+  toVariantId: string;
+  candidatePf: number;
+  baselinePf: number;
+  candidateMdd: number;
+  tradesCount: number;
+  promotedAt: number;
+}
+
 export interface RegimeStatusResponse {
   activeYol: YolRegimeId;
   pendingYol: YolRegimeId | null;
@@ -249,6 +261,7 @@ export interface RegimeStatusResponse {
     yzPercentile: number | null;
   };
   regimes: RegimeSummary[];
+  recentPromotions?: RegimePromotionEvent[];
   updatedAt: number;
 }
 

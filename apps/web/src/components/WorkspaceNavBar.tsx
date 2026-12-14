@@ -181,15 +181,19 @@ export const WorkspaceNavBar: React.FC = () => {
           const activeMeta = YOL_META[regimeStatus.activeYol];
           const pendingMeta = regimeStatus.pendingYol ? YOL_META[regimeStatus.pendingYol] : null;
           const isPinned = Boolean(regimeStatus.pinnedYol);
+          const activeRegimeSummary = regimeStatus.regimes?.find((r) => r.regimeId === regimeStatus.activeYol);
+          const shortChamp = activeRegimeSummary?.championName
+            ? activeRegimeSummary.championName.replace(/\s*\(.*?\)\s*/g, '').trim()
+            : '';
           return (
             <button
               type="button"
               data-testid="workspace-pill-regime"
               onClick={() => handleSelectView('SHADOW_ARENA')}
               className={`flex items-center gap-1.5 px-2 py-0.5 rounded border font-semibold whitespace-nowrap tabular-nums transition-colors ${activeMeta.tone}`}
-              title={`Aktiv rejim: ${activeMeta.label}${pendingMeta ? ` → Gözləyir: ${pendingMeta.label} (${regimeStatus.consecutiveBars}/${regimeStatus.requiredBars})` : ''}${isPinned ? ' (Sabitlənib)' : ''}`}
+              title={`Aktiv rejim: ${activeMeta.label}${shortChamp ? ` · Çempion: ${activeRegimeSummary?.championName}` : ''}${pendingMeta ? ` → Gözləyir: ${pendingMeta.label} (${regimeStatus.consecutiveBars}/${regimeStatus.requiredBars})` : ''}${isPinned ? ' (Sabitlənib)' : ''}`}
             >
-              <span>{activeMeta.label}</span>
+              <span>{activeMeta.label}{shortChamp ? ` · ${shortChamp}` : ''}</span>
               {pendingMeta && (
                 <span
                   data-testid="workspace-pill-regime-pending"

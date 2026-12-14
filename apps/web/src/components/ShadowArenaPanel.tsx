@@ -500,6 +500,25 @@ export const ShadowArenaPanel: React.FC = () => {
           })}
         </div>
 
+        {/* Champion Promotion / Demotion History */}
+        <div className="flex items-center gap-2 text-[10px] text-[#7d8590] pt-1 border-t border-[#151d2c]/70 overflow-x-auto whitespace-nowrap">
+          <span className="font-semibold text-[#e6edf3] flex-shrink-0">Çempion Dəyişmə Tarixçəsi:</span>
+          {regimeStatus?.recentPromotions && regimeStatus.recentPromotions.length > 0 ? (
+            regimeStatus.recentPromotions.slice(0, 4).map((p) => (
+              <span
+                key={p.id}
+                className="px-1.5 py-0.5 rounded bg-[#0e1420] border border-[#151d2c] text-[#e6edf3] tabular-nums flex-shrink-0"
+              >
+                {formatTimeFull(p.promotedAt)} · {p.regimeId.replace('YOL_', 'Yol ').replace(/_[A-Z]+$/, '')}:{' '}
+                <span className="text-[#7d8590]">{p.fromVariantId}</span> →{' '}
+                <span className="text-[#0ecb81] font-semibold">{p.toVariantId}</span> (PF {p.candidatePf.toFixed(2)}, {p.tradesCount} tr)
+              </span>
+            ))
+          ) : (
+            <span>Hələ avtomatik dəyişmə olmayıb (min 15 əməliyyat + üstün PF/PnL gözlənilir)</span>
+          )}
+        </div>
+
         {/* Collapsible Leaderboard Drawer */}
         {isLeaderboardOpen && (
           <div className="overflow-x-auto pt-1 border-t border-[#151d2c]">

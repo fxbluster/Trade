@@ -91,6 +91,16 @@ export const App: React.FC = () => {
       });
   };
 
+  // On mobile (< 1024px), default straight into Fon Hesabı ($5K) instead of TRADING/QUANT
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      const current = useUiStore.getState().activeWorkspaceView;
+      if (current === 'TRADING' || current === 'QUANT') {
+        useUiStore.getState().setActiveWorkspaceView('PROPFIRM');
+      }
+    }
+  }, []);
+
   // Initialize REST and WebSocket Connections
   useEffect(() => {
     const unsubscribePinRequired = onPinRequired(() => {
@@ -322,14 +332,14 @@ export const App: React.FC = () => {
           )}
         </section>
 
-        {/* Right Rail: Pinned Flight Deck Header, Switcher between Order Form and Telemetry (hidden on SHADOW_ARENA where right side hosts 4-Yol + Variants) */}
+        {/* Right Rail: Pinned Flight Deck Header, Switcher between Order Form and Telemetry (desktop only; hidden on mobile and SHADOW_ARENA) */}
         {activeWorkspaceView !== 'SHADOW_ARENA' && (
         <aside
           className={`${
             rightRailTab === 'TELEMETRY'
               ? 'w-full lg:w-auto lg:flex-[4] lg:min-w-[380px] lg:max-w-[500px]'
               : 'w-full lg:w-auto lg:flex-[3] lg:min-w-[340px] lg:max-w-[420px]'
-          } ${activeWorkspaceView === 'PROPFIRM' ? 'hidden lg:flex' : 'flex'} flex-col lg:h-full gap-2 lg:overflow-hidden transition-all duration-200`}
+          } hidden lg:flex flex-col lg:h-full gap-2 lg:overflow-hidden transition-all duration-200`}
         >
           {/* Pinned Executive Flight Deck (Static, Never Scrolls) */}
           <div className="flex-shrink-0">

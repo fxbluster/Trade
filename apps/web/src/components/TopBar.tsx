@@ -134,7 +134,7 @@ export const TopBar: React.FC = () => {
   };
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-y-1.5 px-2.5 py-1.5 lg:px-4 lg:py-2 bg-[#080c14] border-b border-[#151d2c] font-mono select-none text-xs">
+    <header className="hidden lg:flex flex-wrap items-center justify-between gap-y-1.5 px-2.5 py-1.5 lg:px-4 lg:py-2 bg-[#080c14] border-b border-[#151d2c] font-mono select-none text-xs">
       {/* Left: Brand & Symbol Selector */}
       <div className="flex items-center space-x-3">
         {/* Brand */}

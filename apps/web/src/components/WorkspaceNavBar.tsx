@@ -43,10 +43,11 @@ function getQuantBadgeTone(action: string | undefined): string {
   }
 }
 
-function getTabButtonClass(isActive: boolean): string {
+function getTabButtonClass(isActive: boolean, hiddenOnMobile = false): string {
+  const display = hiddenOnMobile ? 'hidden lg:flex' : 'flex';
   return isActive
-    ? 'flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#2962ff]/50 bg-[#151d2c] text-[#e6edf3] font-bold whitespace-nowrap transition-colors'
-    : 'flex items-center gap-1.5 px-2.5 py-1 rounded border border-transparent bg-transparent text-[#7d8590] hover:text-[#e6edf3] hover:bg-[#151d2c]/60 whitespace-nowrap transition-colors';
+    ? `${display} items-center gap-1.5 px-2.5 py-1 rounded border border-[#2962ff]/50 bg-[#151d2c] text-[#e6edf3] font-bold whitespace-nowrap transition-colors`
+    : `${display} items-center gap-1.5 px-2.5 py-1 rounded border border-transparent bg-transparent text-[#7d8590] hover:text-[#e6edf3] hover:bg-[#151d2c]/60 whitespace-nowrap transition-colors`;
 }
 
 export const WorkspaceNavBar: React.FC = () => {
@@ -101,14 +102,14 @@ export const WorkspaceNavBar: React.FC = () => {
       aria-label="Workspace Navigation"
       className="h-auto lg:h-9 min-h-[36px] flex-shrink-0 px-2.5 lg:px-3 py-1.5 lg:py-1 bg-[#080c14] border-b border-[#151d2c] font-mono text-xs flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 select-none"
     >
-      {/* Left: 3 Instant-Switch Workspace Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Left: 3 Instant-Switch Workspace Tabs (Mobile shows only Fon Hesabı + Kölgə Yarışı) */}
+      <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
         <button
           type="button"
           data-testid="workspace-tab-TRADING"
           aria-pressed={activeWorkspaceView === 'TRADING'}
           onClick={() => handleSelectView('TRADING')}
-          className={getTabButtonClass(activeWorkspaceView === 'TRADING')}
+          className={getTabButtonClass(activeWorkspaceView === 'TRADING', true)}
         >
           <BarChart2 className="w-3.5 h-3.5 text-[#0ecb81] flex-shrink-0" />
           <span>Ticarət</span>
@@ -127,7 +128,7 @@ export const WorkspaceNavBar: React.FC = () => {
           data-testid="workspace-tab-PROPFIRM"
           aria-pressed={activeWorkspaceView === 'PROPFIRM'}
           onClick={() => handleSelectView('PROPFIRM')}
-          className={getTabButtonClass(activeWorkspaceView === 'PROPFIRM')}
+          className={`${getTabButtonClass(activeWorkspaceView === 'PROPFIRM')} flex-1 justify-center lg:flex-initial`}
         >
           <Trophy className="w-3.5 h-3.5 text-[#f0b90b] flex-shrink-0" />
           <span>Fon Hesabı ({shortSizeLabel})</span>
@@ -150,7 +151,7 @@ export const WorkspaceNavBar: React.FC = () => {
           data-testid="workspace-tab-QUANT"
           aria-pressed={activeWorkspaceView === 'QUANT'}
           onClick={() => handleSelectView('QUANT')}
-          className={getTabButtonClass(activeWorkspaceView === 'QUANT')}
+          className={getTabButtonClass(activeWorkspaceView === 'QUANT', true)}
         >
           <Brain className="w-3.5 h-3.5 text-[#8b5cf6] flex-shrink-0" />
           <span>Kvant &amp; Loqlar</span>
@@ -168,7 +169,7 @@ export const WorkspaceNavBar: React.FC = () => {
           data-testid="workspace-tab-SHADOW_ARENA"
           aria-pressed={activeWorkspaceView === 'SHADOW_ARENA'}
           onClick={() => handleSelectView('SHADOW_ARENA')}
-          className={getTabButtonClass(activeWorkspaceView === 'SHADOW_ARENA')}
+          className={`${getTabButtonClass(activeWorkspaceView === 'SHADOW_ARENA')} flex-1 justify-center lg:flex-initial`}
         >
           <FlaskConical className="w-3.5 h-3.5 text-[#00bcd4] flex-shrink-0" />
           <span>Kölgə Yarışı</span>

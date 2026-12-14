@@ -41,10 +41,13 @@ export const YOL_LABELS: Record<YolRegimeId, string> = {
 const VALID_YOL_SET = new Set<YolRegimeId>(ALL_YOL_REGIMES);
 const SETTING_PINNED_YOL = 'pinned_yol';
 
-const PROMOTION_MIN_TRADES = 20;
+const PROMOTION_MIN_TRADES = 15;
 const PROMOTION_MIN_PF = 1.35;
 const PROMOTION_PF_MARGIN = 0.25;
 const PROMOTION_MDD_FLOOR = 150;
+const DEMOTION_CONSECUTIVE_LOSSES = 3;
+const DEMOTION_MIN_TRADES = 5;
+const DEMOTION_MIN_PF = 1.0;
 
 export function isValidYolRegimeId(value: unknown): value is YolRegimeId {
   return typeof value === 'string' && VALID_YOL_SET.has(value as YolRegimeId);
@@ -386,7 +389,114 @@ export class RegimeChampionManager {
       this.switchRegime(this.activeYol, this.pendingSwitchYol);
     }
 
-    this.evaluateAutoPromotion();
+    const demoted = this.evaluateChampionDemotion();
+    if (!demoted) {
+      this.evaluateAutoPromotion();
+    }
+  }
+
+  /**
+   * Auto-Demotion / Rollback Insurance: if a promoted champion suffers >= 3 consecutive
+   * live losses or PF < 1.0 over >= 5 live trades since promotion, roll back to the best
+   * eligible alternative or the base v27_control config.
+   */
+  public evaluateChampionDemotion(nowMs: number = Date.now()): PromotionResult | null {
+    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
+
+    const regimeId = this.activeYol;
+    const champRow = this.deps.regimeRepo.getChampion(regimeId);
+    const baseVariantId = DEFAULT_SHADOW_VARIANTS[0]!.id;
+    const currentChampionId = champRow?.champion_variant_id ?? baseVariantId;
+    if (!champRow || currentChampionId === baseVariantId) return null;
+
+    const rows = this.deps.db
+      .prepare(
+        `SELECT realized_pnl, fees_usd FROM trades
+         WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at >= ?
+         ORDER BY closed_at DESC`
+      )
+      .all(champRow.updated_at) as Array<{ realized_pnl: number; fees_usd: number }>;
+
+    if (rows.length === 0) return null;
+
+    let consecutiveLosses = 0;
+    for (const r of rows) {
+      const net = (Number(r.realized_pnl) || 0) - (Number(r.fees_usd) || 0);
+      if (net < 0) consecutiveLosses += 1;
+      else break;
+    }
+
+    let grossWin = 0;
+    let grossLoss = 0;
+    for (const r of rows) {
+      const net = (Number(r.realized_pnl) || 0) - (Number(r.fees_usd) || 0);
+      if (net > 0) grossWin += net;
+      else if (net < 0) grossLoss += Math.abs(net);
+    }
+    const livePf = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 999 : 0;
+
+    const shouldDemote =
+      consecutiveLosses >= DEMOTION_CONSECUTIVE_LOSSES ||
+      (rows.length >= DEMOTION_MIN_TRADES && livePf < DEMOTION_MIN_PF);
+    if (!shouldDemote) return null;
+
+    const leaderboard = this.deps.shadowArenaService.getLeaderboard({
+      brokerMode: 'LOCAL_PAPER',
+      liveTrades: [],
+      regimeId,
+    });
+    const fallbackCandidates = leaderboard.variants
+      .filter(
+        (v) =>
+          v.enabled &&
+          v.variantId !== currentChampionId &&
+          v.trades >= PROMOTION_MIN_TRADES &&
+          v.profitFactor >= PROMOTION_MIN_PF
+      )
+      .sort((a, b) => b.profitFactor - a.profitFactor || a.maxDrawdownUsd - b.maxDrawdownUsd);
+
+    const targetId = fallbackCandidates[0]?.variantId ?? baseVariantId;
+    const variantConfigs = this.deps.shadowArenaService.getVariantConfigs();
+    const targetConfig =
+      variantConfigs.find((c) => c.id === targetId) ??
+      DEFAULT_SHADOW_VARIANTS.find((c) => c.id === targetId) ??
+      DEFAULT_SHADOW_VARIANTS[0]!;
+    const targetPf = fallbackCandidates[0]?.profitFactor ?? 0;
+    const targetMdd = fallbackCandidates[0]?.maxDrawdownUsd ?? 0;
+
+    runTransaction(this.deps.db, () => {
+      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(targetConfig));
+      this.deps.regimeRepo.upsertChampion({
+        regime_id: regimeId,
+        champion_variant_id: targetConfig.id,
+        champion_name: targetConfig.name,
+        config_json: JSON.stringify(targetConfig),
+        initialized: 1,
+        updated_at: nowMs,
+      });
+      this.deps.regimeRepo.insertPromotion({
+        regime_id: regimeId,
+        from_variant_id: currentChampionId,
+        to_variant_id: targetConfig.id,
+        candidate_pf: targetPf,
+        baseline_pf: Number(livePf.toFixed(2)),
+        candidate_mdd: targetMdd,
+        trades_count: rows.length,
+        promoted_at: nowMs,
+      });
+    });
+
+    this.deps.onStatusChange?.(this.getStatus());
+
+    return {
+      regimeId,
+      fromVariantId: currentChampionId,
+      toVariantId: targetConfig.id,
+      candidatePf: targetPf,
+      baselinePf: Number(livePf.toFixed(2)),
+      candidateMdd: targetMdd,
+      tradesCount: rows.length,
+    };
   }
 
   /**
@@ -411,6 +521,7 @@ export class RegimeChampionManager {
     );
     const baselinePf = baselineStats?.profitFactor ?? 0;
     const baselineMdd = baselineStats?.maxDrawdownUsd ?? 0;
+    const baselineTotalNet = (baselineStats?.netPnlUsd ?? 0) + (baselineStats?.unrealizedPnlUsd ?? 0);
 
     const minPfRequired = Math.max(PROMOTION_MIN_PF, baselinePf + PROMOTION_PF_MARGIN);
     const maxMddAllowed = Math.max(baselineMdd, PROMOTION_MDD_FLOOR);
@@ -421,7 +532,8 @@ export class RegimeChampionManager {
         v.variantId !== currentChampionId &&
         v.trades >= PROMOTION_MIN_TRADES &&
         v.profitFactor >= minPfRequired &&
-        v.maxDrawdownUsd <= maxMddAllowed
+        v.maxDrawdownUsd <= maxMddAllowed &&
+        v.netPnlUsd + v.unrealizedPnlUsd > baselineTotalNet
     );
 
     if (eligible.length === 0) return null;

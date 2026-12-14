@@ -282,51 +282,49 @@ describe('RegimeChampionManager', () => {
     expect(chopSummary?.netPnlUsd).toBe(25);
   });
 
-  it('promotes only when trades >= 20, PF >= max(1.35, baselinePf + 0.25), MDD <= max(baselineMdd, 150) with deterministic tie-break', () => {
+  it('promotes only when trades >= 15, PF >= max(1.35, baselinePf + 0.25), MDD <= max(baselineMdd, 150) with deterministic tie-break', () => {
     const vBase = DEFAULT_SHADOW_VARIANTS[0]!.id; // v27_control
     const vCandA = DEFAULT_SHADOW_VARIANTS[1]!.id; // v27_anti_imp
     const vCandB = DEFAULT_SHADOW_VARIANTS[2]!.id;
 
     const baseTime = Date.now() + 1_000;
 
-    // Baseline: 20 trades, PF = 1.20 (12 wins * 10 = 120, 8 losses * -12.5 = -100)
-    for (let i = 0; i < 12; i++) {
+    // Baseline: 15 trades, PF = 1.20 (9 wins * 10 = 90, 6 losses * -12.5 = -75, net = +15)
+    for (let i = 0; i < 9; i++) {
       const tr = makeClosedShadowTrade(`b-w-${i}`, vBase, 'YOL_3_CHOP', 10, baseTime + i * 1000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 6; i++) {
       const tr = makeClosedShadowTrade(`b-l-${i}`, vBase, 'YOL_3_CHOP', -12.5, baseTime + 20_000 + i * 1000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
 
-    // Candidate A: only 19 trades (should NOT promote yet)
-    for (let i = 0; i < 15; i++) {
+    // Candidate A: only 14 trades (should NOT promote yet)
+    for (let i = 0; i < 11; i++) {
       const tr = makeClosedShadowTrade(`a-w-${i}`, vCandA, 'YOL_3_CHOP', 20, baseTime + i * 1000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       const tr = makeClosedShadowTrade(`a-l-${i}`, vCandA, 'YOL_3_CHOP', -25, baseTime + 20_000 + i * 1000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
 
     expect(manager.evaluateAutoPromotion(baseTime + 100_000)).toBeNull();
 
-    // Add 20th trade to Candidate A -> PF = 300 / 120 = 2.50, MDD = 100, net = 180
-    const trA20 = makeClosedShadowTrade('a-l-4', vCandA, 'YOL_3_CHOP', -20, baseTime + 30_000);
-    shadowTradesRepo.insertTrade(trA20.trade, trA20.regimeId);
+    // Add 15th trade to Candidate A -> PF = 220 / 88 = 2.50, MDD = 88, net = 132
+    const trA15 = makeClosedShadowTrade('a-l-3', vCandA, 'YOL_3_CHOP', -13, baseTime + 30_000);
+    shadowTradesRepo.insertTrade(trA15.trade, trA15.regimeId);
 
-    // Candidate B: 20 trades, exact same PF = 2.50 (250 / 100) and lower MDD = 50 (interleaved losses)
-    for (let i = 0; i < 16; i++) {
-      const tr = makeClosedShadowTrade(`c-w-${i}`, vCandB, 'YOL_3_CHOP', 15.625, baseTime + i * 2000);
+    // Candidate B: 15 trades, exact same PF = 2.50 (200 / 80) and lower MDD = 80
+    for (let i = 0; i < 11; i++) {
+      const tr = makeClosedShadowTrade(`c-w-${i}`, vCandB, 'YOL_3_CHOP', 200 / 11, baseTime + i * 2000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
     for (let i = 0; i < 4; i++) {
-      const tr = makeClosedShadowTrade(`c-l-${i}`, vCandB, 'YOL_3_CHOP', -25, baseTime + i * 2000 + 1000);
+      const tr = makeClosedShadowTrade(`c-l-${i}`, vCandB, 'YOL_3_CHOP', -20, baseTime + i * 2000 + 1000);
       shadowTradesRepo.insertTrade(tr.trade, tr.regimeId);
     }
 
-    // Interleave losses for A vs B: A had 4*25=100 consecutive MDD, B had 4*25=100 too unless we make B's losses separated.
-    // Actually both have 4 consecutive losses at the end -> MDD=100 for B vs 120 for A! So B wins on lower MDD.
     const promo = manager.evaluateAutoPromotion(baseTime + 200_000);
     expect(promo).not.toBeNull();
     expect(promo!.fromVariantId).toBe(vBase);
@@ -334,6 +332,40 @@ describe('RegimeChampionManager', () => {
     expect(regimeRepo.getChampion('YOL_3_CHOP')?.champion_variant_id).toBe(vCandB);
     expect(regimeRepo.listPromotions('YOL_3_CHOP')).toHaveLength(1);
     expect(updateConfigSpy).toHaveBeenCalled();
+  });
+
+  it('demotes a promoted champion back to base v27_control after 3 consecutive live losses', () => {
+    const baseTime = Date.now() + 1_000;
+    const baseId = DEFAULT_SHADOW_VARIANTS[0]!.id;
+    const promotedCfg = DEFAULT_SHADOW_VARIANTS[1]!;
+
+    regimeRepo.upsertChampion({
+      regime_id: 'YOL_3_CHOP',
+      champion_variant_id: promotedCfg.id,
+      champion_name: promotedCfg.name,
+      config_json: JSON.stringify(promotedCfg),
+      initialized: 1,
+      updated_at: baseTime,
+    });
+
+    const insertLiveLoss = (id: string, closedAt: number) => {
+      db.prepare(
+        `INSERT INTO trades (id, symbol, side, status, entry_price, exit_price, quantity, remaining_qty, leverage, margin_usd, stop_loss, tp1, tp2, realized_pnl, fees_usd, opened_at, closed_at, broker_mode)
+         VALUES (?, 'SOLUSDT', 'BUY', 'CLOSED', 57, 56.5, 10, 0, 10, 57, 56, 58, 59, -15, 1, ?, ?, 'BYBIT_TESTNET')`
+      ).run(id, closedAt - 1000, closedAt);
+    };
+
+    insertLiveLoss('l1', baseTime + 10_000);
+    insertLiveLoss('l2', baseTime + 20_000);
+    expect(manager.evaluateChampionDemotion(baseTime + 25_000)).toBeNull();
+
+    insertLiveLoss('l3', baseTime + 30_000);
+    const demoted = manager.evaluateChampionDemotion(baseTime + 35_000);
+    expect(demoted).not.toBeNull();
+    expect(demoted!.fromVariantId).toBe(promotedCfg.id);
+    expect(demoted!.toVariantId).toBe(baseId);
+    expect(updateConfigSpy).toHaveBeenCalled();
+    expect(regimeRepo.getChampion('YOL_3_CHOP')!.champion_variant_id).toBe(baseId);
   });
 
   it('rejects overrideRegime with 409 when not flat, and respects pin/unpin', () => {

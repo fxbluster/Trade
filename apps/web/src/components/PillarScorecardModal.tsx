@@ -64,6 +64,15 @@ export const PillarScorecardModal: React.FC = () => {
     }
   }, [isPillarScorecardModalOpen, fetchScorecard]);
 
+  useEffect(() => {
+    if (!isPillarScorecardModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPillarScorecardModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPillarScorecardModalOpen, setIsPillarScorecardModalOpen]);
+
   if (!isPillarScorecardModalOpen) return null;
 
   // Build rows from API response or fall back to architectural baseline

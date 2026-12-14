@@ -32,6 +32,15 @@ export const CooldownModal: React.FC = () => {
     return () => clearInterval(interval);
   }, [risk?.cooldown_until]);
 
+  useEffect(() => {
+    if (!isCooldownModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsCooldownModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isCooldownModalOpen, setIsCooldownModalOpen]);
+
   if (!isCooldownModalOpen) return null;
 
   const minutes = Math.floor(remainingSec / 60);

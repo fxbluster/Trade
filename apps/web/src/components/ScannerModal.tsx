@@ -53,6 +53,15 @@ export const ScannerModal: React.FC = () => {
     }
   }, [isScannerModalOpen]);
 
+  useEffect(() => {
+    if (!isScannerModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsScannerModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isScannerModalOpen, setIsScannerModalOpen]);
+
   if (!isScannerModalOpen) return null;
 
   const filteredItems = items
@@ -75,17 +84,6 @@ export const ScannerModal: React.FC = () => {
       setSortAsc(false);
     }
   };
-
-  useEffect(() => {
-    if (!isScannerModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsScannerModalOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isScannerModalOpen, setIsScannerModalOpen]);
-
-  if (!isScannerModalOpen) return null;
 
   return (
     <div

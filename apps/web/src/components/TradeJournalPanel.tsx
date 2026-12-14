@@ -264,12 +264,12 @@ export const TradeJournalPanel: React.FC = () => {
           <BookOpen className="w-4 h-4 text-[#2962ff]" />
           <span className="font-bold text-[#e6edf3]">Verified Trade Journal & Quant Analytics</span>
         </div>
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <select
             aria-label="Strategiya versiyası"
             value={selectedVersion}
             onChange={(e) => setSelectedVersion(e.target.value)}
-            className="px-2.5 py-1 rounded bg-[#0d1422] border border-[#2962ff]/40 text-[#e6edf3] text-xs font-mono focus:outline-none focus:border-[#2962ff] cursor-pointer"
+            className="min-w-0 max-w-full flex-1 sm:flex-initial px-2.5 py-1 rounded bg-[#0d1422] border border-[#2962ff]/40 text-[#e6edf3] text-xs font-mono focus:outline-none focus:border-[#2962ff] cursor-pointer"
           >
             {activeCycle && (
               <option value="CYCLE_ACTIVE">
@@ -407,8 +407,193 @@ export const TradeJournalPanel: React.FC = () => {
           <span className="text-[10px] text-[#484f58] mt-1">Completed orders will be logged and audited here</span>
         </div>
       ) : (
-        <div className="overflow-x-auto overflow-y-auto max-h-[340px] custom-scrollbar flex-1">
-          <table className="w-full text-left">
+        <div className="overflow-x-auto md:overflow-y-auto md:max-h-[340px] custom-scrollbar flex-1">
+          {/* Mobile Trade Journal Cards (< md) */}
+          <div data-testid="trade-journal-mobile-cards" className="md:hidden space-y-2">
+            {(() => {
+              let milestoneIdx = selectedVersion === 'ALL' || selectedIdx < 0 ? 0 : selectedIdx;
+              let insertedShadow = !shadowStartedAt;
+              let insertedCycle = !activeCycle?.startedAt;
+              const formatShortMarker = (ms: number) => {
+                const d = new Date(ms);
+                const dd = String(d.getDate()).padStart(2, '0');
+                const mm = String(d.getMonth() + 1).padStart(2, '0');
+                const hh = String(d.getHours()).padStart(2, '0');
+                const min = String(d.getMinutes()).padStart(2, '0');
+                return `${dd}.${mm} ${hh}:${min}`;
+              };
+              const mobileItems: React.ReactNode[] = [];
+              const pushShadowCard = () => {
+                if (!shadowStartedAt) return;
+                mobileItems.push(
+                  <div
+                    key="mobile-marker-shadow"
+                    className="p-2 rounded border border-[#f0b90b]/50 bg-[#f0b90b]/10 text-[10px] space-y-0.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/25 text-[#f0b90b] font-bold border border-[#f0b90b]/50">
+                        KÖLGƏ YARIŞI
+                      </span>
+                      <span className="text-[#e6edf3] font-semibold">
+                        Başlanğıc ({formatShortMarker(shadowStartedAt)})
+                      </span>
+                    </div>
+                  </div>
+                );
+              };
+              const pushCycleCard = () => {
+                if (!activeCycle?.startedAt) return;
+                mobileItems.push(
+                  <div
+                    key={`mobile-marker-cycle-${activeCycle.cycleNumber}`}
+                    className="p-2 rounded border border-[#8b5cf6]/50 bg-[#8b5cf6]/10 text-[10px] space-y-0.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-[#8b5cf6]/25 text-[#c4b5fd] font-bold border border-[#8b5cf6]/50">
+                        DÖVRƏ #{activeCycle.cycleNumber}
+                      </span>
+                      <span className="text-[#e6edf3] font-semibold">
+                        Aktiv Fon ({formatShortMarker(activeCycle.startedAt)})
+                      </span>
+                    </div>
+                  </div>
+                );
+              };
+
+              for (const t of trades) {
+                const tradeTs = t.opened_at || t.closed_at || 0;
+                if (!insertedShadow && shadowStartedAt && shadowStartedAt >= tradeTs) {
+                  pushShadowCard();
+                  insertedShadow = true;
+                }
+                if (!insertedCycle && activeCycle?.startedAt && activeCycle.startedAt >= tradeTs) {
+                  pushCycleCard();
+                  insertedCycle = true;
+                }
+                const group: StrategyMilestone[] = [];
+                while (
+                  milestoneIdx < STRATEGY_MILESTONES.length &&
+                  STRATEGY_MILESTONES[milestoneIdx].timestampMs >= tradeTs
+                ) {
+                  group.push(STRATEGY_MILESTONES[milestoneIdx]);
+                  milestoneIdx++;
+                }
+                if (group.length > 0) {
+                  const groupKey = group.map((g) => g.version).join('-');
+                  const isExpanded = Boolean(expandedMilestoneGroups[groupKey]);
+                  const versionLabel =
+                    group.length === 1
+                      ? group[0].version
+                      : `${group[group.length - 1].version}–${group[0].version}`;
+                  const summaryLabel =
+                    group.length === 1
+                      ? `${group[0].timeLabel} · ${group[0].summary}`
+                      : `${group.length} sistem dəyişikliyi — bax`;
+                  mobileItems.push(
+                    <div
+                      key={`mobile-milestone-${groupKey}`}
+                      onClick={() =>
+                        setExpandedMilestoneGroups((prev) => ({
+                          ...prev,
+                          [groupKey]: !prev[groupKey],
+                        }))
+                      }
+                      className="p-2 rounded border border-[#2962ff]/30 bg-[#2962ff]/10 text-[10px] cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#2962ff]/25 text-[#60a5fa] font-bold border border-[#2962ff]/40 flex-shrink-0">
+                            {versionLabel}
+                          </span>
+                          <span className="text-[#e6edf3] font-semibold truncate">{summaryLabel}</span>
+                        </div>
+                        {isExpanded ? <ChevronUp className="w-3.5 h-3.5 text-[#60a5fa] flex-shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 text-[#60a5fa] flex-shrink-0" />}
+                      </div>
+                      {isExpanded && (
+                        <div className="pt-1 border-t border-[#2962ff]/20 space-y-1">
+                          {group.map((m) => (
+                            <div key={m.version} className="text-[#e6edf3]">
+                              <span className="font-bold text-[#60a5fa] mr-1">{m.version}</span>
+                              <span className="text-[#7d8590] mr-1">{m.timeLabel}</span>
+                              <span>{m.summary}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const isLong = t.side === 'BUY';
+                const isWin = t.realized_pnl >= 0;
+                const fee = t.fees_usd || 0;
+                const netPnl = (t.realized_pnl || 0) - fee;
+                const isNetWin = netPnl >= 0;
+                const priceDecimals = t.entry_price < 10 ? 4 : 2;
+                const dateStr = t.closed_at
+                  ? new Date(t.closed_at).toLocaleString('az-AZ', {
+                      timeZone: 'Asia/Baku',
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false,
+                    })
+                  : '--';
+
+                mobileItems.push(
+                  <div key={`mobile-trade-${t.id}`} className="p-2.5 rounded border border-[#151d2c] bg-[#020305] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-[#e6edf3]">{t.symbol}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isLong ? 'bg-[#0ecb81]/15 text-[#0ecb81]' : 'bg-[#f6465d]/15 text-[#f6465d]'}`}>
+                          {t.side}
+                        </span>
+                      </div>
+                      <div className={`font-bold tabular-nums font-mono text-xs ${isNetWin ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                        <span>{formatUsd(netPnl, true)}</span>
+                        {propFirmStatus?.needsTopUp && (
+                          <span className="text-[10px] font-semibold text-[#f0b90b] ml-1">
+                            ({formatUsd(netPnl * 10, true)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#7d8590] tabular-nums font-mono">
+                      <span>
+                        {t.entry_price.toFixed(priceDecimals)} → {t.exit_price ? t.exit_price.toFixed(priceDecimals) : '--'} · Qty {Number(t.quantity.toFixed(4))}
+                      </span>
+                      <span>
+                        Brüt: <span className={isWin ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>{formatUsd(t.realized_pnl, true)}</span> · Kom: <span className="text-[#f0b90b]">{`-$${fee.toFixed(2)}`}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#151d2c]/60">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[10px] text-[#7d8590] flex-shrink-0">{dateStr}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#151d2c] text-[#7d8590] truncate">
+                          {t.exit_reason || 'NORMAL'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="trade-replay-btn-mobile"
+                        onClick={() => setReplayTrade(t)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2962ff]/15 hover:bg-[#2962ff]/30 text-[#60a5fa] border border-[#2962ff]/30 text-[10px] font-semibold flex-shrink-0"
+                      >
+                        <CandlestickChart className="w-3 h-3" />
+                        <span>Bax</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+              if (!insertedShadow && selectedVersion !== 'CYCLE_ACTIVE') pushShadowCard();
+              if (!insertedCycle && selectedVersion !== 'SHADOW_WINDOW') pushCycleCard();
+              return mobileItems;
+            })()}
+          </div>
+
+          <table className="hidden md:table w-full text-left">
             <thead>
               <tr className="text-[10px] uppercase text-[#7d8590] border-b border-[#151d2c]/60">
                 <th className="py-1.5 px-2">Time</th>

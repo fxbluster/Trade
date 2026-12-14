@@ -265,7 +265,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
       {status?.needsTopUp && (
         <div
           data-testid="propfirm-topup-banner"
-          className="flex items-center justify-between gap-2 px-2 py-0.5 bg-[#f0b90b]/15 border border-[#f0b90b]/50 rounded text-[#f0b90b] text-[10px] font-bold leading-tight"
+          className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-0.5 bg-[#f0b90b]/15 border border-[#f0b90b]/50 rounded text-[#f0b90b] text-[10px] font-bold leading-tight"
         >
           <div className="flex items-center space-x-1.5 min-w-0">
             <AlertTriangle className="w-3 h-3 flex-shrink-0 text-[#f0b90b]" />
@@ -287,9 +287,9 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
 
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 pb-0.5 border-b border-[#151d2c]">
-        <div className="flex items-center space-x-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <Trophy className="w-3.5 h-3.5 text-[#f0b90b] flex-shrink-0" />
-          <span className="font-bold text-[11px] text-[#e6edf3] tracking-wide whitespace-nowrap">
+          <span className="font-bold text-[11px] text-[#e6edf3] tracking-wide">
             {status?.profileLabel ?? 'Upcomers $50K Challenge (Sadə Dildə)'}
           </span>
           <select
@@ -298,7 +298,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
             value={status?.profileId ?? 'UPCOMERS_50K'}
             disabled={isSwitchingProfile || isNewCycleDisabled}
             onChange={(e) => void handleProfileChange(e.target.value as PropFirmProfileId)}
-            className="bg-[#151d2c] text-[#e6edf3] border border-[#263248] rounded px-1.5 py-0 text-[10px] font-semibold outline-none cursor-pointer disabled:opacity-50"
+            className="bg-[#151d2c] text-[#e6edf3] border border-[#263248] rounded px-1.5 py-0.5 md:py-0 text-[10px] font-semibold outline-none cursor-pointer disabled:opacity-50 max-w-full min-w-0"
           >
             {Object.values(PROPFIRM_PRESETS).map((preset) => (
               <option key={preset.profileId} value={preset.profileId}>
@@ -353,7 +353,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
               data-testid="propfirm-new-cycle-btn"
               disabled={isNewCycleDisabled}
               onClick={handleStartNewCycle}
-              className="inline-flex items-center space-x-1 px-1.5 py-0 rounded text-[10px] font-bold bg-[#2962ff]/20 hover:bg-[#2962ff]/30 disabled:opacity-45 disabled:cursor-not-allowed text-[#e6edf3] border border-[#2962ff]/60 transition-colors whitespace-nowrap"
+              className="inline-flex items-center space-x-1 px-1.5 py-1.5 md:py-0 rounded text-[10px] font-bold bg-[#2962ff]/20 hover:bg-[#2962ff]/30 disabled:opacity-45 disabled:cursor-not-allowed text-[#e6edf3] border border-[#2962ff]/60 transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-2.5 h-2.5 text-[#2962ff]" />
               <span>{isStartingCycle ? 'Başladılır...' : 'Yeni Dövrə Başlat'}</span>
@@ -365,7 +365,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
             data-testid="propfirm-download-cert-btn"
             disabled={isDownloadingCert}
             onClick={handleDownloadCertificate}
-            className="inline-flex items-center space-x-1 px-1.5 py-0 rounded text-[10px] font-bold bg-[#020305] hover:bg-[#151d2c] disabled:opacity-45 disabled:cursor-not-allowed text-[#e6edf3] border border-[#151d2c] transition-colors whitespace-nowrap"
+            className="inline-flex items-center space-x-1 px-1.5 py-1.5 md:py-0 rounded text-[10px] font-bold bg-[#020305] hover:bg-[#151d2c] disabled:opacity-45 disabled:cursor-not-allowed text-[#e6edf3] border border-[#151d2c] transition-colors whitespace-nowrap"
           >
             <Download className="w-2.5 h-2.5 text-[#0ecb81]" />
             <span>{isDownloadingCert ? 'Yüklənir...' : 'Sertifikatı Yüklə (.md)'}</span>
@@ -375,7 +375,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
             type="button"
             data-testid="propfirm-history-toggle"
             onClick={() => setIsHistoryOpen((prev) => !prev)}
-            className="inline-flex items-center space-x-1 px-1.5 py-0 rounded text-[10px] font-bold bg-[#020305] hover:bg-[#151d2c] text-[#e6edf3] border border-[#151d2c] transition-colors whitespace-nowrap"
+            className="inline-flex items-center space-x-1 px-1.5 py-1.5 md:py-0 rounded text-[10px] font-bold bg-[#020305] hover:bg-[#151d2c] text-[#e6edf3] border border-[#151d2c] transition-colors whitespace-nowrap"
           >
             <span>Açılan Tarixçə Cədvəli</span>
             {isHistoryOpen ? (
@@ -433,7 +433,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
           data-testid="propfirm-target-progress"
           className="lg:col-span-4 flex flex-col justify-center px-2 py-1 rounded bg-[#020305] border border-[#151d2c] space-y-0.5"
         >
-          <div className="flex items-center justify-between gap-2 text-[10px] text-[#e6edf3] whitespace-nowrap tabular-nums leading-tight">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-[#e6edf3] tabular-nums leading-tight">
             <span className="inline-flex items-center gap-1">
               <Target className="w-3 h-3 text-[#0ecb81] flex-shrink-0" />
               <span>Hədəf: {formatUsd(profitTargetUsd, true)}</span>
@@ -442,7 +442,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
               Qalan: {formatUsd(targetRemainingUsd)}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2 text-[10px] text-[#7d8590] whitespace-nowrap tabular-nums leading-tight">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-[#7d8590] tabular-nums leading-tight">
             <span>
               Cari: <span className="font-bold text-[#e6edf3]">{formatUsd(netPnlUsd, true)}</span>
             </span>
@@ -466,7 +466,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
         <div className="lg:col-span-5 flex flex-col justify-center px-2 py-1 rounded bg-[#020305] border border-[#151d2c] space-y-1 tabular-nums">
           {/* Daily Buffer */}
           <div data-testid="propfirm-daily-buffer" className="space-y-0.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] tabular-nums leading-tight">
               <span className="text-[#e6edf3]">Gündəlik Zərər Həddi: {formatUsd(dailyLossLimitUsd)}</span>
               <span
                 className={`font-bold flex-shrink-0 ${
@@ -480,7 +480,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
                 {isDailyHalt ? 'HALT' : `${dailyBufferPct.toFixed(1)}% Təhlükəsiz`}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums leading-tight">
               <span className="text-[#e6edf3] flex-shrink-0">
                 Qalan Haqq: {formatUsd(dailyBufferRemainingUsd)}
               </span>
@@ -501,7 +501,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
 
           {/* Trailing Buffer */}
           <div data-testid="propfirm-trailing-buffer" className="space-y-0.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] tabular-nums leading-tight">
               <span className="inline-flex items-center gap-1 text-[#e6edf3]">
                 <ShieldCheck className="w-3 h-3 text-[#0ecb81] flex-shrink-0" />
                 <span>Maksimum Geriləmə Həddi: {formatUsd(maxDrawdownLimitUsd)}</span>
@@ -518,7 +518,7 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
                 {trailingStatusLabel}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2 text-[10px] whitespace-nowrap tabular-nums leading-tight">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums leading-tight">
               <span className="text-[#e6edf3] flex-shrink-0">
                 Qalan Haqq: {formatUsd(trailingBufferRemainingUsd)}
               </span>
@@ -539,13 +539,51 @@ export const PropFirmChallengeHUD: React.FC<PropFirmChallengeHUDProps> = ({
         </div>
       </div>
 
-      {/* Expandable Cycle History Table */}
+      {/* Expandable Cycle History Table & Mobile Cards */}
       {isHistoryOpen && (
         <div
           data-testid="propfirm-history-table"
           className="bg-[#020305] border border-[#151d2c] rounded overflow-hidden"
         >
-          <div className="max-h-36 overflow-y-auto">
+          {/* Mobile Cycle Cards (< md) */}
+          <div data-testid="propfirm-history-mobile-cards" className="md:hidden divide-y divide-[#151d2c]/60">
+            {historyRows.length === 0 ? (
+              <div className="py-2.5 px-2.5 text-center text-[#7d8590] text-[11px]">
+                Hələ dövrə tarixçəsi yoxdur.
+              </div>
+            ) : (
+              historyRows.map((row) => {
+                const statusMeta = getCycleStatusMeta(row.status);
+                const pnlColor =
+                  row.netPnlUsd > 0.005
+                    ? 'text-[#0ecb81]'
+                    : row.netPnlUsd < -0.005
+                      ? 'text-[#f6465d]'
+                      : 'text-[#7d8590]';
+
+                return (
+                  <div key={row.id} className="p-2 space-y-1 text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#e6edf3]">Dövrə #{row.cycleNumber}</span>
+                        <span className={`font-bold ${pnlColor}`}>{formatUsd(row.netPnlUsd, true)}</span>
+                      </div>
+                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border ${statusMeta.className}`}>
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
+                      <span>Max DD: <span className="text-[#e6edf3]">{formatUsd(row.maxDrawdownUsd)}</span></span>
+                      <span>{formatUtcDate(row.closedAt ?? row.startedAt)}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Cycle Table (>= md) */}
+          <div className="hidden md:block md:max-h-36 md:overflow-y-auto">
             <table className="w-full text-left border-collapse text-[11px] tabular-nums">
               <thead>
                 <tr className="border-b border-[#151d2c] text-[#7d8590] text-[10px] uppercase bg-[#080c14]">

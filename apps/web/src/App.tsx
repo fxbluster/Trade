@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#020305] text-[#e6edf3] font-sans overflow-hidden select-none">
+    <div className="flex flex-col min-h-screen lg:h-screen w-full bg-[#020305] text-[#e6edf3] font-sans lg:overflow-hidden select-none">
       {/* 1. Global Navigation TopBar */}
       <TopBar />
 
@@ -191,21 +191,21 @@ export const App: React.FC = () => {
       <WorkspaceNavBar />
 
       {/* 2. Main 70 / 30 Two-Column Cockpit Layout */}
-      <main className="flex-1 flex min-h-0 overflow-hidden p-2 gap-2">
+      <main className="flex-1 flex flex-col lg:flex-row min-h-0 lg:overflow-hidden p-2 gap-2">
         {/* Left / Center Zone (70%): Active Workspace View */}
         <section
           data-testid="workspace-main-canvas"
-          className="flex-[7] flex flex-col min-w-0 h-full gap-2 overflow-hidden"
+          className="flex-[7] flex flex-col min-w-0 lg:h-full gap-2 lg:overflow-hidden"
         >
           {activeWorkspaceView === 'TRADING' && (
             <div
               data-testid="workspace-view-TRADING"
-              className="flex-1 flex flex-col min-h-0 gap-2 overflow-hidden"
+              className="flex-1 flex flex-col min-h-0 gap-2 lg:overflow-hidden"
             >
               {/* Chart Canvas Area */}
               <div
                 className={`${
-                  isBottomExpanded ? 'flex-[3] min-h-[220px]' : 'flex-[6] min-h-[280px]'
+                  isBottomExpanded ? 'h-[220px] lg:h-auto lg:flex-[3] lg:min-h-[220px]' : 'h-[280px] lg:h-auto lg:flex-[6] lg:min-h-[280px]'
                 } relative overflow-hidden transition-all duration-200`}
               >
                 <ChartCanvas className="h-full" />
@@ -215,14 +215,14 @@ export const App: React.FC = () => {
               <div
                 data-testid="cockpit-bottom-panel"
                 className={`${
-                  isBottomExpanded ? 'flex-[7] min-h-[300px] max-h-[55vh]' : 'flex-[4] min-h-[240px]'
-                } flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden transition-all duration-200`}
+                  isBottomExpanded ? 'lg:flex-[7] min-h-[300px] lg:max-h-[55vh]' : 'lg:flex-[4] min-h-[240px]'
+                } flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg lg:overflow-hidden transition-all duration-200`}
               >
                 {/* Tab Header */}
-                <div className="flex items-center space-x-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs">
+                <div className="flex items-center space-x-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs overflow-x-auto">
                   <button
                     onClick={() => setActiveBottomTab('POSITION')}
-                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap flex-shrink-0 ${
                       activeBottomTab === 'POSITION'
                         ? 'bg-[#151d2c] text-[#0ecb81] font-bold'
                         : 'text-[#7d8590] hover:text-[#e6edf3]'
@@ -237,7 +237,7 @@ export const App: React.FC = () => {
 
                   <button
                     onClick={() => setActiveBottomTab('ORDERS')}
-                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap flex-shrink-0 ${
                       activeBottomTab === 'ORDERS'
                         ? 'bg-[#151d2c] text-[#2962ff] font-bold'
                         : 'text-[#7d8590] hover:text-[#e6edf3]'
@@ -254,7 +254,7 @@ export const App: React.FC = () => {
 
                   <button
                     onClick={() => setActiveBottomTab('JOURNAL')}
-                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap flex-shrink-0 ${
                       activeBottomTab === 'JOURNAL'
                         ? 'bg-[#151d2c] text-[#e6edf3] font-bold'
                         : 'text-[#7d8590] hover:text-[#e6edf3]'
@@ -266,7 +266,7 @@ export const App: React.FC = () => {
 
                   <button
                     onClick={() => setActiveBottomTab('TELEMETRY')}
-                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors ${
+                    className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap flex-shrink-0 ${
                       activeBottomTab === 'TELEMETRY'
                         ? 'bg-[#151d2c] text-[#00bcd4] font-bold'
                         : 'text-[#7d8590] hover:text-[#e6edf3]'
@@ -291,7 +291,7 @@ export const App: React.FC = () => {
           {activeWorkspaceView === 'PROPFIRM' && (
             <div
               data-testid="workspace-view-PROPFIRM"
-              className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar"
+              className="flex-1 lg:overflow-y-auto space-y-2 lg:pr-1 custom-scrollbar"
             >
               <PropFirmChallengeHUD defaultHistoryOpen={true} />
               <div className="bg-[#080c14] border border-[#151d2c] rounded-lg p-2">
@@ -303,7 +303,7 @@ export const App: React.FC = () => {
           {activeWorkspaceView === 'QUANT' && (
             <div
               data-testid="workspace-view-QUANT"
-              className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar"
+              className="flex-1 lg:overflow-y-auto space-y-2 lg:pr-1 custom-scrollbar"
             >
               <ConfluenceHUD />
               <div className="min-h-[380px] bg-[#080c14] border border-[#151d2c] rounded-lg p-2">
@@ -315,7 +315,7 @@ export const App: React.FC = () => {
           {activeWorkspaceView === 'SHADOW_ARENA' && (
             <div
               data-testid="workspace-view-SHADOW_ARENA"
-              className="flex-1 flex flex-col min-h-0 overflow-hidden"
+              className="flex-1 flex flex-col min-h-0 lg:overflow-hidden"
             >
               <ShadowArenaPanel />
             </div>
@@ -327,9 +327,9 @@ export const App: React.FC = () => {
         <aside
           className={`${
             rightRailTab === 'TELEMETRY'
-              ? 'flex-[4] min-w-[380px] max-w-[500px]'
-              : 'flex-[3] min-w-[340px] max-w-[420px]'
-          } flex flex-col h-full gap-2 overflow-hidden transition-all duration-200`}
+              ? 'w-full lg:w-auto lg:flex-[4] lg:min-w-[380px] lg:max-w-[500px]'
+              : 'w-full lg:w-auto lg:flex-[3] lg:min-w-[340px] lg:max-w-[420px]'
+          } flex flex-col lg:h-full gap-2 lg:overflow-hidden transition-all duration-200`}
         >
           {/* Pinned Executive Flight Deck (Static, Never Scrolls) */}
           <div className="flex-shrink-0">

@@ -115,7 +115,7 @@ export const ShadowArenaPanel: React.FC = () => {
   const [selectedVariantId, setSelectedVariantId] = useState<string>('v27_2slot_anti_imp');
   const [selectedRegimeId, setSelectedRegimeId] = useState<YolRegimeId | null>(null);
   const [selectedOpenTradeId, setSelectedOpenTradeId] = useState<string | null>(null);
-  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<ShadowBottomTab>('POSITION');
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
   const [loading, setLoading] = useState(false);
@@ -335,14 +335,14 @@ export const ShadowArenaPanel: React.FC = () => {
     : 0;
 
   return (
-    <div className="flex flex-col lg:flex-row h-full min-h-0 gap-2 text-xs">
+    <div className="flex flex-col lg:flex-row lg:h-full lg:min-h-0 gap-2 text-xs">
       {/* Left Column: Compact Header + Sub-Tabs + Chart & Bottom Details */}
-      <div className="flex-1 min-w-0 flex flex-col min-h-0 gap-2">
+      <div className="flex-1 min-w-0 flex flex-col lg:min-h-0 gap-2">
         {/* 1. Compact Header with Variant Dropdown & Sub-Tabs */}
         <div className="bg-[#080c14] border border-[#151d2c] rounded-lg px-3 py-2 flex-shrink-0 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <FlaskConical className="w-4 h-4 text-[#00bcd4]" />
+          <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
+            <FlaskConical className="w-4 h-4 text-[#00bcd4] flex-shrink-0" />
             <span className="font-bold text-[#e6edf3]">Kölgə Yarışı</span>
 
             <select
@@ -351,7 +351,7 @@ export const ShadowArenaPanel: React.FC = () => {
                 setSelectedVariantId(e.target.value);
                 setSelectedOpenTradeId(null);
               }}
-              className="bg-[#0e1420] border border-[#2962ff]/50 text-[#e6edf3] rounded px-2.5 py-1 text-xs font-semibold focus:outline-none focus:border-[#2962ff]"
+              className="w-full sm:w-auto max-w-full min-w-0 bg-[#0e1420] border border-[#2962ff]/50 text-[#e6edf3] rounded px-2.5 py-1 text-xs font-semibold focus:outline-none focus:border-[#2962ff]"
             >
               {(leaderboard?.variants ?? []).map((v) => (
                 <option key={v.variantId} value={v.variantId}>
@@ -470,7 +470,7 @@ export const ShadowArenaPanel: React.FC = () => {
 
       {/* 2. Live Chart Canvas (Only visible in POSITION / Trading tab) */}
       {activeTab === 'POSITION' && (
-        <div className="flex-[6] min-h-[260px] relative overflow-hidden">
+        <div className="h-[260px] lg:h-auto lg:flex-[6] lg:min-h-[260px] relative overflow-hidden">
           <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
           {openTrades.length > 1 && (
             <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 bg-[#080c14]/95 border border-[#151d2c] rounded px-2 py-1">
@@ -495,12 +495,12 @@ export const ShadowArenaPanel: React.FC = () => {
       )}
 
       {/* 3. Active Tab Content */}
-      <div className={`${activeTab === 'POSITION' ? 'flex-[4] min-h-[220px]' : 'flex-1 min-h-0'} flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden`}>
-        <div className="flex-1 overflow-auto p-3">
+      <div className={`${activeTab === 'POSITION' ? 'lg:flex-[4] min-h-[220px]' : 'lg:flex-1 lg:min-h-0'} flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg lg:overflow-hidden`}>
+        <div className="flex-1 lg:overflow-auto p-3">
           {activeTab === 'POSITION' && (
             activeOpenTrade ? (
               <div className="space-y-2.5 font-mono">
-                <div className="flex items-center justify-between border-b border-[#151d2c] pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#151d2c] pb-2">
                   <div className="flex items-center space-x-2">
                     <span className="text-base font-bold text-[#e6edf3]">{activeOpenTrade.symbol}</span>
                     <span
@@ -598,7 +598,54 @@ export const ShadowArenaPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Mobile Closed Shadow Trades (< md) */}
+              <div data-testid="shadow-journal-mobile-cards" className="md:hidden space-y-2">
+                {closedTrades.length === 0 ? (
+                  <div className="py-4 text-center text-[#7d8590]">
+                    Hələ bağlanmış kölgə əməliyyatı yoxdur.
+                  </div>
+                ) : (
+                  closedTrades.map((t) => {
+                    const net = t.realized_pnl_usd - t.fees_usd;
+                    return (
+                      <div key={`m-shadow-trade-${t.id}`} className="p-2.5 rounded border border-[#151d2c] bg-[#0e1420] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-[#e6edf3]">{t.symbol}</span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${t.side === 'BUY' ? 'bg-[#0ecb81]/15 text-[#0ecb81]' : 'bg-[#f6465d]/15 text-[#f6465d]'}`}>
+                              {t.side}
+                            </span>
+                            <span className="text-[10px] text-[#7d8590]">Skor {t.score}</span>
+                          </div>
+                          <span className={`font-bold tabular-nums ${net >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                            {formatUsd(net, true)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#7d8590] tabular-nums">
+                          <span>{t.entry_price} → {t.exit_price ?? '—'}</span>
+                          <span>Brüt: {formatUsd(t.realized_pnl_usd, true)} · Kom: -{formatUsd(t.fees_usd)}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#151d2c]/60">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[10px] text-[#7d8590] flex-shrink-0">{formatTimeFull(t.closed_at ?? t.opened_at)}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#151d2c] text-[#e6edf3] text-[10px] truncate">{t.exit_reason ?? t.status}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplayTrade(toChartTrade(t))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2962ff]/40 bg-[#2962ff]/10 text-[#58a6ff] text-[10px] flex-shrink-0"
+                          >
+                            <CandlestickChart className="w-3 h-3" />
+                            <span>Bax</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse tabular-nums">
                   <thead>
                     <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
@@ -667,7 +714,7 @@ export const ShadowArenaPanel: React.FC = () => {
 
           {activeTab === 'UPCOMERS' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-bold text-[#e6edf3]">{challengeLabel} Simulyasiya — {selectedVariant?.name}</span>
                 <span className="font-semibold text-[#e6edf3] tabular-nums">Virtual Balans: {formatUsd(analytics.equity)}</span>
               </div>
@@ -720,7 +767,34 @@ export const ShadowArenaPanel: React.FC = () => {
                 </div>
               )}
 
-              <div className="overflow-x-auto">
+              {/* Mobile Block Logs (< md) */}
+              <div data-testid="shadow-logs-mobile-cards" className="md:hidden space-y-2">
+                {blockEvents.length === 0 ? (
+                  <div className="py-4 text-center text-[#7d8590]">
+                    Bu variant üçün hələ bloklanma loqu qeydə alınmayıb.
+                  </div>
+                ) : (
+                  blockEvents.map((ev) => (
+                    <div key={`m-log-${ev.id}`} className="p-2.5 rounded border border-[#151d2c] bg-[#0e1420] space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-[#e6edf3]">{ev.symbol}</span>
+                          <span className={`font-semibold ${ev.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>{ev.side}</span>
+                          <span className="text-[#7d8590]">Skor {ev.score}</span>
+                        </div>
+                        <span className="text-[#e6edf3] tabular-nums">{ev.price}</span>
+                      </div>
+                      <div className="text-[#f0b90b] text-[10px] break-words">{ev.gate_reason}</div>
+                      <div className="flex items-center justify-between text-[10px] text-[#7d8590]">
+                        <span>Dolu: {ev.blocking_symbols ?? '—'}</span>
+                        <span>{formatTimeFull(ev.timestamp)}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse tabular-nums">
                   <thead>
                     <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
@@ -763,7 +837,7 @@ export const ShadowArenaPanel: React.FC = () => {
       </div>
 
       {/* Right Column: 4-Yol Regime Cards + Champion History + Variants Leaderboard */}
-      <aside className="w-full lg:w-[500px] xl:w-[560px] flex-shrink-0 flex flex-col min-h-0 gap-2 bg-[#080c14] border border-[#151d2c] rounded-lg p-2.5 overflow-y-auto">
+      <aside className="w-full lg:w-[500px] xl:w-[560px] flex-shrink-0 flex flex-col lg:min-h-0 gap-2 bg-[#080c14] border border-[#151d2c] rounded-lg p-2.5 lg:overflow-y-auto">
         {/* 4-Yol Frozen/Active Regime Status Strip */}
         <div
           data-testid="shadow-4yol-strip"
@@ -821,7 +895,7 @@ export const ShadowArenaPanel: React.FC = () => {
                         void handlePinToggle(r.regimeId);
                       }}
                       disabled={loading}
-                      className={`p-0.5 rounded border ${
+                      className={`p-1.5 md:p-0.5 rounded border ${
                         isPinned
                           ? 'border-[#58a6ff]/60 bg-[#58a6ff]/20 text-[#58a6ff]'
                           : 'border-[#151d2c] bg-[#080c14] text-[#7d8590] hover:text-[#e6edf3]'
@@ -868,12 +942,89 @@ export const ShadowArenaPanel: React.FC = () => {
 
         {/* Variants Leaderboard */}
         {isLeaderboardOpen && (
-          <div className="flex-1 min-h-0 overflow-auto pt-1.5 border-t border-[#151d2c]">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#7d8590] mb-1.5">
+          <div className="lg:flex-1 lg:min-h-0 lg:overflow-auto pt-1.5 border-t border-[#151d2c]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7d8590] mb-1.5">
               <span className="truncate" title={selectedVariant?.description}>{selectedVariant?.description}</span>
               {leaderboard && <span className="whitespace-nowrap flex-shrink-0">Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
             </div>
-            <table className="w-full text-left border-collapse tabular-nums text-[11px]">
+
+            {/* Mobile Variants Cards (< md) */}
+            <div data-testid="shadow-leaderboard-mobile-cards" className="md:hidden space-y-1.5">
+              {baseline && (
+                <div className="p-2 rounded border border-[#151d2c] bg-[#0e1420]/80 space-y-1 text-[11px] tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-bold text-[#f0b90b] truncate">{baseline.label}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-[#0ecb81]/15 text-[#0ecb81] text-[9px] font-bold flex-shrink-0">CANLI</span>
+                    </div>
+                    <span className={`font-bold flex-shrink-0 ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                      {formatUsd(baseline.netPnlUsd, true)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#7d8590]">
+                    <span>{baseline.trades} əm ({baseline.wins}/{baseline.losses}) · WR {baseline.winRate.toFixed(0)}% · PF {baseline.profitFactor.toFixed(2)}</span>
+                    <span>DD <span className="text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</span> · Açıq {baseline.openCount}</span>
+                  </div>
+                </div>
+              )}
+              {(leaderboard?.variants ?? []).map((v) => {
+                const isSelected = v.variantId === selectedVariant?.variantId;
+                return (
+                  <div
+                    key={`m-var-${v.variantId}`}
+                    onClick={() => {
+                      setSelectedVariantId(v.variantId);
+                      setSelectedOpenTradeId(null);
+                    }}
+                    className={`p-2 rounded border cursor-pointer space-y-1 text-[11px] tabular-nums ${
+                      isSelected ? 'border-[#2962ff] bg-[#2962ff]/15' : 'border-[#151d2c] bg-[#0e1420]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-semibold text-[#e6edf3] truncate">{v.name}</span>
+                        {isSelected && (
+                          <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>
+                        )}
+                        <span className={`text-[9px] font-bold flex-shrink-0 ${!v.enabled ? 'text-[#7d8590]' : v.cooldownActive ? 'text-[#f0b90b]' : 'text-[#0ecb81]'}`}>
+                          {!v.enabled ? 'DAYANDI' : v.cooldownActive ? 'CD' : 'AKTİV'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <span className={`font-bold ${v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                          {formatUsd(v.netPnlUsd, true)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggle(v.variantId, !v.enabled);
+                          }}
+                          disabled={loading}
+                          title={v.enabled ? 'Dayandır' : 'Aktiv et'}
+                          className="inline-flex items-center justify-center px-2 py-1.5 rounded border border-[#151d2c] bg-[#080c14] text-[#e6edf3]"
+                        >
+                          {v.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#7d8590]">
+                      <span>{v.trades} əm ({v.wins}/{v.losses}) · WR {v.winRate.toFixed(0)}% · PF {v.profitFactor.toFixed(2)}</span>
+                      <span>
+                        DD <span className="text-[#f6465d]">-{formatUsd(v.maxDrawdownUsd)}</span> · Açıq {v.openCount}
+                        {v.openCount > 0 && (
+                          <span className={`ml-1 ${v.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                            ({formatUsd(v.unrealizedPnlUsd, true)})
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <table className="hidden md:table w-full text-left border-collapse tabular-nums text-[11px]">
               <thead>
                 <tr className="border-b border-[#151d2c] text-[#7d8590]">
                   <th className="py-1 px-1.5">Variant</th>

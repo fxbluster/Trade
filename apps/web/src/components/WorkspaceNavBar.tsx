@@ -99,10 +99,10 @@ export const WorkspaceNavBar: React.FC = () => {
     <nav
       data-testid="workspace-nav-bar"
       aria-label="Workspace Navigation"
-      className="h-9 min-h-[36px] flex-shrink-0 px-3 py-1 bg-[#080c14] border-b border-[#151d2c] font-mono text-xs flex items-center justify-between gap-2 overflow-hidden select-none"
+      className="h-auto lg:h-9 min-h-[36px] flex-shrink-0 px-2.5 lg:px-3 py-1.5 lg:py-1 bg-[#080c14] border-b border-[#151d2c] font-mono text-xs flex items-center justify-between gap-2 overflow-x-auto select-none"
     >
       {/* Left: 3 Instant-Switch Workspace Tabs */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 flex-shrink-0">
         <button
           type="button"
           data-testid="workspace-tab-TRADING"
@@ -176,7 +176,7 @@ export const WorkspaceNavBar: React.FC = () => {
       </div>
 
       {/* Right: Clickable 1-Line Live Telemetry Status Pills */}
-      <div className="flex items-center gap-1.5 flex-shrink-0">
+      <div className="hidden md:flex items-center gap-1.5 flex-shrink-0">
         {regimeStatus && (() => {
           const activeMeta = YOL_META[regimeStatus.activeYol];
           const pendingMeta = regimeStatus.pendingYol ? YOL_META[regimeStatus.pendingYol] : null;

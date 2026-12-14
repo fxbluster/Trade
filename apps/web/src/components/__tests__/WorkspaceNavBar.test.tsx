@@ -403,4 +403,16 @@ describe('WorkspaceNavBar', () => {
     expect(topUpLink?.getAttribute('target')).toBe('_blank');
     expect(topUpLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
+
+  it('uses overflow-x-auto without overflow-hidden on mobile and hides right telemetry pills below md', () => {
+    renderNavBar();
+    const nav = container.querySelector('[data-testid="workspace-nav-bar"]');
+    expect(nav).not.toBeNull();
+    expect(nav?.className).toContain('overflow-x-auto');
+    expect(nav?.className).not.toContain('overflow-hidden');
+    expect(nav?.className).not.toContain('no-scrollbar');
+
+    const rightStrip = nav?.lastElementChild as HTMLElement | null;
+    expect(rightStrip?.className).toContain('hidden md:flex');
+  });
 });

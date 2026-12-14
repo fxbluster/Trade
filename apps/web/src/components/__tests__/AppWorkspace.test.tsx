@@ -197,13 +197,94 @@ describe('App 3-View Multi-Workspace Layout', () => {
       uptimeSec: 60,
     } as any);
     vi.spyOn(apiClient, 'getJournal').mockResolvedValue({
-      winRate: 60,
-      profitFactor: 1.8,
-      maxDrawdown: 0.02,
-      kellyCriterion: 0.15,
-      totalTrades: 5,
-      trades: [],
+      winRate: 100,
+      profitFactor: 2.5,
+      maxDrawdown: 0,
+      kellyCriterion: 0.25,
+      totalTrades: 1,
+      trades: [
+        {
+          id: 'journal-trade-1',
+          symbol: 'ETHUSDT',
+          broker_mode: 'BYBIT_TESTNET',
+          side: 'SELL',
+          status: 'CLOSED',
+          entry_price: 1483.48,
+          exit_price: 1471.39,
+          quantity: 1.38,
+          remaining_qty: 0,
+          leverage: 10,
+          margin_usd: 204,
+          stop_loss: 1500,
+          tp1: 1470,
+          tp2: 1450,
+          be_price: null,
+          is_breakeven: 0,
+          client_order_id: null,
+          client_sl_id: null,
+          client_tp1_id: null,
+          client_tp2_id: null,
+          entry_order_id: null,
+          sl_algo_id: null,
+          tp1_algo_id: null,
+          tp2_algo_id: null,
+          realized_pnl: 16.68,
+          fees_usd: 1.42,
+          exit_reason: 'STALE_RECOVERY_EXIT',
+          opened_at: Date.UTC(2026, 11, 14, 10, 0, 0),
+          closed_at: Date.UTC(2026, 11, 14, 12, 38, 1),
+        },
+      ],
     } as unknown as JournalSummary);
+    vi.spyOn(apiClient, 'getShadowLeaderboard').mockResolvedValue({
+      startedAt: Date.UTC(2026, 11, 13, 23, 34, 0),
+      baseline: {
+        label: 'v2.7 Live Production',
+        trades: 6,
+        wins: 5,
+        losses: 1,
+        winRate: 83.3,
+        profitFactor: 3.23,
+        maxDrawdownUsd: 18.73,
+        netPnlUsd: 41.86,
+        openCount: 0,
+      },
+      variants: [
+        {
+          variantId: 'v27_control',
+          name: 'v2.7 Control (Live Mirror)',
+          description: 'Control mirror variant',
+          enabled: true,
+          cooldownActive: false,
+          trades: 6,
+          wins: 5,
+          losses: 1,
+          winRate: 83.3,
+          profitFactor: 3.23,
+          maxDrawdownUsd: 18.73,
+          netPnlUsd: 41.86,
+          openCount: 0,
+          unrealizedPnlUsd: 0,
+          lastTradeAt: null,
+        },
+      ],
+    } as any);
+    vi.spyOn(apiClient, 'getShadowTrades').mockResolvedValue({ trades: [] } as any);
+    vi.spyOn(apiClient, 'getAuditBlocks').mockResolvedValue({ events: [] } as any);
+    vi.spyOn(apiClient, 'getRegimeStatus').mockResolvedValue({
+      activeYol: 'YOL_3_CHOP',
+      pendingYol: null,
+      pinnedYol: null,
+      consecutiveBars: 0,
+      requiredBars: 3,
+      recentPromotions: [],
+      regimes: [
+        { regimeId: 'YOL_1_BULL', initialized: false, championId: 'v27_control', championName: 'v2.7 Control', trades: 0, profitFactor: 0, netPnlUsd: 0 },
+        { regimeId: 'YOL_2_BEAR', initialized: false, championId: 'v27_control', championName: 'v2.7 Control', trades: 0, profitFactor: 0, netPnlUsd: 0 },
+        { regimeId: 'YOL_3_CHOP', initialized: true, championId: 'v27_control', championName: 'v2.7 Control', trades: 6, profitFactor: 3.23, netPnlUsd: 41.86 },
+        { regimeId: 'YOL_4_PANIC', initialized: false, championId: 'v27_control', championName: 'v2.7 Control', trades: 0, profitFactor: 0, netPnlUsd: 0 },
+      ],
+    } as any);
     vi.spyOn(apiClient, 'getDailyAudit').mockResolvedValue({
       summary: {
         total_setups: 0,
@@ -368,5 +449,53 @@ describe('App 3-View Multi-Workspace Layout', () => {
     expect(container.querySelector('[data-testid="cockpit-bottom-panel"]')).not.toBeNull();
     expect(mockCreateChart).toHaveBeenCalledTimes(2);
     expect(mockSeries.setData).toHaveBeenCalled();
+  });
+
+  it('renders mobile cards for PROPFIRM cycle history and trade journal without duplicating desktop testids', async () => {
+    root = createRoot(container);
+    flushSync(() => {
+      root!.render(React.createElement(App));
+    });
+    await flushUi();
+
+    expect(container.querySelector('[data-testid="pnl-summary-btn-mobile"]')).not.toBeNull();
+
+    const propFirmTab = container.querySelector('[data-testid="workspace-tab-PROPFIRM"]') as HTMLButtonElement;
+    flushSync(() => {
+      propFirmTab.click();
+    });
+    await flushUi();
+
+    const historyMobile = container.querySelector('[data-testid="propfirm-history-mobile-cards"]');
+    expect(historyMobile).not.toBeNull();
+    expect(historyMobile?.textContent).toContain('Dövrə #1');
+
+    const journalMobile = container.querySelector('[data-testid="trade-journal-mobile-cards"]');
+    expect(journalMobile).not.toBeNull();
+    expect(journalMobile?.textContent).toContain('ETHUSDT');
+    expect(journalMobile?.querySelector('[data-testid="trade-replay-btn-mobile"]')).not.toBeNull();
+  });
+
+  it('switches to SHADOW_ARENA without global right rail and renders 4-Yol strip and mobile leaderboard cards', async () => {
+    root = createRoot(container);
+    flushSync(() => {
+      root!.render(React.createElement(App));
+    });
+    await flushUi();
+
+    const shadowTab = container.querySelector('[data-testid="workspace-tab-SHADOW_ARENA"]') as HTMLButtonElement;
+    flushSync(() => {
+      shadowTab.click();
+    });
+    await flushUi();
+
+    expect(useUiStore.getState().activeWorkspaceView).toBe('SHADOW_ARENA');
+    expect(container.querySelector('[data-testid="workspace-view-SHADOW_ARENA"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('Autonomous Auto-Pilot');
+    expect(container.querySelector('[data-testid="shadow-4yol-strip"]')).not.toBeNull();
+
+    const leaderboardMobile = container.querySelector('[data-testid="shadow-leaderboard-mobile-cards"]');
+    expect(leaderboardMobile).not.toBeNull();
+    expect(leaderboardMobile?.textContent).toContain('v2.7 Control (Live Mirror)');
   });
 });

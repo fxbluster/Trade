@@ -134,7 +134,7 @@ export const TopBar: React.FC = () => {
   };
 
   return (
-    <header className="flex items-center justify-between px-4 py-2 bg-[#080c14] border-b border-[#151d2c] font-mono select-none text-xs">
+    <header className="flex flex-wrap items-center justify-between gap-y-1.5 px-2.5 py-1.5 lg:px-4 lg:py-2 bg-[#080c14] border-b border-[#151d2c] font-mono select-none text-xs">
       {/* Left: Brand & Symbol Selector */}
       <div className="flex items-center space-x-3">
         {/* Brand */}
@@ -231,7 +231,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Tools & System Health Status */}
-      <div className="flex items-center space-x-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         {/* Scanner Trigger */}
         <button
           onClick={() => setIsScannerModalOpen(true)}
@@ -312,7 +312,7 @@ export const TopBar: React.FC = () => {
               ? 'Drawdown Limit Hit (-2.0%)'
               : isCooldownActive
               ? 'Cooldown Active'
-              : 'Cooldown: Inactive'}
+              : <><span className="hidden sm:inline">Cooldown: </span>Inactive</>}
           </span>
         </button>
 
@@ -341,7 +341,7 @@ export const TopBar: React.FC = () => {
             value={brokerMode}
             disabled={isSwitchingBroker}
             onChange={(e) => void handleBrokerChange(e.target.value as BrokerMode)}
-            className="bg-transparent font-bold text-xs outline-none cursor-pointer"
+            className="bg-transparent font-bold text-xs outline-none cursor-pointer max-w-[140px] sm:max-w-none truncate"
           >
             <option value="BINANCE_DEMO" className="bg-[#0d131f] text-[#f0b90b]">
               BINANCE DEMO (TESTNET)
@@ -380,6 +380,47 @@ export const TopBar: React.FC = () => {
           title={isAudioMuted ? 'Unmute Audio' : 'Mute Audio'}
         >
           {isAudioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-[#0ecb81]" />}
+        </button>
+      </div>
+
+      {/* Mobile Compact Equity & Daily PnL Strip */}
+      <div className="w-full lg:hidden flex items-center justify-between gap-2 pt-1.5 border-t border-[#151d2c]/80">
+        <div className="flex items-center gap-3 min-w-0">
+          <div>
+            <span className="text-[9px] text-[#7d8590] uppercase mr-1">Equity</span>
+            <span className="font-semibold text-[#e6edf3] tabular-nums">
+              ${(account.equity || account.walletBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
+          <div>
+            <span className="text-[9px] text-[#7d8590] uppercase mr-1">Avail</span>
+            <span className="font-semibold text-[#0ecb81] tabular-nums">
+              ${(account.availableBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsPnlModalOpen(true)}
+          data-testid="pnl-summary-btn-mobile"
+          className="flex items-center gap-1 px-2 py-1 rounded border border-[#151d2c] bg-[#020305] text-[11px] font-semibold tabular-nums flex-shrink-0"
+        >
+          <DollarSign className="w-3 h-3 text-[#0ecb81]" />
+          <span
+            className={
+              (account.unrealizedPnl && account.unrealizedPnl !== 0
+                ? account.unrealizedPnl > 0
+                : (todayNetPnl ?? risk.session_net_pnl) >= 0)
+                ? 'text-[#0ecb81]'
+                : 'text-[#f6465d]'
+            }
+          >
+            {account.unrealizedPnl && account.unrealizedPnl !== 0
+              ? `${formatUsd(account.unrealizedPnl, true)} (Canlı)`
+              : todayNetPnl !== null
+                ? `${formatUsd(todayNetPnl, true)} (Bugün)`
+                : `${formatUsd(risk.session_net_pnl, true)}`}
+          </span>
         </button>
       </div>
     </header>

@@ -335,9 +335,11 @@ export const ShadowArenaPanel: React.FC = () => {
     : 0;
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
-      {/* 1. Compact Header with Variant Dropdown & Collapsible Leaderboard */}
-      <div className="bg-[#080c14] border border-[#151d2c] rounded-lg px-3 py-2 flex-shrink-0 space-y-2">
+    <div className="flex flex-col lg:flex-row h-full min-h-0 gap-2 text-xs">
+      {/* Left Column: Compact Header + Sub-Tabs + Chart & Bottom Details */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-0 gap-2">
+        {/* 1. Compact Header with Variant Dropdown & Sub-Tabs */}
+        <div className="bg-[#080c14] border border-[#151d2c] rounded-lg px-3 py-2 flex-shrink-0 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <FlaskConical className="w-4 h-4 text-[#00bcd4]" />
@@ -414,208 +416,6 @@ export const ShadowArenaPanel: React.FC = () => {
         {error && (
           <div className="px-3 py-1.5 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d]">
             {error}
-          </div>
-        )}
-
-        {/* 4-Yol Frozen/Active Regime Status Strip */}
-        <div
-          data-testid="shadow-4yol-strip"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 pt-1 border-t border-[#151d2c]"
-        >
-          {regimeSummaries.map((r) => {
-            const isActive = regimeStatus?.activeYol === r.regimeId;
-            const isPending = regimeStatus?.pendingYol === r.regimeId;
-            const isPinned = regimeStatus?.pinnedYol === r.regimeId;
-            const isViewed = viewedRegimeId === r.regimeId;
-            const statusText = isActive ? 'AKTİV' : r.initialized ? 'DONMUŞ' : 'YENİ';
-            const statusTone = isActive
-              ? 'bg-[#0ecb81]/15 text-[#0ecb81] border-[#0ecb81]/40'
-              : r.initialized
-              ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/35'
-              : 'bg-[#151d2c] text-[#7d8590] border-[#1f293d]';
-
-            return (
-              <div
-                key={r.regimeId}
-                role="button"
-                tabIndex={0}
-                data-testid={`shadow-yol-card-${r.regimeId}`}
-                onClick={() => setSelectedRegimeId(r.regimeId)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedRegimeId(r.regimeId);
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded border cursor-pointer transition-colors ${
-                  isViewed
-                    ? 'bg-[#151d2c]/90 border-[#2962ff]'
-                    : 'bg-[#0e1420]/70 border-[#151d2c] hover:border-[#2962ff]/50'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-bold text-[#e6edf3] truncate">
-                    {YOL_LABELS[r.regimeId]}
-                  </span>
-                  <div className="flex items-center gap-1 flex-shrink-0">
-                    {isPending && (
-                      <span className="px-1 py-0.5 rounded bg-[#f0b90b]/15 text-[#f0b90b] text-[10px] font-bold leading-none">
-                        GÖZLƏYİR {regimeStatus?.consecutiveBars}/{regimeStatus?.requiredBars}
-                      </span>
-                    )}
-                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold leading-none ${statusTone}`}>
-                      {statusText}
-                    </span>
-                    <button
-                      type="button"
-                      title={isPinned ? 'Sabitləməni ləğv et (Avto rejim)' : 'Bu Yolu sabitlə'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePinToggle(r.regimeId);
-                      }}
-                      disabled={loading}
-                      className={`p-0.5 rounded border ${
-                        isPinned
-                          ? 'border-[#58a6ff]/60 bg-[#58a6ff]/20 text-[#58a6ff]'
-                          : 'border-[#151d2c] bg-[#080c14] text-[#7d8590] hover:text-[#e6edf3]'
-                      }`}
-                    >
-                      {isPinned ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#7d8590]">
-                  <span className="truncate text-[#c9d1d9]" title={r.championName}>
-                    {r.championName}
-                  </span>
-                  <span className="whitespace-nowrap">
-                    {r.trades} tr · PF {r.profitFactor.toFixed(2)} ·{' '}
-                    <span className={r.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
-                      {formatUsd(r.netPnlUsd, true)}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Champion Promotion / Demotion History */}
-        <div className="flex items-center gap-2 text-[10px] text-[#7d8590] pt-1 border-t border-[#151d2c]/70 overflow-x-auto whitespace-nowrap">
-          <span className="font-semibold text-[#e6edf3] flex-shrink-0">Çempion Dəyişmə Tarixçəsi:</span>
-          {regimeStatus?.recentPromotions && regimeStatus.recentPromotions.length > 0 ? (
-            regimeStatus.recentPromotions.slice(0, 4).map((p) => (
-              <span
-                key={p.id}
-                className="px-1.5 py-0.5 rounded bg-[#0e1420] border border-[#151d2c] text-[#e6edf3] tabular-nums flex-shrink-0"
-              >
-                {formatTimeFull(p.promotedAt)} · {p.regimeId.replace('YOL_', 'Yol ').replace(/_[A-Z]+$/, '')}:{' '}
-                <span className="text-[#7d8590]">{p.fromVariantId}</span> →{' '}
-                <span className="text-[#0ecb81] font-semibold">{p.toVariantId}</span> (PF {p.candidatePf.toFixed(2)}, {p.tradesCount} tr)
-              </span>
-            ))
-          ) : (
-            <span>Hələ avtomatik dəyişmə olmayıb (min 15 əməliyyat + üstün PF/PnL gözlənilir)</span>
-          )}
-        </div>
-
-        {/* Collapsible Leaderboard Drawer */}
-        {isLeaderboardOpen && (
-          <div className="overflow-x-auto pt-1 border-t border-[#151d2c]">
-            <div className="flex items-center justify-between text-[11px] text-[#7d8590] mb-1">
-              <span>{selectedVariant?.description}</span>
-              {leaderboard && <span>Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
-            </div>
-            <table className="w-full text-left border-collapse tabular-nums">
-              <thead>
-                <tr className="border-b border-[#151d2c] text-[#7d8590] text-[11px]">
-                  <th className="py-1 px-2">Variant</th>
-                  <th className="py-1 px-2">Status</th>
-                  <th className="py-1 px-2 text-right">Əməliyyat</th>
-                  <th className="py-1 px-2 text-right">Q / Z</th>
-                  <th className="py-1 px-2 text-right">WR</th>
-                  <th className="py-1 px-2 text-right">PF</th>
-                  <th className="py-1 px-2 text-right">Max DD</th>
-                  <th className="py-1 px-2 text-right">Xalis PnL</th>
-                  <th className="py-1 px-2 text-right">Açıq</th>
-                  <th className="py-1 px-2 text-right">İdarə</th>
-                </tr>
-              </thead>
-              <tbody>
-                {baseline && (
-                  <tr className="border-b border-[#151d2c] bg-[#0e1420]/80 font-semibold">
-                    <td className="py-1 px-2 text-[#f0b90b]">{baseline.label}</td>
-                    <td className="py-1 px-2 text-[#0ecb81]">CANLI</td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.trades}</td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.wins} / {baseline.losses}</td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.winRate.toFixed(1)}%</td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.profitFactor.toFixed(2)}</td>
-                    <td className="py-1 px-2 text-right text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</td>
-                    <td className={`py-1 px-2 text-right ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                      {formatUsd(baseline.netPnlUsd, true)}
-                    </td>
-                    <td className="py-1 px-2 text-right text-[#e6edf3]">{baseline.openCount}</td>
-                    <td className="py-1 px-2 text-right text-[#7d8590]">—</td>
-                  </tr>
-                )}
-                {(leaderboard?.variants ?? []).map((v) => {
-                  const isSelected = v.variantId === selectedVariant?.variantId;
-                  return (
-                    <tr
-                      key={v.variantId}
-                      onClick={() => {
-                        setSelectedVariantId(v.variantId);
-                        setSelectedOpenTradeId(null);
-                      }}
-                      className={`border-b border-[#151d2c] cursor-pointer ${
-                        isSelected ? 'bg-[#2962ff]/15' : 'hover:bg-[#0e1420]/60'
-                      }`}
-                    >
-                      <td className="py-1 px-2 font-semibold text-[#e6edf3]">
-                        {v.name}
-                        {isSelected && <span className="ml-1.5 text-[10px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff]">SEÇİLİ</span>}
-                      </td>
-                      <td className="py-1 px-2">
-                        {!v.enabled ? (
-                          <span className="text-[#7d8590]">DAYANDI</span>
-                        ) : v.cooldownActive ? (
-                          <span className="text-[#f0b90b]">COOLDOWN</span>
-                        ) : (
-                          <span className="text-[#0ecb81]">AKTİV</span>
-                        )}
-                      </td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.trades}</td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.wins} / {v.losses}</td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.winRate.toFixed(1)}%</td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3]">{v.profitFactor.toFixed(2)}</td>
-                      <td className="py-1 px-2 text-right text-[#f6465d]">-{formatUsd(v.maxDrawdownUsd)}</td>
-                      <td className={`py-1 px-2 text-right font-semibold ${v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                        {formatUsd(v.netPnlUsd, true)}
-                      </td>
-                      <td className="py-1 px-2 text-right text-[#e6edf3] tabular-nums whitespace-nowrap">
-                        {v.openCount}
-                        {v.openCount > 0 && (
-                          <span className={`ml-1 ${v.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                            ({formatUsd(v.unrealizedPnlUsd, true)})
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-1 px-2 text-right" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggle(v.variantId, !v.enabled)}
-                          disabled={loading}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3]"
-                        >
-                          {v.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                          <span>{v.enabled ? 'Dayandır' : 'Aktiv et'}</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
           </div>
         )}
 
@@ -960,6 +760,214 @@ export const ShadowArenaPanel: React.FC = () => {
           )}
         </div>
       </div>
+      </div>
+
+      {/* Right Column: 4-Yol Regime Cards + Champion History + Variants Leaderboard */}
+      <aside className="w-full lg:w-[500px] xl:w-[560px] flex-shrink-0 flex flex-col min-h-0 gap-2 bg-[#080c14] border border-[#151d2c] rounded-lg p-2.5 overflow-y-auto">
+        {/* 4-Yol Frozen/Active Regime Status Strip */}
+        <div
+          data-testid="shadow-4yol-strip"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 flex-shrink-0"
+        >
+          {regimeSummaries.map((r) => {
+            const isActive = regimeStatus?.activeYol === r.regimeId;
+            const isPending = regimeStatus?.pendingYol === r.regimeId;
+            const isPinned = regimeStatus?.pinnedYol === r.regimeId;
+            const isViewed = viewedRegimeId === r.regimeId;
+            const statusText = isActive ? 'AKTİV' : r.initialized ? 'DONMUŞ' : 'YENİ';
+            const statusTone = isActive
+              ? 'bg-[#0ecb81]/15 text-[#0ecb81] border-[#0ecb81]/40'
+              : r.initialized
+              ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/35'
+              : 'bg-[#151d2c] text-[#7d8590] border-[#1f293d]';
+
+            return (
+              <div
+                key={r.regimeId}
+                role="button"
+                tabIndex={0}
+                data-testid={`shadow-yol-card-${r.regimeId}`}
+                onClick={() => setSelectedRegimeId(r.regimeId)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedRegimeId(r.regimeId);
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded border cursor-pointer transition-colors ${
+                  isViewed
+                    ? 'bg-[#151d2c]/90 border-[#2962ff]'
+                    : 'bg-[#0e1420]/70 border-[#151d2c] hover:border-[#2962ff]/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-[#e6edf3] truncate">
+                    {YOL_LABELS[r.regimeId]}
+                  </span>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    {isPending && (
+                      <span className="px-1 py-0.5 rounded bg-[#f0b90b]/15 text-[#f0b90b] text-[10px] font-bold leading-none">
+                        GÖZLƏYİR {regimeStatus?.consecutiveBars}/{regimeStatus?.requiredBars}
+                      </span>
+                    )}
+                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold leading-none ${statusTone}`}>
+                      {statusText}
+                    </span>
+                    <button
+                      type="button"
+                      title={isPinned ? 'Sabitləməni ləğv et (Avto rejim)' : 'Bu Yolu sabitlə'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePinToggle(r.regimeId);
+                      }}
+                      disabled={loading}
+                      className={`p-0.5 rounded border ${
+                        isPinned
+                          ? 'border-[#58a6ff]/60 bg-[#58a6ff]/20 text-[#58a6ff]'
+                          : 'border-[#151d2c] bg-[#080c14] text-[#7d8590] hover:text-[#e6edf3]'
+                      }`}
+                    >
+                      {isPinned ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#7d8590]">
+                  <span className="truncate text-[#c9d1d9]" title={r.championName}>
+                    {r.championName}
+                  </span>
+                  <span className="whitespace-nowrap">
+                    {r.trades} tr · PF {r.profitFactor.toFixed(2)} ·{' '}
+                    <span className={r.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                      {formatUsd(r.netPnlUsd, true)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Champion Promotion / Demotion History */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#7d8590] pt-1.5 border-t border-[#151d2c]/70 flex-shrink-0">
+          <span className="font-semibold text-[#e6edf3] flex-shrink-0">Çempion Dəyişmə Tarixçəsi:</span>
+          {regimeStatus?.recentPromotions && regimeStatus.recentPromotions.length > 0 ? (
+            regimeStatus.recentPromotions.slice(0, 4).map((p) => (
+              <span
+                key={p.id}
+                className="px-1.5 py-0.5 rounded bg-[#0e1420] border border-[#151d2c] text-[#e6edf3] tabular-nums"
+              >
+                {formatTimeFull(p.promotedAt)} · {p.regimeId.replace('YOL_', 'Yol ').replace(/_[A-Z]+$/, '')}:{' '}
+                <span className="text-[#7d8590]">{p.fromVariantId}</span> →{' '}
+                <span className="text-[#0ecb81] font-semibold">{p.toVariantId}</span> (PF {p.candidatePf.toFixed(2)}, {p.tradesCount} tr)
+              </span>
+            ))
+          ) : (
+            <span>Hələ avtomatik dəyişmə olmayıb (min 15 əməliyyat + üstün PF/PnL gözlənilir)</span>
+          )}
+        </div>
+
+        {/* Variants Leaderboard */}
+        {isLeaderboardOpen && (
+          <div className="flex-1 min-h-0 overflow-auto pt-1.5 border-t border-[#151d2c]">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#7d8590] mb-1.5">
+              <span className="truncate" title={selectedVariant?.description}>{selectedVariant?.description}</span>
+              {leaderboard && <span className="whitespace-nowrap flex-shrink-0">Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
+            </div>
+            <table className="w-full text-left border-collapse tabular-nums text-[11px]">
+              <thead>
+                <tr className="border-b border-[#151d2c] text-[#7d8590]">
+                  <th className="py-1 px-1.5">Variant</th>
+                  <th className="py-1 px-1">Status</th>
+                  <th className="py-1 px-1 text-right">Əm.</th>
+                  <th className="py-1 px-1 text-right">Q/Z</th>
+                  <th className="py-1 px-1 text-right">WR</th>
+                  <th className="py-1 px-1 text-right">PF</th>
+                  <th className="py-1 px-1 text-right">DD</th>
+                  <th className="py-1 px-1 text-right">Xalis PnL</th>
+                  <th className="py-1 px-1 text-right">Açıq</th>
+                  <th className="py-1 px-1 text-right">İdarə</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baseline && (
+                  <tr className="border-b border-[#151d2c] bg-[#0e1420]/80 font-semibold">
+                    <td className="py-1 px-1.5 text-[#f0b90b] truncate max-w-[130px]" title={baseline.label}>{baseline.label}</td>
+                    <td className="py-1 px-1 text-[#0ecb81]">CANLI</td>
+                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.trades}</td>
+                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.wins}/{baseline.losses}</td>
+                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.winRate.toFixed(0)}%</td>
+                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.profitFactor.toFixed(2)}</td>
+                    <td className="py-1 px-1 text-right text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</td>
+                    <td className={`py-1 px-1 text-right ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                      {formatUsd(baseline.netPnlUsd, true)}
+                    </td>
+                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.openCount}</td>
+                    <td className="py-1 px-1 text-right text-[#7d8590]">—</td>
+                  </tr>
+                )}
+                {(leaderboard?.variants ?? []).map((v) => {
+                  const isSelected = v.variantId === selectedVariant?.variantId;
+                  return (
+                    <tr
+                      key={v.variantId}
+                      onClick={() => {
+                        setSelectedVariantId(v.variantId);
+                        setSelectedOpenTradeId(null);
+                      }}
+                      className={`border-b border-[#151d2c] cursor-pointer ${
+                        isSelected ? 'bg-[#2962ff]/15' : 'hover:bg-[#0e1420]/60'
+                      }`}
+                    >
+                      <td className="py-1 px-1.5 font-semibold text-[#e6edf3] max-w-[140px]">
+                        <div className="flex items-center gap-1 truncate" title={v.name}>
+                          <span className="truncate">{v.name}</span>
+                          {isSelected && <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>}
+                        </div>
+                      </td>
+                      <td className="py-1 px-1 whitespace-nowrap">
+                        {!v.enabled ? (
+                          <span className="text-[#7d8590]">DAYANDI</span>
+                        ) : v.cooldownActive ? (
+                          <span className="text-[#f0b90b]">CD</span>
+                        ) : (
+                          <span className="text-[#0ecb81]">AKTİV</span>
+                        )}
+                      </td>
+                      <td className="py-1 px-1 text-right text-[#e6edf3]">{v.trades}</td>
+                      <td className="py-1 px-1 text-right text-[#e6edf3]">{v.wins}/{v.losses}</td>
+                      <td className="py-1 px-1 text-right text-[#e6edf3]">{v.winRate.toFixed(0)}%</td>
+                      <td className="py-1 px-1 text-right text-[#e6edf3]">{v.profitFactor.toFixed(2)}</td>
+                      <td className="py-1 px-1 text-right text-[#f6465d]">-{formatUsd(v.maxDrawdownUsd)}</td>
+                      <td className={`py-1 px-1 text-right font-semibold ${v.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                        {formatUsd(v.netPnlUsd, true)}
+                      </td>
+                      <td className="py-1 px-1 text-right text-[#e6edf3] tabular-nums whitespace-nowrap">
+                        {v.openCount}
+                        {v.openCount > 0 && (
+                          <span className={`ml-0.5 ${v.unrealizedPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                            ({formatUsd(v.unrealizedPnlUsd, true)})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1 px-1 text-right" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggle(v.variantId, !v.enabled)}
+                          disabled={loading}
+                          title={v.enabled ? 'Dayandır' : 'Aktiv et'}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#151d2c] bg-[#0e1420] text-[#e6edf3] hover:border-[#2962ff]"
+                        >
+                          {v.enabled ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </aside>
 
       {replayTrade && (
         <TradeReplayModal trade={replayTrade} onClose={() => setReplayTrade(null)} />

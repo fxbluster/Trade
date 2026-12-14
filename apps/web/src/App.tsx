@@ -322,7 +322,8 @@ export const App: React.FC = () => {
           )}
         </section>
 
-        {/* Right Rail: Pinned Flight Deck Header, Switcher between Order Form and Telemetry */}
+        {/* Right Rail: Pinned Flight Deck Header, Switcher between Order Form and Telemetry (hidden on SHADOW_ARENA where right side hosts 4-Yol + Variants) */}
+        {activeWorkspaceView !== 'SHADOW_ARENA' && (
         <aside
           className={`${
             rightRailTab === 'TELEMETRY'
@@ -372,6 +373,7 @@ export const App: React.FC = () => {
             </div>
           )}
         </aside>
+        )}
       </main>
 
       {/* 3. Modal Overlays */}

@@ -49,11 +49,28 @@ export const PnLSummaryModal: React.FC = () => {
     }
   }, [isPnlModalOpen, symbol]);
 
+  useEffect(() => {
+    if (!isPnlModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPnlModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPnlModalOpen, setIsPnlModalOpen]);
+
   if (!isPnlModalOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150 font-mono select-none">
-      <div className="relative w-full max-w-4xl bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={() => setIsPnlModalOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 animate-in fade-in duration-150 font-mono select-none"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-4xl bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#151d2c] bg-[#020305]/80">
           <div className="flex items-center space-x-3">

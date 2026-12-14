@@ -962,7 +962,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '', overri
   return (
     <div className={`relative flex flex-col w-full h-full bg-[#080c14] border border-[#151d2c] rounded-lg overflow-hidden ${className}`}>
       {/* Floating Status Badges for Active Overlays */}
-      <div className="absolute top-12 left-4 z-10 flex flex-col space-y-1.5 pointer-events-none">
+      <div className="hidden sm:flex absolute top-12 left-4 right-4 z-10 flex-col space-y-1.5 pointer-events-none">
         {isLoadingKlines && klines.length === 0 && (
           <div className="px-2.5 py-1 bg-[#080c14]/90 border border-[#151d2c] rounded text-[11px] font-mono text-[#e6edf3] flex items-center space-x-1.5 backdrop-blur-sm">
             <span className="w-1.5 h-1.5 rounded-full bg-[#3b82f6] animate-pulse"></span>
@@ -990,14 +990,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '', overri
       </div>
 
       {/* Chart Top Header Toolbar */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[#151d2c] bg-[#080c14] z-10 select-none">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border-b border-[#151d2c] bg-[#080c14] z-10 select-none">
         <div className="flex items-center space-x-2">
           <span className="font-mono font-bold text-sm text-[#e6edf3] tracking-wide">{symbol}</span>
-          <span className="text-xs text-[#7d8590] uppercase font-mono">Perpetual Futures</span>
+          <span className="hidden sm:inline text-xs text-[#7d8590] uppercase font-mono">Perpetual Futures</span>
         </div>
 
         {/* Right Toolbar: SMC Overlay Toggle, Pine Overlay Toggle & Interval Selector */}
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           {/* Native SMC Overlay Toggle */}
           <button
             onClick={toggleShowSmcOverlay}
@@ -1044,18 +1044,18 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({ className = '', overri
               }
             }}
             title="Qrafiki ekrana tam sığdır (və ya qrafikə iki dəfə klikləyin)"
-            className="px-2 py-1 text-xs font-mono rounded bg-[#151d2c] text-[#7d8590] hover:text-[#0ecb81] border border-[#151d2c] transition-colors"
+            className="px-2 py-1 text-xs font-mono rounded bg-[#151d2c] text-[#7d8590] hover:text-[#0ecb81] border border-[#151d2c] transition-colors whitespace-nowrap"
           >
             Fit ⛶
           </button>
 
           {/* Interval Selector */}
-          <div className="flex items-center space-x-1 bg-[#020305] p-0.5 rounded border border-[#151d2c]">
+          <div className="flex items-center space-x-0.5 sm:space-x-1 bg-[#020305] p-0.5 rounded border border-[#151d2c]">
             {(['5s', '15s', '1m', '5m', '15m', '1h'] as const).map((int) => (
               <button
                 key={int}
                 onClick={() => setCandleInterval(int)}
-                className={`px-2 py-1 text-xs font-mono rounded transition-colors ${
+                className={`px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs font-mono rounded transition-colors ${
                   candleInterval === int
                     ? 'bg-[#151d2c] text-[#0ecb81] font-bold shadow-sm'
                     : 'text-[#7d8590] hover:text-[#e6edf3]'

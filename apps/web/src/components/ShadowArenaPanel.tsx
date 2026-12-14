@@ -473,7 +473,7 @@ export const ShadowArenaPanel: React.FC = () => {
         <div className="h-[260px] lg:h-auto lg:flex-[6] lg:min-h-[260px] relative overflow-hidden">
           <ChartCanvas className="h-full" overridePosition={chartOverridePosition} />
           {openTrades.length > 1 && (
-            <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 bg-[#080c14]/95 border border-[#151d2c] rounded px-2 py-1">
+            <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center gap-1 bg-[#080c14]/95 border border-[#151d2c] rounded px-2 py-1">
               <span className="text-[10px] text-[#7d8590] mr-1">Slotlar:</span>
               {openTrades.map((t, idx) => (
                 <button

@@ -152,7 +152,7 @@ export const AgentTelemetryPanel: React.FC<AgentTelemetryPanelProps> = ({ isDock
     <div className="flex flex-col h-full bg-[#080c14] border border-[#151d2c] rounded-lg p-3 font-mono text-xs select-none">
       {/* 1. Header Bar */}
       <div className="flex flex-wrap items-center justify-between pb-2 mb-2 border-b border-[#151d2c] gap-2">
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
           <Activity className="w-4 h-4 text-[#00bcd4]" />
           <span className="font-bold text-[#e6edf3]">Agent Loqları & Canlı Düşüncə Telemetriyası</span>
           <span className="px-2 py-0.5 rounded text-[10px] bg-[#00bcd4]/10 text-[#00bcd4] border border-[#00bcd4]/30 font-bold">
@@ -160,7 +160,7 @@ export const AgentTelemetryPanel: React.FC<AgentTelemetryPanelProps> = ({ isDock
           </span>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
           {/* Side Filter */}
           <div className="flex items-center bg-[#020305] border border-[#151d2c] rounded p-0.5 text-[10px]">
             <button

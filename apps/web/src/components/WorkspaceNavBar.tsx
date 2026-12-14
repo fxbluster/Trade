@@ -99,10 +99,10 @@ export const WorkspaceNavBar: React.FC = () => {
     <nav
       data-testid="workspace-nav-bar"
       aria-label="Workspace Navigation"
-      className="h-auto lg:h-9 min-h-[36px] flex-shrink-0 px-2.5 lg:px-3 py-1.5 lg:py-1 bg-[#080c14] border-b border-[#151d2c] font-mono text-xs flex items-center justify-between gap-2 overflow-x-auto select-none"
+      className="h-auto lg:h-9 min-h-[36px] flex-shrink-0 px-2.5 lg:px-3 py-1.5 lg:py-1 bg-[#080c14] border-b border-[#151d2c] font-mono text-xs flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 select-none"
     >
       {/* Left: 3 Instant-Switch Workspace Tabs */}
-      <div className="flex items-center gap-1.5 flex-shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           data-testid="workspace-tab-TRADING"

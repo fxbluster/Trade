@@ -90,32 +90,38 @@ export const PillarScorecardModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-mono select-none"
+      role="dialog"
+      aria-modal="true"
+      onClick={() => setIsPillarScorecardModalOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 font-mono select-none"
       data-testid="pillar-scorecard-modal"
     >
-      <div className="relative w-full max-w-5xl bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl p-6 text-xs flex flex-col max-h-[90vh] space-y-4">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-5xl bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl p-3 sm:p-6 text-xs flex flex-col max-h-[90vh] space-y-3 sm:space-y-4 overflow-hidden"
+      >
         {/* Header */}
-        <div className="flex items-start justify-between pb-3 border-b border-[#151d2c]">
-          <div className="flex items-center space-x-3">
-            <div className="w-8 h-8 rounded bg-[#00f2fe]/10 border border-[#00f2fe]/30 flex items-center justify-center text-[#00f2fe]">
+        <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#151d2c]">
+          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
+            <div className="w-8 h-8 rounded bg-[#00f2fe]/10 border border-[#00f2fe]/30 flex items-center justify-center text-[#00f2fe] flex-shrink-0">
               <Layers className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-sm font-bold uppercase tracking-wider text-[#e6edf3]">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#e6edf3]">
                   Bulldog Engine: Pillar Matrix Scorecard
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] bg-[#2962ff]/20 text-[#2962ff] font-bold border border-[#2962ff]/40">
                   {currentSymbol}
                 </span>
               </div>
-              <p className="text-[11px] text-[#7d8590] mt-0.5">
+              <p className="hidden sm:block text-[11px] text-[#7d8590] mt-0.5">
                 Granular Quantitative Attribution, Sub-Threshold Impulse Tracking & Empirical Matrix Calibration
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto">
             {/* Horizon Selector */}
             <div className="flex items-center space-x-1 bg-[#020305] p-1 rounded border border-[#151d2c]">
               {HORIZONS.map((h) => (

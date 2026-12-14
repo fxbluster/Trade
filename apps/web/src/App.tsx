@@ -219,7 +219,7 @@ export const App: React.FC = () => {
                 } flex flex-col bg-[#080c14] border border-[#151d2c] rounded-lg lg:overflow-hidden transition-all duration-200`}
               >
                 {/* Tab Header */}
-                <div className="flex items-center space-x-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs overflow-x-auto">
+                <div className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-[#151d2c] bg-[#020305] font-mono text-xs">
                   <button
                     onClick={() => setActiveBottomTab('POSITION')}
                     className={`flex items-center space-x-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap flex-shrink-0 ${

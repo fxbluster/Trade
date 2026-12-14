@@ -404,11 +404,11 @@ describe('WorkspaceNavBar', () => {
     expect(topUpLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
-  it('uses overflow-x-auto without overflow-hidden on mobile and hides right telemetry pills below md', () => {
+  it('wraps workspace tabs on mobile without overflow-hidden and hides right telemetry pills below md', () => {
     renderNavBar();
     const nav = container.querySelector('[data-testid="workspace-nav-bar"]');
     expect(nav).not.toBeNull();
-    expect(nav?.className).toContain('overflow-x-auto');
+    expect(nav?.className).toContain('flex-wrap');
     expect(nav?.className).not.toContain('overflow-hidden');
     expect(nav?.className).not.toContain('no-scrollbar');
 

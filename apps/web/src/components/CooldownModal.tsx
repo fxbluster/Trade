@@ -56,8 +56,16 @@ export const CooldownModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-mono select-none">
-      <div className="relative w-full max-w-md bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl p-6 text-xs space-y-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={() => setIsCooldownModalOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 font-mono select-none"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-md bg-[#080c14] border border-[#151d2c] rounded-xl shadow-2xl p-4 sm:p-6 text-xs space-y-4"
+      >
         {/* Close Button */}
         <button
           onClick={() => setIsCooldownModalOpen(false)}

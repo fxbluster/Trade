@@ -1625,17 +1625,18 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       }
 
       const deltaUsdt = Number((targetUsdt - currentUsdt).toFixed(2));
-      if (deltaUsdt < -0.01) {
-        reduceItems.push({ coin: 'USDT', amountStr: Math.abs(deltaUsdt).toFixed(2) });
-      } else if (deltaUsdt > 0.01) {
-        addItems.push({ coin: 'USDT', amountStr: deltaUsdt.toFixed(2) });
+      if (deltaUsdt <= -1) {
+        reduceItems.push({ coin: 'USDT', amountStr: String(Math.round(Math.abs(deltaUsdt))) });
+      } else if (deltaUsdt >= 1) {
+        addItems.push({ coin: 'USDT', amountStr: String(Math.round(deltaUsdt)) });
       }
 
+      const adjustResults: unknown[] = [];
       if (reduceItems.length > 0) {
-        await ctx.bybitClient.adjustDemoMoney(1, reduceItems);
+        adjustResults.push({ type: 'reduce', res: await ctx.bybitClient.adjustDemoMoney(1, reduceItems) });
       }
       if (addItems.length > 0) {
-        await ctx.bybitClient.adjustDemoMoney(0, addItems);
+        adjustResults.push({ type: 'add', res: await ctx.bybitClient.adjustDemoMoney(0, addItems) });
       }
 
       const updatedAccount = await ctx.broker.getAccount();
@@ -1645,6 +1646,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         targetUsdt,
         reduced: reduceItems,
         added: addItems,
+        adjustResults,
         account: updatedAccount,
       });
     } catch (err: unknown) {

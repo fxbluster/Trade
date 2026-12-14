@@ -652,8 +652,8 @@ export class RegimeChampionManager {
       };
     });
 
-    const recentPromotions = this.deps.regimeRepo.listPromotions(undefined, 10).map((p) => ({
-      id: p.id,
+    const recentPromotions = this.deps.regimeRepo.listPromotions(undefined, 10).map((p, idx) => ({
+      id: p.id ?? idx + 1,
       regimeId: p.regime_id,
       fromVariantId: p.from_variant_id,
       toVariantId: p.to_variant_id,

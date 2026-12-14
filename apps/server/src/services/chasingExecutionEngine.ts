@@ -94,6 +94,7 @@ export class ChasingExecutionEngine {
   private readonly tickSize: number;
   private readonly hasExplicitTickSize: boolean;
   private readonly passiveOffsetTicks: number;
+  private readonly hasExplicitPassiveOffset: boolean;
   private readonly bucket: TokenBucket;
 
   private state: ChasingOrderState | null = null;
@@ -104,11 +105,12 @@ export class ChasingExecutionEngine {
     options: ChasingEngineOptions = {}
   ) {
     this.debouncMs = options.debouncMs ?? 250;
-    this.maxAmendments = options.maxAmendments ?? 10;
-    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.maxAmendments = options.maxAmendments ?? 15;
+    this.timeoutMs = options.timeoutMs ?? 25_000;
     this.maxDeviationPct = options.maxDeviationPct ?? 0.002;
     this.hasExplicitTickSize = options.tickSize !== undefined;
     this.tickSize = options.tickSize ?? 0.01;
+    this.hasExplicitPassiveOffset = options.passiveOffsetTicks !== undefined;
     this.passiveOffsetTicks = Math.max(0, Math.round(options.passiveOffsetTicks ?? 1));
     const ratePerSec = options.maxAmendPerSec ?? 5;
     this.bucket = new TokenBucket(ratePerSec, ratePerSec);
@@ -178,12 +180,12 @@ export class ChasingExecutionEngine {
   }
 
   /**
-   * Resolves effective passive offset ticks: when spread >= 3 ticks, join BBO at 0 ticks
-   * instead of stepping behind BBO; otherwise use configured passiveOffsetTicks.
+   * Resolves effective passive offset ticks: when spread >= 2 ticks (unless passiveOffsetTicks was
+   * explicitly overridden), join BBO at 0 ticks instead of stepping behind BBO; otherwise use passiveOffsetTicks.
    */
   private resolveEffectiveOffsetTicks(bestBid: number, bestAsk: number, tickSize: number): number {
     const spreadTicks = tickSize > 0 ? Math.round((bestAsk - bestBid) / tickSize) : 0;
-    if (spreadTicks >= 3) {
+    if (!this.hasExplicitPassiveOffset && spreadTicks >= 2) {
       return 0;
     }
     return this.passiveOffsetTicks;

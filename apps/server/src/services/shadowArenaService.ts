@@ -62,12 +62,13 @@ export interface ShadowTickContext {
 
 export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
-    id: 'v27_control',
-    name: 'v2.7 Control (Live Mirror)',
-    description: '1:1 shadow mirror of live v2.7 (Protected 2-Slot, slot2>=72, threshold 70)',
+    id: 'v28_sweep_reclaim',
+    name: 'Wing 1: Sweep & Reclaim',
+    description: 'Focuses on liquidity sweep rejections + SMC (LIQ 45%, SMC 35%, CVD 20%), Protected 2-Slot',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
+    pillarWeights: { LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 },
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 2,
     requireProtectedForSlot2: true,
@@ -77,94 +78,14 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
     feeBps: 2,
   },
   {
-    id: 'v27_anti_imp',
-    name: 'v2.7 Prot + Anti-Imp',
-    description: 'Protected 2-Slot + requires score>=76 or BEARISH CVD on counter-momentum SELL',
-    enabled: true,
-    consensusThreshold: 70,
-    counterImpulseGuardPct: 0.012,
-    counterMomentumSellMinScore: 76,
-    staleRecoveryEnabled: true,
-    maxConcurrentPositions: 2,
-    requireProtectedForSlot2: true,
-    slot2MinScore: 72,
-    leverage: 10,
-    accountRiskUsd: 175,
-    feeBps: 2,
-  },
-  {
-    id: 'v27_fast_be125',
-    name: 'v2.7 Fast BE (1.25x)',
-    description: 'Protected 2-Slot + earlier BE at 1.25x ATR (min 0.22%) to lock gains & unlock Slot 2',
+    id: 'v28_fast_be_xrp',
+    name: 'Wing 2: Fast BE + XRP Strict',
+    description: 'Combines Fast BE (1.25x ATR, min 0.22%) with XRPUSDT >= 76 strict entry gate',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
     beTriggerAtrMult: 1.25,
     beMinPct: 0.0022,
-    staleRecoveryEnabled: true,
-    maxConcurrentPositions: 2,
-    requireProtectedForSlot2: true,
-    slot2MinScore: 72,
-    leverage: 10,
-    accountRiskUsd: 175,
-    feeBps: 2,
-  },
-  {
-    id: 'v27_be14_anti',
-    name: 'v2.7 Anti-Imp + BE 1.4x',
-    description: 'Protected 2-Slot + Anti-Imp SELL guard + BE at 1.4x ATR',
-    enabled: true,
-    consensusThreshold: 70,
-    counterImpulseGuardPct: 0.012,
-    counterMomentumSellMinScore: 76,
-    beTriggerAtrMult: 1.4,
-    staleRecoveryEnabled: true,
-    maxConcurrentPositions: 2,
-    requireProtectedForSlot2: true,
-    slot2MinScore: 72,
-    leverage: 10,
-    accountRiskUsd: 175,
-    feeBps: 2,
-  },
-  {
-    id: 'v27_strict_sell',
-    name: 'v2.7 Strict SELL (>=78)',
-    description: 'Protected 2-Slot + counterMomentumSellMinScore 78 to cut weak SELL SLs',
-    enabled: true,
-    consensusThreshold: 70,
-    counterImpulseGuardPct: 0.012,
-    counterMomentumSellMinScore: 78,
-    staleRecoveryEnabled: true,
-    maxConcurrentPositions: 2,
-    requireProtectedForSlot2: true,
-    slot2MinScore: 72,
-    leverage: 10,
-    accountRiskUsd: 175,
-    feeBps: 2,
-  },
-  {
-    id: 'v27_4h_decay',
-    name: 'v2.7 4h Time-Decay',
-    description: 'Protected 2-Slot + 4h Time-Decay (instead of 8h) to free capital faster',
-    enabled: true,
-    consensusThreshold: 70,
-    counterImpulseGuardPct: 0.012,
-    staleRecoveryEnabled: true,
-    timeDecayMs: 4 * 3600_000,
-    maxConcurrentPositions: 2,
-    requireProtectedForSlot2: true,
-    slot2MinScore: 72,
-    leverage: 10,
-    accountRiskUsd: 175,
-    feeBps: 2,
-  },
-  {
-    id: 'v27_no_xrp_weak',
-    name: 'v2.7 XRP Strict (>=76)',
-    description: 'Protected 2-Slot + raises XRPUSDT min score to 76 while keeping ETH/BTC/SOL at 70',
-    enabled: true,
-    consensusThreshold: 70,
-    counterImpulseGuardPct: 0.012,
     symbolMinScores: { XRPUSDT: 76 },
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 2,
@@ -175,30 +96,69 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
     feeBps: 2,
   },
   {
-    id: 'v27_high_conv_74',
-    name: 'v2.7 High Conv (>=74)',
-    description: 'Protected 2-Slot + higher 74 consensus threshold across all symbols',
+    id: 'v28_chop_scalp',
+    name: 'Wing 3: Chop Scalp (2x/3.2x)',
+    description: 'Range/chop specialist: tighter TP1 2.0x ATR, TP2 3.2x ATR, BE 1.1x ATR, 4h Time-Decay',
     enabled: true,
-    consensusThreshold: 74,
+    consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
+    slAtrMult: 1.8,
+    tp1AtrMult: 2.0,
+    tp2AtrMult: 3.2,
+    beTriggerAtrMult: 1.1,
+    beMinPct: 0.002,
     staleRecoveryEnabled: true,
+    timeDecayMs: 4 * 3600_000,
     maxConcurrentPositions: 2,
     requireProtectedForSlot2: true,
-    slot2MinScore: 75,
+    slot2MinScore: 72,
     leverage: 10,
     accountRiskUsd: 175,
     feeBps: 2,
   },
   {
-    id: 'v27_wide_tp2',
-    name: 'v2.7 Wide TP2 (5.5x)',
-    description: 'Protected 2-Slot + wider 5.5x ATR TP2 runner to capture extended ETH/BTC trends',
+    id: 'v28_trend_rider',
+    name: 'Wing 4: Trend Rider (6.5x)',
+    description: 'Trend follower: SL 2.5x ATR, TP1 3.5x (35% close), TP2 6.5x (65% runner), 12h decay',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
-    slAtrMult: 2.0,
-    tp1AtrMult: 3.0,
-    tp2AtrMult: 5.5,
+    slAtrMult: 2.5,
+    tp1AtrMult: 3.5,
+    tp2AtrMult: 6.5,
+    tp1CloseRatio: 0.35,
+    staleRecoveryEnabled: true,
+    timeDecayMs: 12 * 3600_000,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 72,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v28_sniper_78',
+    name: 'Wing 5: Sniper (>=78, 3-Vote)',
+    description: 'High-conviction 1-slot sniper requiring score >= 78 and >= 3 directional pillar votes',
+    enabled: true,
+    consensusThreshold: 78,
+    minDirectionalVotes: 3,
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 1,
+    requireProtectedForSlot2: false,
+    leverage: 10,
+    accountRiskUsd: 210,
+    feeBps: 2,
+  },
+  {
+    id: 'v28_majors_only',
+    name: 'Wing 6: Majors Only (BTC+ETH)',
+    description: 'Trades strictly BTCUSDT & ETHUSDT, skipping noisy altcoin entries',
+    enabled: true,
+    consensusThreshold: 70,
+    allowedSymbols: ['BTCUSDT', 'ETHUSDT'],
+    counterImpulseGuardPct: 0.012,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 2,
     requireProtectedForSlot2: true,
@@ -208,16 +168,69 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
     feeBps: 2,
   },
   {
-    id: 'v27_3slot_prot',
-    name: 'v2.7 Protected 3-Slot',
-    description: 'Protected 3-Slot (Slot 2>=72, Slot 3>=80 unlocked only when prior positions protected)',
+    id: 'v28_alts_strict',
+    name: 'Wing 7: Alts Strict (SOL+XRP)',
+    description: 'Trades strictly SOLUSDT & XRPUSDT with >= 74 consensus threshold',
+    enabled: true,
+    consensusThreshold: 74,
+    allowedSymbols: ['SOLUSDT', 'XRPUSDT'],
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 76,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v28_micro_pure',
+    name: 'Wing 8: Pure CVD + Funding',
+    description: 'Microstructure pure play: CVD 45%, Funding 35%, LIQ 20%, requires >= 2 directional votes',
+    enabled: true,
+    consensusThreshold: 70,
+    minDirectionalVotes: 2,
+    pillarWeights: { CVD_ABSORPTION: 45, FUNDING_ARBITRAGE: 35, LIQ_CLUSTERS: 20 },
+    counterImpulseGuardPct: 0.012,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 72,
+    leverage: 10,
+    accountRiskUsd: 175,
+    feeBps: 2,
+  },
+  {
+    id: 'v28_tight_defense',
+    name: 'Wing 9: Tight Defense',
+    description: 'Capital preservation: SL 1.6x ATR, 0.9% counter-impulse guard, BE 1.2x, $125 risk',
+    enabled: true,
+    consensusThreshold: 72,
+    counterImpulseGuardPct: 0.009,
+    slAtrMult: 1.6,
+    tp1AtrMult: 2.5,
+    tp2AtrMult: 4.0,
+    beTriggerAtrMult: 1.2,
+    beMinPct: 0.002,
+    staleRecoveryEnabled: true,
+    maxConcurrentPositions: 2,
+    requireProtectedForSlot2: true,
+    slot2MinScore: 74,
+    leverage: 10,
+    accountRiskUsd: 125,
+    feeBps: 2,
+  },
+  {
+    id: 'v28_multi_slot_3',
+    name: 'Wing 10: Active 3-Slot',
+    description: 'Protected 3-Slot (Slot 2>=70, Slot 3>=76 unlocked once prior positions protected)',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 3,
     requireProtectedForSlot2: true,
-    slot2MinScore: 72,
+    slot2MinScore: 70,
     leverage: 10,
     accountRiskUsd: 175,
     feeBps: 2,
@@ -345,6 +358,20 @@ export function evaluateShadowSignalOverrides(
     blockReason = 'COUNTER_IMPULSE_GUARD';
   }
 
+  if (!blockReason && variant.allowedSymbols && variant.allowedSymbols.length > 0) {
+    if (!variant.allowedSymbols.includes(ctx.symbol.toUpperCase())) {
+      blockReason = 'SYMBOL_NOT_ALLOWED';
+    }
+  }
+
+  if (!blockReason && variant.minDirectionalVotes && variant.minDirectionalVotes > 1) {
+    const targetBias = side === 'BUY' ? 'BULLISH' : 'BEARISH';
+    const matchingVotes = snap.pillars.filter((p) => p.bias === targetBias && p.score >= 60).length;
+    if (matchingVotes < variant.minDirectionalVotes) {
+      blockReason = 'MIN_DIRECTIONAL_VOTES';
+    }
+  }
+
   let minThreshold = variant.symbolMinScores?.[ctx.symbol.toUpperCase()] ?? variant.consensusThreshold;
   let antiImpulseBlocked = false;
   if (variant.counterMomentumSellMinScore && side === 'SELL') {
@@ -363,8 +390,8 @@ export function evaluateShadowSignalOverrides(
 }
 
 const CHASE_DEBOUNCE_MS = 250;
-const CHASE_MAX_AMENDMENTS = 10;
-const CHASE_TIMEOUT_MS = 15_000;
+const CHASE_MAX_AMENDMENTS = 15;
+const CHASE_TIMEOUT_MS = 25_000;
 const CHASE_MAX_DEVIATION_PCT = 0.002;
 
 function extractBbo(depth: ShadowTickContext['depth']): { bestBid: number; bestAsk: number } | null {
@@ -1039,7 +1066,8 @@ export class ShadowArenaService {
 
     // 4. TP1 (50% Partial Close + POST_TP1_ENTRY_LOCK +0.12% if tighter)
     if (trade.tp1_hit === 0 && (isBuy ? markPrice >= trade.tp1 : markPrice <= trade.tp1)) {
-      const halfQty = Number((trade.remaining_qty * 0.5).toFixed(4));
+      const tp1Ratio = state.config.tp1CloseRatio ?? 0.5;
+      const halfQty = Number((trade.remaining_qty * tp1Ratio).toFixed(4));
       if (halfQty > 0) {
         const grossHalf = isBuy
           ? (trade.tp1 - trade.entry_price) * halfQty

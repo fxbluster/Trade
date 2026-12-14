@@ -415,6 +415,15 @@ export class AutoPilotManager {
     if (partial.symbolMinScores !== undefined) {
       this.config.symbolMinScores = { ...partial.symbolMinScores };
     }
+    if (partial.allowedSymbols !== undefined) {
+      this.config.allowedSymbols = [...partial.allowedSymbols];
+    }
+    if (partial.minDirectionalVotes !== undefined) {
+      this.config.minDirectionalVotes = Math.max(1, Math.min(7, Math.floor(partial.minDirectionalVotes)));
+    }
+    if (partial.tp1CloseRatio !== undefined) {
+      this.config.tp1CloseRatio = Math.max(0.1, Math.min(0.9, partial.tp1CloseRatio));
+    }
 
     try {
       this.settingsRepo.set('autopilot_config', this.config);
@@ -1009,6 +1018,24 @@ export class AutoPilotManager {
     if (symMinScore !== undefined && score < symMinScore) {
       this.tryRecordGateBlock(sym, markPrice, `SYMBOL_MIN_SCORE_${sym.toUpperCase()}`);
       return;
+    }
+
+    if (this.config.allowedSymbols && this.config.allowedSymbols.length > 0) {
+      if (!this.config.allowedSymbols.includes(sym.toUpperCase())) {
+        this.tryRecordGateBlock(sym, markPrice, 'SYMBOL_NOT_ALLOWED');
+        return;
+      }
+    }
+
+    if (this.config.minDirectionalVotes && this.config.minDirectionalVotes > 1) {
+      const targetBias = side === 'BUY' ? 'BULLISH' : 'BEARISH';
+      const matchingVotes = (snapshot.pillars ?? []).filter(
+        (p) => p.bias === targetBias && p.score >= 60
+      ).length;
+      if (matchingVotes < this.config.minDirectionalVotes) {
+        this.tryRecordGateBlock(sym, markPrice, 'MIN_DIRECTIONAL_VOTES');
+        return;
+      }
     }
 
     if (this.config.counterMomentumSellMinScore !== undefined && side === 'SELL') {

@@ -261,7 +261,7 @@ describe('RegimeChampionManager', () => {
 
   it('freezes outgoing Yol and seeds uninitialized Yol at 0 trades, then restores on return', () => {
     // Seed a trade in YOL_3_CHOP
-    const t = makeClosedShadowTrade('t-chop-1', 'v27_control', 'YOL_3_CHOP', 25, 1_700_010_000);
+    const t = makeClosedShadowTrade('t-chop-1', DEFAULT_SHADOW_VARIANTS[0]!.id, 'YOL_3_CHOP', 25, 1_700_010_000);
     shadowTradesRepo.insertTrade(t.trade, t.regimeId);
 
     const res1 = manager.overrideRegime({ regimeId: 'YOL_2_BEAR', pin: false });

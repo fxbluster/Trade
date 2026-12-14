@@ -15,6 +15,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.8',
+    timestampMs: Date.parse('2026-12-14T22:36:00Z'),
+    timeLabel: '02:36',
+    summary: '10 Müstəqil Qanad (klonsuz, bazasız bərabər rəqabət) + Bybit Maker GTX BBO-join (>=2 tick) & 25s chase düzəlişi',
+  },
+  {
     version: 'v2.7',
     timestampMs: Date.parse('2026-12-13T09:25:00Z'),
     timeLabel: '13:25',

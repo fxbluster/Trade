@@ -136,6 +136,9 @@ export interface ShadowVariantConfig {
   beTriggerAtrMult?: number;
   beMinPct?: number;
   symbolMinScores?: Record<string, number>;
+  allowedSymbols?: string[];
+  minDirectionalVotes?: number;
+  tp1CloseRatio?: number;
   counterMomentumSellMinScore?: number;
   maxConcurrentPositions: number;
   requireProtectedForSlot2?: boolean;

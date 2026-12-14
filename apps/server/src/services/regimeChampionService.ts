@@ -82,6 +82,15 @@ export function mapShadowConfigToAutoPilot(
   if (config.symbolMinScores !== undefined) {
     mapped.symbolMinScores = { ...config.symbolMinScores };
   }
+  if (config.allowedSymbols !== undefined) {
+    mapped.allowedSymbols = [...config.allowedSymbols];
+  }
+  if (config.minDirectionalVotes !== undefined) {
+    mapped.minDirectionalVotes = config.minDirectionalVotes;
+  }
+  if (config.tp1CloseRatio !== undefined) {
+    mapped.tp1CloseRatio = config.tp1CloseRatio;
+  }
 
   return mapped;
 }

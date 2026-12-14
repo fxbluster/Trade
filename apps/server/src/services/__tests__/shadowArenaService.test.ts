@@ -124,9 +124,9 @@ describe('ShadowArenaService', () => {
 
     let byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v27_control')!.openCount).toBe(1);
-    expect(byId.get('v27_anti_imp')!.openCount).toBe(1);
-    expect(byId.get('v27_3slot_prot')!.openCount).toBe(1);
+    expect(byId.get('v28_fast_be_xrp')!.openCount).toBe(1);
+    expect(byId.get('v28_chop_scalp')!.openCount).toBe(1);
+    expect(byId.get('v28_multi_slot_3')!.openCount).toBe(1);
 
     // 3. Move SOLUSDT to +0.95% (100.95 >= 1.8*0.5 = 0.90) so Slot 1 becomes BE-protected
     arena.onTick({
@@ -150,9 +150,9 @@ describe('ShadowArenaService', () => {
 
     byId = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
     expect(byId.get('v26_control')!.openCount).toBe(1);
-    expect(byId.get('v27_control')!.openCount).toBe(2);
-    expect(byId.get('v27_anti_imp')!.openCount).toBe(2);
-    expect(byId.get('v27_3slot_prot')!.openCount).toBe(2);
+    expect(byId.get('v28_fast_be_xrp')!.openCount).toBe(2);
+    expect(byId.get('v28_chop_scalp')!.openCount).toBe(2);
+    expect(byId.get('v28_multi_slot_3')!.openCount).toBe(2);
 
     // Verify live trades table untouched and shadow decision telemetry persisted
     const liveCount = (db.prepare('SELECT COUNT(*) as c FROM trades').get() as { c: number }).c;
@@ -448,5 +448,58 @@ describe('ShadowArenaService', () => {
     expect(restored.find((s) => s.variantId === v1.id)!.consecutiveLosses).toBe(2);
     expect(restored.find((s) => s.variantId === v1.id)!.cooldownUntil).toBe(v1Snap.cooldownUntil);
     expect(restored.find((s) => s.variantId === v2.id)!.enabled).toBe(false);
+  });
+
+  it('enforces allowedSymbols, minDirectionalVotes, and custom tp1CloseRatio across independent wings', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = new ShadowTradesRepo(db);
+    const majorsOnly = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v28_majors_only')!;
+    const sniper = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v28_sniper_78')!;
+    const trendRider = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v28_trend_rider')!;
+
+    expect(DEFAULT_SHADOW_VARIANTS.length).toBe(10);
+    expect(DEFAULT_SHADOW_VARIANTS.some((v) => /control|mirror|base/i.test(v.id + v.name))).toBe(false);
+
+    const arena = new ShadowArenaService(repo, [majorsOnly, sniper, trendRider], true);
+    const t0 = 1_700_050_000_000;
+
+    // 1. SOLUSDT should be blocked on v28_majors_only, and 1-pillar snapshot blocked on v28_sniper_78
+    const singlePillarSnap = makeSnapshot({
+      symbol: 'SOLUSDT',
+      compositeScore: 82,
+      pillars: [
+        { id: 'LIQ_CLUSTERS', title: 'LIQ', score: 85, bias: 'BULLISH', valueText: '85', subText: 'Sweep', confirmed: true, updatedAt: Date.now() },
+        { id: 'NATIVE_SMC', title: 'SMC', score: 50, bias: 'NEUTRAL', valueText: '50', subText: 'Flat', confirmed: false, updatedAt: Date.now() },
+      ],
+    });
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 100,
+      atr: 0.5,
+      candle15m: { time: t0 / 1000, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1000 },
+      confluenceSnapshot: singlePillarSnap,
+      nowMs: t0,
+    });
+
+    const lb1 = new Map(arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [] }).variants.map((v) => [v.variantId, v]));
+    expect(lb1.get('v28_majors_only')!.openCount).toBe(0);
+    expect(lb1.get('v28_sniper_78')!.openCount).toBe(0);
+    expect(lb1.get('v28_trend_rider')!.openCount).toBe(1);
+
+    // 2. Trend Rider closes 35% (not 50%) when TP1 is hit
+    const openTrend = arena.listTrades('v28_trend_rider', 5)[0]!;
+    const beforeQty = openTrend.remaining_qty;
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: openTrend.tp1 + 0.05,
+      atr: 0.5,
+      candle15m: { time: t0 / 1000, open: 100, high: openTrend.tp1 + 0.1, low: 99.8, close: openTrend.tp1 + 0.05, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', consensusMet: false, recommendedAction: 'WAIT' }),
+      nowMs: t0 + 5_000,
+    });
+    const updatedTrend = arena.listTrades('v28_trend_rider', 5)[0]!;
+    expect(updatedTrend.tp1_hit).toBe(1);
+    expect(updatedTrend.remaining_qty).toBeCloseTo(beforeQty * 0.65, 2);
   });
 });

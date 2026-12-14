@@ -129,6 +129,9 @@ export interface AutoPilotConfig {
   requireProtectedForSlot2?: boolean;
   slot2MinScore?: number;
   symbolMinScores?: Record<string, number>;
+  allowedSymbols?: string[];
+  minDirectionalVotes?: number;
+  tp1CloseRatio?: number;
 }
 
 export interface WebhookAlertPayload {

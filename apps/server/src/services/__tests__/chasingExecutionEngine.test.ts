@@ -118,16 +118,16 @@ describe('ChasingExecutionEngine symbol tickSize & precision [DEF-01 / ARCH-13]'
     expect(result.status).toBe('FILLED');
   });
 
-  it('defaults passiveOffsetTicks to 1 when spread < 3 ticks and joins BBO at 0 ticks when spread >= 3 ticks [DEF-10]', () => {
+  it('defaults passiveOffsetTicks to 1 when spread < 2 ticks and joins BBO at 0 ticks when spread >= 2 ticks [DEF-10]', () => {
     const defaultEngine = new ChasingExecutionEngine(createMockBroker(), {
       tickSize: 0.01,
     });
-    // Spread = 1 tick (< 3): 1-tick passive offset
+    // Spread = 1 tick (< 2): 1-tick passive offset
     expect(defaultEngine.computeTargetBuy(100.0, 100.01, 0.01)).toBe(99.99);
     expect(defaultEngine.computeTargetSell(100.0, 100.01, 0.01)).toBe(100.02);
-    // Spread = 3 ticks (>= 3): join BBO at 0 ticks
-    expect(defaultEngine.computeTargetBuy(100.0, 100.03, 0.01)).toBe(100.0);
-    expect(defaultEngine.computeTargetSell(100.0, 100.03, 0.01)).toBe(100.03);
+    // Spread = 2 ticks (>= 2): join BBO at 0 ticks
+    expect(defaultEngine.computeTargetBuy(100.0, 100.02, 0.01)).toBe(100.0);
+    expect(defaultEngine.computeTargetSell(100.0, 100.02, 0.01)).toBe(100.02);
   });
 
   it('applies 1-2 tick passive offset on GTX Post-Only orders so BUY/SELL never cross BBO', () => {

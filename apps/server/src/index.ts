@@ -1382,6 +1382,10 @@ export async function bootstrapServer(): Promise<{
       shadowArenaService.flushPendingState();
     } catch {}
     try {
+      // Checkpoint SQLite WAL synchronously before async network teardowns so SIGKILL cannot drop recent trades
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {}
+    try {
       await marketRecorder.stop();
     } catch {}
     try {

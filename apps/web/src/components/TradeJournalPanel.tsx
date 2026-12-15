@@ -169,7 +169,47 @@ export const TradeJournalPanel: React.FC = () => {
   const [selectedVersion, setSelectedVersion] = useState<string>(STRATEGY_MILESTONES[0]?.version ?? 'ALL');
   const [shadowStartedAt, setShadowStartedAt] = useState<number | null>(null);
   const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
+  const regimeStatus = useMarketStore((s) => s.regimeStatus);
   const activeCycle = propFirmStatus?.cycle ?? null;
+
+  const formatWingShort = (variantIdOrName: string): string => {
+    const match = variantIdOrName.match(/v28_([a-z0-9_]+)/i);
+    const map: Record<string, string> = {
+      v28_sweep_reclaim: 'Wing 1',
+      v28_fast_be_xrp: 'Wing 2',
+      v28_chop_scalp: 'Wing 3',
+      v28_trend_rider: 'Wing 4',
+      v28_sniper_78: 'Wing 5',
+      v28_majors_only: 'Wing 6',
+      v28_alts_strict: 'Wing 7',
+      v28_micro_pure: 'Wing 8',
+      v28_tight_defense: 'Wing 9',
+      v28_multi_slot_3: 'Wing 10',
+    };
+    if (map[variantIdOrName]) return map[variantIdOrName];
+    if (variantIdOrName.startsWith('Wing ')) return variantIdOrName.split(':')[0]!;
+    return match ? variantIdOrName : variantIdOrName;
+  };
+
+  const promotionsDesc = [...(regimeStatus?.recentPromotions ?? [])].sort(
+    (a, b) => b.promotedAt - a.promotedAt
+  );
+  const activeChampionName =
+    regimeStatus?.regimes?.find((r) => r.regimeId === regimeStatus.activeYol)?.championName ??
+    regimeStatus?.regimes?.find((r) => r.regimeId === regimeStatus.activeYol)?.championVariantId ??
+    null;
+
+  const resolveWingForTrade = (tradeTs: number): string | null => {
+    for (const p of promotionsDesc) {
+      if (tradeTs >= p.promotedAt) {
+        return formatWingShort(p.toVariantId);
+      }
+    }
+    if (promotionsDesc.length > 0) {
+      return formatWingShort(promotionsDesc[promotionsDesc.length - 1]!.fromVariantId);
+    }
+    return activeChampionName ? formatWingShort(activeChampionName) : null;
+  };
 
   const fetchJournal = async () => {
     setIsLoading(true);
@@ -618,6 +658,7 @@ export const TradeJournalPanel: React.FC = () => {
             <tbody className="divide-y divide-[#151d2c]/40">
               {(() => {
                 let milestoneIdx = selectedVersion === 'ALL' || selectedIdx < 0 ? 0 : selectedIdx;
+                let promoIdx = 0;
                 let insertedShadow = !shadowStartedAt;
                 let insertedCycle = !activeCycle?.startedAt;
                 const formatShortMarker = (ms: number) => {
@@ -690,6 +731,35 @@ export const TradeJournalPanel: React.FC = () => {
                   if (!insertedCycle && activeCycle?.startedAt && activeCycle.startedAt >= tradeTs) {
                     pushCycleRow(rows);
                     insertedCycle = true;
+                  }
+                  while (
+                    promoIdx < promotionsDesc.length &&
+                    promotionsDesc[promoIdx]!.promotedAt >= tradeTs
+                  ) {
+                    const promo = promotionsDesc[promoIdx]!;
+                    promoIdx++;
+                    rows.push(
+                      <tr
+                        key={`promo-${promo.id}-${promo.promotedAt}`}
+                        className="bg-[#0ecb81]/10 border-y border-[#0ecb81]/40"
+                      >
+                        <td colSpan={11} className="py-1.5 px-2 text-[10px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center space-x-2">
+                              <span className="px-1.5 py-0.5 rounded bg-[#0ecb81]/25 text-[#0ecb81] font-bold border border-[#0ecb81]/40">
+                                ÇEMPİON DƏYİŞDİ
+                              </span>
+                              <span className="text-[#e6edf3] font-semibold">
+                                {formatWingShort(promo.fromVariantId)} → {formatWingShort(promo.toVariantId)} ({formatShortMarker(promo.promotedAt)})
+                              </span>
+                            </div>
+                            <span className="text-[#0ecb81] font-semibold">
+                              ▲ Yuxarıdakılar {formatWingShort(promo.toVariantId)} ilə açılıb
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
                   }
                   const group: StrategyMilestone[] = [];
                   while (
@@ -777,6 +847,7 @@ export const TradeJournalPanel: React.FC = () => {
                       })
                     : '--';
 
+                  const wingBadge = resolveWingForTrade(tradeTs);
                   rows.push(
                     <tr key={t.id} className="hover:bg-[#151d2c]/30 transition-colors">
                       <td className="py-2 px-2 text-[#7d8590] whitespace-nowrap">{dateStr}</td>
@@ -802,9 +873,16 @@ export const TradeJournalPanel: React.FC = () => {
                         )}
                       </td>
                       <td className="py-2 px-2">
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#151d2c] text-[#7d8590]">
-                          {t.exit_reason || 'NORMAL'}
-                        </span>
+                        <div className="flex items-center space-x-1">
+                          {wingBadge && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2962ff]/15 text-[#60a5fa] border border-[#2962ff]/30 whitespace-nowrap">
+                              {wingBadge}
+                            </span>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#151d2c] text-[#7d8590]">
+                            {t.exit_reason || 'NORMAL'}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-2 px-2 text-right">
                         <button

@@ -45,6 +45,13 @@ const PROMOTION_MIN_TRADES = 15;
 const PROMOTION_MIN_PF = 1.35;
 const PROMOTION_PF_MARGIN = 0.25;
 const PROMOTION_MDD_FLOOR = 150;
+const RESCUE_LIVE_MIN_TRADES = 4;
+const RESCUE_LIVE_MAX_PF = 0.85;
+const RESCUE_LIVE_MAX_NET_USD = -20;
+const RESCUE_MIN_TRADES = 6;
+const RESCUE_MIN_WR_PCT = 65;
+const RESCUE_MIN_PF = 1.6;
+const RESCUE_MIN_NET_USD = 15;
 const DEMOTION_CONSECUTIVE_LOSSES = 3;
 const DEMOTION_MIN_TRADES = 5;
 const DEMOTION_MIN_PF = 1.0;
@@ -404,29 +411,19 @@ export class RegimeChampionManager {
     }
   }
 
-  /**
-   * Auto-Demotion / Rollback Insurance: if a promoted champion suffers >= 3 consecutive
-   * live losses or PF < 1.0 over >= 5 live trades since promotion, roll back to the best
-   * eligible alternative or the base v27_control config.
-   */
-  public evaluateChampionDemotion(nowMs: number = Date.now()): PromotionResult | null {
-    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
-
-    const regimeId = this.activeYol;
-    const champRow = this.deps.regimeRepo.getChampion(regimeId);
-    const baseVariantId = DEFAULT_SHADOW_VARIANTS[0]!.id;
-    const currentChampionId = champRow?.champion_variant_id ?? baseVariantId;
-    if (!champRow || currentChampionId === baseVariantId) return null;
-
+  private getLiveChampionStats(sinceMs: number): {
+    count: number;
+    consecutiveLosses: number;
+    livePf: number;
+    liveNetUsd: number;
+  } {
     const rows = this.deps.db
       .prepare(
         `SELECT realized_pnl, fees_usd FROM trades
          WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at >= ?
          ORDER BY closed_at DESC`
       )
-      .all(champRow.updated_at) as Array<{ realized_pnl: number; fees_usd: number }>;
-
-    if (rows.length === 0) return null;
+      .all(sinceMs) as Array<{ realized_pnl: number; fees_usd: number }>;
 
     let consecutiveLosses = 0;
     for (const r of rows) {
@@ -437,16 +434,37 @@ export class RegimeChampionManager {
 
     let grossWin = 0;
     let grossLoss = 0;
+    let liveNetUsd = 0;
     for (const r of rows) {
       const net = (Number(r.realized_pnl) || 0) - (Number(r.fees_usd) || 0);
+      liveNetUsd += net;
       if (net > 0) grossWin += net;
       else if (net < 0) grossLoss += Math.abs(net);
     }
     const livePf = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 999 : 0;
+    return { count: rows.length, consecutiveLosses, livePf, liveNetUsd };
+  }
+
+  /**
+   * Auto-Demotion / Rollback Insurance: if a promoted champion suffers >= 3 consecutive
+   * live losses or PF < 1.0 over >= 5 live trades since promotion, roll back to the best
+   * eligible alternative shadow variant (or base config if currently on another variant).
+   */
+  public evaluateChampionDemotion(nowMs: number = Date.now()): PromotionResult | null {
+    if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
+
+    const regimeId = this.activeYol;
+    const champRow = this.deps.regimeRepo.getChampion(regimeId);
+    const baseVariantId = DEFAULT_SHADOW_VARIANTS[0]!.id;
+    const currentChampionId = champRow?.champion_variant_id ?? baseVariantId;
+    if (!champRow) return null;
+
+    const liveStats = this.getLiveChampionStats(champRow.updated_at);
+    if (liveStats.count === 0) return null;
 
     const shouldDemote =
-      consecutiveLosses >= DEMOTION_CONSECUTIVE_LOSSES ||
-      (rows.length >= DEMOTION_MIN_TRADES && livePf < DEMOTION_MIN_PF);
+      liveStats.consecutiveLosses >= DEMOTION_CONSECUTIVE_LOSSES ||
+      (liveStats.count >= DEMOTION_MIN_TRADES && liveStats.livePf < DEMOTION_MIN_PF);
     if (!shouldDemote) return null;
 
     const leaderboard = this.deps.shadowArenaService.getLeaderboard({
@@ -459,10 +477,15 @@ export class RegimeChampionManager {
         (v) =>
           v.enabled &&
           v.variantId !== currentChampionId &&
-          v.trades >= PROMOTION_MIN_TRADES &&
-          v.profitFactor >= PROMOTION_MIN_PF
+          v.trades >= RESCUE_MIN_TRADES &&
+          v.profitFactor >= PROMOTION_MIN_PF &&
+          v.netPnlUsd > 0
       )
       .sort((a, b) => b.profitFactor - a.profitFactor || a.maxDrawdownUsd - b.maxDrawdownUsd);
+
+    if (fallbackCandidates.length === 0 && currentChampionId === baseVariantId) {
+      return null;
+    }
 
     const targetId = fallbackCandidates[0]?.variantId ?? baseVariantId;
     const variantConfigs = this.deps.shadowArenaService.getVariantConfigs();
@@ -488,9 +511,9 @@ export class RegimeChampionManager {
         from_variant_id: currentChampionId,
         to_variant_id: targetConfig.id,
         candidate_pf: targetPf,
-        baseline_pf: Number(livePf.toFixed(2)),
+        baseline_pf: Number(liveStats.livePf.toFixed(2)),
         candidate_mdd: targetMdd,
-        trades_count: rows.length,
+        trades_count: liveStats.count,
         promoted_at: nowMs,
       });
     });
@@ -502,14 +525,16 @@ export class RegimeChampionManager {
       fromVariantId: currentChampionId,
       toVariantId: targetConfig.id,
       candidatePf: targetPf,
-      baselinePf: Number(livePf.toFixed(2)),
+      baselinePf: Number(liveStats.livePf.toFixed(2)),
       candidateMdd: targetMdd,
-      tradesCount: rows.length,
+      tradesCount: liveStats.count,
     };
   }
 
   /**
    * Evaluates whether a shadow variant in the active Yol qualifies for automatic promotion.
+   * Supports 2-tier gating: Normal (15 trades) and Emergency Rescue (6 trades, >=65% WR,
+   * >=1.60 PF, >=$15 net) when the live champion is bleeding.
    */
   public evaluateAutoPromotion(nowMs: number = Date.now()): PromotionResult | null {
     if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
@@ -535,15 +560,29 @@ export class RegimeChampionManager {
     const minPfRequired = Math.max(PROMOTION_MIN_PF, baselinePf + PROMOTION_PF_MARGIN);
     const maxMddAllowed = Math.max(baselineMdd, PROMOTION_MDD_FLOOR);
 
-    const eligible = leaderboard.variants.filter(
-      (v) =>
-        v.enabled &&
-        v.variantId !== currentChampionId &&
-        v.trades >= PROMOTION_MIN_TRADES &&
-        v.profitFactor >= minPfRequired &&
-        v.maxDrawdownUsd <= maxMddAllowed &&
-        v.netPnlUsd + v.unrealizedPnlUsd > baselineTotalNet
+    const liveStats = champRow ? this.getLiveChampionStats(champRow.updated_at) : null;
+    const isEmergencyRescue = Boolean(
+      liveStats &&
+        ((liveStats.count >= RESCUE_LIVE_MIN_TRADES && liveStats.livePf < RESCUE_LIVE_MAX_PF) ||
+          liveStats.liveNetUsd <= RESCUE_LIVE_MAX_NET_USD)
     );
+
+    const eligible = leaderboard.variants.filter((v) => {
+      if (!v.enabled || v.variantId === currentChampionId) return false;
+      if (v.maxDrawdownUsd > maxMddAllowed) return false;
+      const totalNet = v.netPnlUsd + v.unrealizedPnlUsd;
+      if (totalNet <= baselineTotalNet) return false;
+
+      if (isEmergencyRescue) {
+        return (
+          v.trades >= RESCUE_MIN_TRADES &&
+          v.winRate >= RESCUE_MIN_WR_PCT &&
+          v.profitFactor >= RESCUE_MIN_PF &&
+          totalNet >= RESCUE_MIN_NET_USD
+        );
+      }
+      return v.trades >= PROMOTION_MIN_TRADES && v.profitFactor >= minPfRequired;
+    });
 
     if (eligible.length === 0) return null;
 

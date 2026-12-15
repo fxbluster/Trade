@@ -14,6 +14,13 @@ export interface SymbolPrecisionRule {
   minNotional?: number;
 }
 
+const BYBIT_DEFAULT_SYMBOL_RULES: Record<string, SymbolPrecisionRule> = {
+  BTCUSDT: { tickSize: 0.1, stepSize: 0.001, minQty: 0.001 },
+  ETHUSDT: { tickSize: 0.01, stepSize: 0.01, minQty: 0.01 },
+  SOLUSDT: { tickSize: 0.01, stepSize: 0.1, minQty: 0.1 },
+  XRPUSDT: { tickSize: 0.0001, stepSize: 0.1, minQty: 0.1 },
+};
+
 export class BybitApiError extends Error {
   constructor(
     message: string,
@@ -264,11 +271,11 @@ export class BybitClient {
       const stepSize = parseFloat(item?.lotSizeFilter?.qtyStep ?? '0');
       const minQty = parseFloat(item?.lotSizeFilter?.minOrderQty ?? '0');
       const minNotional = parseFloat(item?.lotSizeFilter?.minNotionalValue ?? '0');
-      const fallback = DEFAULT_SYMBOL_RULES[sym];
+      const fallback = BYBIT_DEFAULT_SYMBOL_RULES[sym] ?? DEFAULT_SYMBOL_RULES[sym];
       this.symbolRulesCache.set(sym, {
         tickSize: Number.isFinite(tickSize) && tickSize > 0 ? tickSize : (fallback?.tickSize ?? 0.01),
         stepSize: Number.isFinite(stepSize) && stepSize > 0 ? stepSize : (fallback?.stepSize ?? 0.001),
-        minQty: Number.isFinite(minQty) && minQty > 0 ? minQty : undefined,
+        minQty: Number.isFinite(minQty) && minQty > 0 ? minQty : fallback?.minQty,
         minNotional: Number.isFinite(minNotional) && minNotional > 0 ? minNotional : undefined,
       });
     }
@@ -295,11 +302,15 @@ export class BybitClient {
     return list;
   }
 
+  public hasSymbolRules(symbol: string): boolean {
+    return this.symbolRulesCache.has(symbol.toUpperCase());
+  }
+
   public getSymbolRules(symbol: string): SymbolPrecisionRule {
     const symUpper = symbol.toUpperCase();
     const cached = this.symbolRulesCache.get(symUpper);
     if (cached) return cached;
-    const fallback = DEFAULT_SYMBOL_RULES[symUpper];
+    const fallback = BYBIT_DEFAULT_SYMBOL_RULES[symUpper] ?? DEFAULT_SYMBOL_RULES[symUpper];
     return fallback ?? { tickSize: 0.01, stepSize: 0.001 };
   }
 

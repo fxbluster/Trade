@@ -199,6 +199,9 @@ export class BybitAdapter implements BrokerAdapter {
         await this.client.setLeverage(symUpper, req.leverage).catch(() => {});
       }
 
+      if (!this.client.hasSymbolRules(symUpper)) {
+        await this.client.getInstrumentsInfo(symUpper).catch(() => {});
+      }
       const rules = this.client.getSymbolRules(symUpper);
       let rawQty = req.quantity;
       if (!rawQty || rawQty <= 0) {
@@ -302,6 +305,9 @@ export class BybitAdapter implements BrokerAdapter {
   async createAlgoOrder(params: AlgoOrderParams): Promise<AlgoOrderResult> {
     const symUpper = params.symbol.toUpperCase();
     try {
+      if (!this.client.hasSymbolRules(symUpper)) {
+        await this.client.getInstrumentsInfo(symUpper).catch(() => {});
+      }
       const rules = this.client.getSymbolRules(symUpper);
       let rawQty = params.quantity;
       if (!rawQty || rawQty <= 0) {
@@ -372,6 +378,9 @@ export class BybitAdapter implements BrokerAdapter {
       const pos = await this.getPosition(symUpper);
       if (!pos || Math.abs(pos.positionAmt) < 1e-8) {
         return { orderId: '', status: 'ALREADY_CLOSED' };
+      }
+      if (!this.client.hasSymbolRules(symUpper)) {
+        await this.client.getInstrumentsInfo(symUpper).catch(() => {});
       }
       const rules = this.client.getSymbolRules(symUpper);
       const absPos = Math.abs(pos.positionAmt);

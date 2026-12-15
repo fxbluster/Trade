@@ -1,8 +1,8 @@
 {
-  "lastAuditedVersion": "v2.6",
-  "lastAuditedTs": 1797138054272,
-  "lastAuditedIso": "2026-12-13T05:00:54.272Z",
-  "lastAuditedTradeId": "3183c1d7c3513fe7",
-  "baselineNote": "Delta #4 audited (12-12 23:11Z -> 12-13 05:00Z: 3 closed live trades, 1W/2L, 33.3% WR, PF 0.19, -$26.27 real / -$262.70 10x; v2.6 cumulative: 100 trades, 71W/29L, 71.0% WR, PF 1.69, +$329.87 real)",
-  "updatedAt": "2026-12-13T09:15:00.000Z"
+  "lastAuditedVersion": "v2.8",
+  "lastAuditedTs": 1797324888615,
+  "lastAuditedIso": "2026-12-15T12:54:48.615Z",
+  "lastAuditedTradeId": "d22be18f1fe190c3",
+  "baselineNote": "v2.8 live audit (14h since 02:56 clean-slate, YOL_3_CHOP -> Pending YOL_2_BEAR 2/3): 5 closed trades, 2W/3L (40.0% WR), PF 0.27, Gross -$24.71, Fees -$5.73, Net -$30.44 (SOLUSDT 0W/3L -$41.93; XRPUSDT 2W/0L +$11.49). 661 SOLUSDT FAILED entries (Bybit 10001 Qty invalid). Shadow leaders: Wing 8 Pure CVD+Funding (6 tr, 5W/1L, 83.3% WR, PF 5.66, +$34.71), Wing 2 Fast BE+XRP Strict (9 tr, 6W/3L, 66.7% WR, PF 1.82, +$26.30).",
+  "updatedAt": "2026-12-15T12:55:00.000Z"
 }

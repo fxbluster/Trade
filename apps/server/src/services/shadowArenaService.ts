@@ -1231,17 +1231,14 @@ export class ShadowArenaService {
     isDraining: boolean = false
   ): void {
     const isBuy = trade.side === 'BUY';
-    const useTakerExit =
-      state.config.takerFeeBps !== undefined && TAKER_EXIT_REASONS.has(exitReason);
-    const feeRate = (useTakerExit ? state.config.takerFeeBps! : state.config.feeBps) / 10_000;
+    const effectiveTakerBps = state.config.takerFeeBps ?? 5.5;
+    const useTakerExit = TAKER_EXIT_REASONS.has(exitReason);
+    const feeRate = (useTakerExit ? effectiveTakerBps : state.config.feeBps) / 10_000;
 
     let effectiveExitPrice = exitPrice;
-    if (
-      exitReason === 'STOP_LOSS' &&
-      state.config.stopLossSlippageBps &&
-      state.config.stopLossSlippageBps > 0
-    ) {
-      const slSlipRate = state.config.stopLossSlippageBps / 10_000;
+    const effectiveSlSlipBps = state.config.stopLossSlippageBps ?? 3;
+    if (exitReason === 'STOP_LOSS' && effectiveSlSlipBps > 0) {
+      const slSlipRate = effectiveSlSlipBps / 10_000;
       const rawExit = isBuy ? exitPrice * (1 - slSlipRate) : exitPrice * (1 + slSlipRate);
       const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[trade.symbol] : undefined;
       effectiveExitPrice = symRules ? snapPriceToTick(rawExit, symRules.tickSize) : rawExit;

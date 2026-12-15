@@ -180,6 +180,12 @@ describe('RegimeChampionManager', () => {
       requireProtectedForSlot2: true,
       slot2MinScore: 74,
       symbolMinScores: { SOLUSDT: 72 },
+      allowedSymbols: undefined,
+      minDirectionalVotes: undefined,
+      tp1CloseRatio: undefined,
+      pillarWeights: { LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 },
+      staleRecoveryEnabled: true,
+      staleRecoveryBePct: undefined,
     });
   });
 

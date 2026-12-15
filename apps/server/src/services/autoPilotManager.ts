@@ -995,7 +995,21 @@ export class AutoPilotManager {
 
     if (!side) return;
 
-    const score = snapshot.compositeScore ?? 0;
+    let score = snapshot.compositeScore ?? 0;
+    if (this.config.pillarWeights && snapshot.pillars.length > 0) {
+      let wSum = 0;
+      let totalW = 0;
+      for (const p of snapshot.pillars) {
+        const w = this.config.pillarWeights[p.id] ?? 0;
+        if (w > 0) {
+          wSum += p.score * w;
+          totalW += w;
+        }
+      }
+      if (totalW > 0) {
+        score = Number((wSum / totalW).toFixed(1));
+      }
+    }
 
     if (this.config.counterImpulseGuardPct !== undefined) {
       const candles15m = this.getConfluenceForSymbol(sym).mtfManager?.getCandles(sym, '15m');
@@ -2437,12 +2451,14 @@ export class AutoPilotManager {
         trade.side === 'BUY'
           ? Math.max(0, trade.entry_price - worstPrice)
           : Math.max(0, worstPrice - trade.entry_price);
+      const staleBePct = this.config.staleRecoveryBePct ?? 0.0012;
       const feeSafeBePrice =
-        trade.side === 'BUY' ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988;
+        trade.side === 'BUY' ? trade.entry_price * (1 + staleBePct) : trade.entry_price * (1 - staleBePct);
       const recoveredToFeeSafeBe =
         trade.side === 'BUY' ? markPrice >= feeSafeBePrice : markPrice <= feeSafeBePrice;
 
       if (
+        this.config.staleRecoveryEnabled !== false &&
         tradeAgeMs >= 20 * 60_000 &&
         maxAdverseDist >= Math.max(slDist * 0.5, trade.entry_price * 0.0015) &&
         recoveredToFeeSafeBe

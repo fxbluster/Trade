@@ -71,33 +71,23 @@ export function mapShadowConfigToAutoPilot(
     leverage: config.leverage,
     counterImpulseGuardPct: config.counterImpulseGuardPct,
     maxConcurrentPositions: config.maxConcurrentPositions,
+    slAtrMult: config.slAtrMult,
+    tp1AtrMult: config.tp1AtrMult,
+    tp2AtrMult: config.tp2AtrMult,
+    beTriggerAtrMult: config.beTriggerAtrMult,
+    beMinPct: config.beMinPct,
+    timeDecayMs: config.timeDecayMs,
+    counterMomentumSellMinScore: config.counterMomentumSellMinScore,
+    requireProtectedForSlot2: config.requireProtectedForSlot2,
+    slot2MinScore: config.slot2MinScore,
+    symbolMinScores: config.symbolMinScores ? { ...config.symbolMinScores } : undefined,
+    allowedSymbols: config.allowedSymbols ? [...config.allowedSymbols] : undefined,
+    minDirectionalVotes: config.minDirectionalVotes,
+    tp1CloseRatio: config.tp1CloseRatio,
+    pillarWeights: config.pillarWeights ? { ...config.pillarWeights } : undefined,
+    staleRecoveryEnabled: config.staleRecoveryEnabled,
+    staleRecoveryBePct: config.staleRecoveryBePct,
   };
-
-  if (config.slAtrMult !== undefined) mapped.slAtrMult = config.slAtrMult;
-  if (config.tp1AtrMult !== undefined) mapped.tp1AtrMult = config.tp1AtrMult;
-  if (config.tp2AtrMult !== undefined) mapped.tp2AtrMult = config.tp2AtrMult;
-  if (config.beTriggerAtrMult !== undefined) mapped.beTriggerAtrMult = config.beTriggerAtrMult;
-  if (config.beMinPct !== undefined) mapped.beMinPct = config.beMinPct;
-  if (config.timeDecayMs !== undefined) mapped.timeDecayMs = config.timeDecayMs;
-  if (config.counterMomentumSellMinScore !== undefined) {
-    mapped.counterMomentumSellMinScore = config.counterMomentumSellMinScore;
-  }
-  if (config.requireProtectedForSlot2 !== undefined) {
-    mapped.requireProtectedForSlot2 = config.requireProtectedForSlot2;
-  }
-  if (config.slot2MinScore !== undefined) mapped.slot2MinScore = config.slot2MinScore;
-  if (config.symbolMinScores !== undefined) {
-    mapped.symbolMinScores = { ...config.symbolMinScores };
-  }
-  if (config.allowedSymbols !== undefined) {
-    mapped.allowedSymbols = [...config.allowedSymbols];
-  }
-  if (config.minDirectionalVotes !== undefined) {
-    mapped.minDirectionalVotes = config.minDirectionalVotes;
-  }
-  if (config.tp1CloseRatio !== undefined) {
-    mapped.tp1CloseRatio = config.tp1CloseRatio;
-  }
 
   return mapped;
 }

@@ -134,6 +134,9 @@ export interface AutoPilotConfig {
   allowedSymbols?: string[];
   minDirectionalVotes?: number;
   tp1CloseRatio?: number;
+  pillarWeights?: Partial<Record<ConfluencePillarId, number>>;
+  staleRecoveryEnabled?: boolean;
+  staleRecoveryBePct?: number;
 }
 
 export interface WebhookAlertPayload {

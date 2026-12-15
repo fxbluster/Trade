@@ -258,10 +258,29 @@ export const ShadowArenaPanel: React.FC = () => {
     }
   };
 
-  const sortedVariants = useMemo(() => {
+  const displayVariants = useMemo(() => {
     const list = leaderboard?.variants ?? [];
-    if (!sortCol) return list;
-    return [...list].sort((a, b) => {
+    if (!baseline || !activeChampionId) return list;
+    return list.map((v) =>
+      v.variantId === activeChampionId
+        ? {
+            ...v,
+            trades: baseline.trades,
+            wins: baseline.wins,
+            losses: baseline.losses,
+            winRate: baseline.winRate,
+            profitFactor: baseline.profitFactor,
+            maxDrawdownUsd: baseline.maxDrawdownUsd,
+            netPnlUsd: baseline.netPnlUsd,
+            openCount: baseline.openCount,
+          }
+        : v
+    );
+  }, [leaderboard?.variants, baseline, activeChampionId]);
+
+  const sortedVariants = useMemo(() => {
+    if (!sortCol) return displayVariants;
+    return [...displayVariants].sort((a, b) => {
       const av = a[sortCol];
       const bv = b[sortCol];
       if (sortCol === 'maxDrawdownUsd') {
@@ -269,7 +288,7 @@ export const ShadowArenaPanel: React.FC = () => {
       }
       return sortDir === 'best' ? bv - av : av - bv;
     });
-  }, [leaderboard?.variants, sortCol, sortDir]);
+  }, [displayVariants, sortCol, sortDir]);
 
   const sortArrow = (col: ShadowSortColumn) =>
     sortCol === col ? (sortDir === 'best' ? ' ↓' : ' ↑') : '';
@@ -1014,23 +1033,6 @@ export const ShadowArenaPanel: React.FC = () => {
 
             {/* Mobile Variants Cards (< md) */}
             <div data-testid="shadow-leaderboard-mobile-cards" className="md:hidden space-y-1.5">
-              {baseline && (
-                <div className="p-2 rounded border border-[#151d2c] bg-[#0e1420]/80 space-y-1 text-[11px] tabular-nums">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-bold text-[#f0b90b] truncate">{baseline.label}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-[#0ecb81]/15 text-[#0ecb81] text-[9px] font-bold flex-shrink-0">CANLI</span>
-                    </div>
-                    <span className={`font-bold flex-shrink-0 ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                      {formatUsd(baseline.netPnlUsd, true)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#7d8590]">
-                    <span>{baseline.trades} əm ({baseline.wins}/{baseline.losses}) · WR {baseline.winRate.toFixed(0)}% · PF {baseline.profitFactor.toFixed(2)}</span>
-                    <span>DD <span className="text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</span> · Açıq {baseline.openCount}</span>
-                  </div>
-                </div>
-              )}
               {sortedVariants.map((v) => {
                 const isSelected = v.variantId === selectedVariant?.variantId;
                 const isLiveChamp = v.variantId === activeChampionId;
@@ -1108,22 +1110,6 @@ export const ShadowArenaPanel: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {baseline && (
-                  <tr className="border-b border-[#151d2c] bg-[#0e1420]/80 font-semibold">
-                    <td className="py-1 px-1.5 text-[#f0b90b] truncate max-w-[130px]" title={baseline.label}>{baseline.label}</td>
-                    <td className="py-1 px-1 text-[#0ecb81]">CANLI</td>
-                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.trades}</td>
-                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.wins}/{baseline.losses}</td>
-                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.winRate.toFixed(0)}%</td>
-                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.profitFactor.toFixed(2)}</td>
-                    <td className="py-1 px-1 text-right text-[#f6465d]">-{formatUsd(baseline.maxDrawdownUsd)}</td>
-                    <td className={`py-1 px-1 text-right ${baseline.netPnlUsd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                      {formatUsd(baseline.netPnlUsd, true)}
-                    </td>
-                    <td className="py-1 px-1 text-right text-[#e6edf3]">{baseline.openCount}</td>
-                    <td className="py-1 px-1 text-right text-[#7d8590]">—</td>
-                  </tr>
-                )}
                 {sortedVariants.map((v) => {
                   const isSelected = v.variantId === selectedVariant?.variantId;
                   const isLiveChamp = v.variantId === activeChampionId;
@@ -1135,13 +1121,17 @@ export const ShadowArenaPanel: React.FC = () => {
                         setSelectedOpenTradeId(null);
                       }}
                       className={`border-b border-[#151d2c] cursor-pointer ${
-                        isSelected ? 'bg-[#2962ff]/15' : 'hover:bg-[#0e1420]/60'
+                        isSelected
+                          ? 'bg-[#2962ff]/15'
+                          : isLiveChamp
+                            ? 'bg-[#f0b90b]/5 hover:bg-[#f0b90b]/10'
+                            : 'hover:bg-[#0e1420]/60'
                       }`}
                     >
-                      <td className="py-1 px-1.5 font-semibold text-[#e6edf3] max-w-[140px]">
+                      <td className="py-1 px-1.5 font-semibold text-[#e6edf3] max-w-[175px]">
                         <div className="flex items-center gap-1 truncate" title={v.name}>
-                          <span className="truncate">{v.name}</span>
                           {isLiveChamp && <span className="text-[9px] px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-bold flex-shrink-0">CANLI</span>}
+                          <span className={`truncate ${isLiveChamp ? 'text-[#f0b90b]' : ''}`}>{v.name}</span>
                           {isSelected && <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>}
                         </div>
                       </td>

@@ -377,52 +377,78 @@ export class AutoPilotManager {
     if (partial.dailyDrawdownLimitPct !== undefined) {
       this.config.dailyDrawdownLimitPct = Math.max(0.5, Math.min(10.0, partial.dailyDrawdownLimitPct));
     }
-    if (partial.slAtrMult !== undefined) {
-      this.config.slAtrMult = Math.max(0.5, Math.min(5.0, partial.slAtrMult));
+    if ('slAtrMult' in partial) {
+      this.config.slAtrMult =
+        partial.slAtrMult !== undefined ? Math.max(0.5, Math.min(5.0, partial.slAtrMult)) : undefined;
     }
-    if (partial.tp1AtrMult !== undefined) {
-      this.config.tp1AtrMult = Math.max(0.5, Math.min(10.0, partial.tp1AtrMult));
+    if ('tp1AtrMult' in partial) {
+      this.config.tp1AtrMult =
+        partial.tp1AtrMult !== undefined ? Math.max(0.5, Math.min(10.0, partial.tp1AtrMult)) : undefined;
     }
-    if (partial.tp2AtrMult !== undefined) {
-      this.config.tp2AtrMult = Math.max(1.0, Math.min(15.0, partial.tp2AtrMult));
+    if ('tp2AtrMult' in partial) {
+      this.config.tp2AtrMult =
+        partial.tp2AtrMult !== undefined ? Math.max(1.0, Math.min(15.0, partial.tp2AtrMult)) : undefined;
     }
-    if (partial.beTriggerAtrMult !== undefined) {
-      this.config.beTriggerAtrMult = Math.max(0.3, Math.min(5.0, partial.beTriggerAtrMult));
+    if ('beTriggerAtrMult' in partial) {
+      this.config.beTriggerAtrMult =
+        partial.beTriggerAtrMult !== undefined ? Math.max(0.3, Math.min(5.0, partial.beTriggerAtrMult)) : undefined;
     }
-    if (partial.beMinPct !== undefined) {
-      this.config.beMinPct = Math.max(0.0005, Math.min(0.05, partial.beMinPct));
+    if ('beMinPct' in partial) {
+      this.config.beMinPct =
+        partial.beMinPct !== undefined ? Math.max(0.0005, Math.min(0.05, partial.beMinPct)) : undefined;
     }
-    if (partial.timeDecayMs !== undefined) {
-      this.config.timeDecayMs = Math.max(60_000, partial.timeDecayMs);
+    if ('timeDecayMs' in partial) {
+      this.config.timeDecayMs =
+        partial.timeDecayMs !== undefined ? Math.max(60_000, partial.timeDecayMs) : undefined;
     }
     if (partial.counterImpulseGuardPct !== undefined) {
       this.config.counterImpulseGuardPct = Math.max(0.001, Math.min(0.1, partial.counterImpulseGuardPct));
     }
-    if (partial.counterMomentumSellMinScore !== undefined) {
-      this.config.counterMomentumSellMinScore = Math.max(50, Math.min(95, partial.counterMomentumSellMinScore));
+    if ('counterMomentumSellMinScore' in partial) {
+      this.config.counterMomentumSellMinScore =
+        partial.counterMomentumSellMinScore !== undefined
+          ? Math.max(50, Math.min(95, partial.counterMomentumSellMinScore))
+          : undefined;
     }
     if (partial.maxConcurrentPositions !== undefined) {
       const clamped = Math.max(1, Math.min(3, Math.floor(partial.maxConcurrentPositions)));
       this.config.maxConcurrentPositions = clamped;
       this.maxConcurrentPositions = clamped;
     }
-    if (partial.requireProtectedForSlot2 !== undefined) {
+    if ('requireProtectedForSlot2' in partial) {
       this.config.requireProtectedForSlot2 = partial.requireProtectedForSlot2;
     }
-    if (partial.slot2MinScore !== undefined) {
-      this.config.slot2MinScore = Math.max(50, Math.min(95, partial.slot2MinScore));
+    if ('slot2MinScore' in partial) {
+      this.config.slot2MinScore =
+        partial.slot2MinScore !== undefined ? Math.max(50, Math.min(95, partial.slot2MinScore)) : undefined;
     }
-    if (partial.symbolMinScores !== undefined) {
-      this.config.symbolMinScores = { ...partial.symbolMinScores };
+    if ('symbolMinScores' in partial) {
+      this.config.symbolMinScores = partial.symbolMinScores ? { ...partial.symbolMinScores } : undefined;
     }
-    if (partial.allowedSymbols !== undefined) {
-      this.config.allowedSymbols = [...partial.allowedSymbols];
+    if ('allowedSymbols' in partial) {
+      this.config.allowedSymbols = partial.allowedSymbols ? [...partial.allowedSymbols] : undefined;
     }
-    if (partial.minDirectionalVotes !== undefined) {
-      this.config.minDirectionalVotes = Math.max(1, Math.min(7, Math.floor(partial.minDirectionalVotes)));
+    if ('minDirectionalVotes' in partial) {
+      this.config.minDirectionalVotes =
+        partial.minDirectionalVotes !== undefined
+          ? Math.max(1, Math.min(7, Math.floor(partial.minDirectionalVotes)))
+          : undefined;
     }
-    if (partial.tp1CloseRatio !== undefined) {
-      this.config.tp1CloseRatio = Math.max(0.1, Math.min(0.9, partial.tp1CloseRatio));
+    if ('tp1CloseRatio' in partial) {
+      this.config.tp1CloseRatio =
+        partial.tp1CloseRatio !== undefined ? Math.max(0.1, Math.min(0.9, partial.tp1CloseRatio)) : undefined;
+    }
+    if ('pillarWeights' in partial) {
+      this.config.pillarWeights = partial.pillarWeights ? { ...partial.pillarWeights } : undefined;
+    }
+    if ('staleRecoveryEnabled' in partial) {
+      this.config.staleRecoveryEnabled = partial.staleRecoveryEnabled;
+    }
+    if ('staleRecoveryBePct' in partial) {
+      this.config.staleRecoveryBePct =
+        partial.staleRecoveryBePct !== undefined
+          ? Math.max(0.0001, Math.min(0.02, partial.staleRecoveryBePct))
+          : undefined;
     }
 
     try {

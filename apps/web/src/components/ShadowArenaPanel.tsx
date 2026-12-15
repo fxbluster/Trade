@@ -108,6 +108,15 @@ interface GateBlockEvent {
   timestamp: number;
 }
 
+type ShadowSortColumn =
+  | 'trades'
+  | 'wins'
+  | 'winRate'
+  | 'profitFactor'
+  | 'maxDrawdownUsd'
+  | 'netPnlUsd'
+  | 'openCount';
+
 export const ShadowArenaPanel: React.FC = () => {
   const [leaderboard, setLeaderboard] = useState<ShadowLeaderboardResponse | null>(null);
   const [trades, setTrades] = useState<ShadowTradeRecord[]>([]);
@@ -117,6 +126,8 @@ export const ShadowArenaPanel: React.FC = () => {
   const [selectedOpenTradeId, setSelectedOpenTradeId] = useState<string | null>(null);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<ShadowBottomTab>('POSITION');
+  const [sortCol, setSortCol] = useState<ShadowSortColumn | null>(null);
+  const [sortDir, setSortDir] = useState<'best' | 'worst'>('best');
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -229,6 +240,40 @@ export const ShadowArenaPanel: React.FC = () => {
   }, [regimeStatus]);
 
   const baseline = leaderboard?.liveBaseline;
+  const activeChampionId = useMemo(
+    () =>
+      regimeStatus?.regimes.find((r) => r.regimeId === regimeStatus.activeYol)?.championVariantId ??
+      null,
+    [regimeStatus]
+  );
+
+  const handleSortClick = (col: ShadowSortColumn) => {
+    if (sortCol !== col) {
+      setSortCol(col);
+      setSortDir('best');
+    } else if (sortDir === 'best') {
+      setSortDir('worst');
+    } else {
+      setSortCol(null);
+    }
+  };
+
+  const sortedVariants = useMemo(() => {
+    const list = leaderboard?.variants ?? [];
+    if (!sortCol) return list;
+    return [...list].sort((a, b) => {
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      if (sortCol === 'maxDrawdownUsd') {
+        return sortDir === 'best' ? av - bv : bv - av;
+      }
+      return sortDir === 'best' ? bv - av : av - bv;
+    });
+  }, [leaderboard?.variants, sortCol, sortDir]);
+
+  const sortArrow = (col: ShadowSortColumn) =>
+    sortCol === col ? (sortDir === 'best' ? ' ↓' : ' ↑') : '';
+
   const selectedVariant = useMemo(
     () => leaderboard?.variants.find((v) => v.variantId === selectedVariantId) ?? leaderboard?.variants[0] ?? null,
     [leaderboard, selectedVariantId]
@@ -986,8 +1031,9 @@ export const ShadowArenaPanel: React.FC = () => {
                   </div>
                 </div>
               )}
-              {(leaderboard?.variants ?? []).map((v) => {
+              {sortedVariants.map((v) => {
                 const isSelected = v.variantId === selectedVariant?.variantId;
+                const isLiveChamp = v.variantId === activeChampionId;
                 return (
                   <div
                     key={`m-var-${v.variantId}`}
@@ -1002,6 +1048,9 @@ export const ShadowArenaPanel: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="font-semibold text-[#e6edf3] truncate">{v.name}</span>
+                        {isLiveChamp && (
+                          <span className="text-[9px] px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-bold flex-shrink-0">CANLI</span>
+                        )}
                         {isSelected && (
                           <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>
                         )}
@@ -1048,13 +1097,13 @@ export const ShadowArenaPanel: React.FC = () => {
                 <tr className="border-b border-[#151d2c] text-[#7d8590]">
                   <th className="py-1 px-1.5">Variant</th>
                   <th className="py-1 px-1">Status</th>
-                  <th className="py-1 px-1 text-right">Əm.</th>
-                  <th className="py-1 px-1 text-right">Q/Z</th>
-                  <th className="py-1 px-1 text-right">WR</th>
-                  <th className="py-1 px-1 text-right">PF</th>
-                  <th className="py-1 px-1 text-right">DD</th>
-                  <th className="py-1 px-1 text-right">Xalis PnL</th>
-                  <th className="py-1 px-1 text-right">Açıq</th>
+                  <th onClick={() => handleSortClick('trades')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">Əm.{sortArrow('trades')}</th>
+                  <th onClick={() => handleSortClick('wins')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">Q/Z{sortArrow('wins')}</th>
+                  <th onClick={() => handleSortClick('winRate')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">WR{sortArrow('winRate')}</th>
+                  <th onClick={() => handleSortClick('profitFactor')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">PF{sortArrow('profitFactor')}</th>
+                  <th onClick={() => handleSortClick('maxDrawdownUsd')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">DD{sortArrow('maxDrawdownUsd')}</th>
+                  <th onClick={() => handleSortClick('netPnlUsd')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">Xalis PnL{sortArrow('netPnlUsd')}</th>
+                  <th onClick={() => handleSortClick('openCount')} className="py-1 px-1 text-right cursor-pointer select-none hover:text-[#e6edf3]">Açıq{sortArrow('openCount')}</th>
                   <th className="py-1 px-1 text-right">İdarə</th>
                 </tr>
               </thead>
@@ -1075,8 +1124,9 @@ export const ShadowArenaPanel: React.FC = () => {
                     <td className="py-1 px-1 text-right text-[#7d8590]">—</td>
                   </tr>
                 )}
-                {(leaderboard?.variants ?? []).map((v) => {
+                {sortedVariants.map((v) => {
                   const isSelected = v.variantId === selectedVariant?.variantId;
+                  const isLiveChamp = v.variantId === activeChampionId;
                   return (
                     <tr
                       key={v.variantId}
@@ -1091,6 +1141,7 @@ export const ShadowArenaPanel: React.FC = () => {
                       <td className="py-1 px-1.5 font-semibold text-[#e6edf3] max-w-[140px]">
                         <div className="flex items-center gap-1 truncate" title={v.name}>
                           <span className="truncate">{v.name}</span>
+                          {isLiveChamp && <span className="text-[9px] px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-bold flex-shrink-0">CANLI</span>}
                           {isSelected && <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>}
                         </div>
                       </td>

@@ -136,10 +136,21 @@ export const ConfluenceHUD: React.FC = () => {
       {confluence?.eventBlackoutActive && (
         <div
           data-testid="event-blackout-banner"
-          className="flex items-center space-x-2 px-3 py-2 bg-[#f6465d]/15 border border-[#f6465d]/50 rounded text-[#f6465d] text-xs font-bold tracking-wide animate-pulse"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#f6465d]/15 border border-[#f6465d]/50 rounded text-[#f6465d] text-xs font-bold tracking-wide animate-pulse"
         >
-          <ShieldAlert className="w-4 h-4 flex-shrink-0 text-[#f6465d]" />
-          <span>ECONOMIC EVENT BLACKOUT: +/-15m Freeze Active (High-Impact Catalyst Window)</span>
+          <div className="flex items-center space-x-2">
+            <ShieldAlert className="w-4 h-4 flex-shrink-0 text-[#f6465d]" />
+            <span>
+              ECONOMIC EVENT BLACKOUT: +/-15m Freeze Active
+              {confluence.eventBlackoutName ? ` (${confluence.eventBlackoutName})` : ''}
+            </span>
+          </div>
+          {typeof confluence.eventBlackoutRemainingSec === 'number' && confluence.eventBlackoutRemainingSec > 0 && (
+            <span className="px-2 py-0.5 rounded bg-[#f6465d]/25 border border-[#f6465d]/50 tabular-nums font-mono text-[11px]">
+              {String(Math.floor(confluence.eventBlackoutRemainingSec / 60)).padStart(2, '0')}:
+              {String(Math.floor(confluence.eventBlackoutRemainingSec % 60)).padStart(2, '0')} qaldı
+            </span>
+          )}
         </div>
       )}
 

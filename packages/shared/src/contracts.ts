@@ -98,6 +98,8 @@ export interface ConfluenceSnapshot {
   latestSweep: LiquiditySweep | null;
   blockReason?: BlockReason | null;
   eventBlackoutActive?: boolean;
+  eventBlackoutRemainingSec?: number;
+  eventBlackoutName?: string;
   noiseBandActive?: boolean;
   noiseBand?: NoiseBandTelemetry;
   sizingBreakdown?: SizingBreakdown;

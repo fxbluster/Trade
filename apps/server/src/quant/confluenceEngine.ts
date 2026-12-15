@@ -477,6 +477,12 @@ export class ConfluenceEngine {
       latestSweep,
       blockReason: effectiveBlockReason,
       eventBlackoutActive,
+      ...(eventBlackoutActive && gateCheck.remainingSeconds !== undefined
+        ? { eventBlackoutRemainingSec: gateCheck.remainingSeconds }
+        : {}),
+      ...(eventBlackoutActive && gateCheck.eventName
+        ? { eventBlackoutName: gateCheck.eventName }
+        : {}),
       noiseBandActive,
       noiseBand: noiseBandTelemetry,
       factorOutputs,
@@ -500,7 +506,13 @@ export class ConfluenceEngine {
     prevCandle15m?: KlineCandle,
     atr14?: number,
     adx14?: number
-  ): { blocked: boolean; reason?: BlockReason; details?: string } {
+  ): {
+    blocked: boolean;
+    reason?: BlockReason;
+    details?: string;
+    remainingSeconds?: number;
+    eventName?: string;
+  } {
     const now = timestamp ?? Date.now();
 
     // 1. Economic Event Blackout Gate (+/- 15m)
@@ -510,6 +522,8 @@ export class ConfluenceEngine {
         blocked: true,
         reason: 'BLOCKED_EVENT_BLACKOUT',
         details: `Blackout active for ${blackout.eventName ?? 'Economic Event'} (${blackout.remainingSeconds ?? 0}s remaining)`,
+        remainingSeconds: blackout.remainingSeconds,
+        eventName: blackout.eventName,
       };
     }
 

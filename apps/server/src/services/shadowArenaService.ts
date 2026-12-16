@@ -99,10 +99,11 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_fast_be_xrp',
     name: 'Wing 2: Fast BE + XRP Strict',
-    description: 'Combines Fast BE (1.25x ATR, min 0.22%) with XRPUSDT >= 76 strict entry gate',
+    description: 'Combines Fast BE (1.25x ATR, min 0.22%) with XRPUSDT >= 76 & macro counter-trend >= 85 guard',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
+    macroCounterTrendMinScore: 85,
     beTriggerAtrMult: 1.25,
     beMinPct: 0.0022,
     symbolMinScores: { XRPUSDT: 76 },
@@ -189,11 +190,12 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_alts_strict',
     name: 'Wing 7: Alts Strict (SOL+XRP)',
-    description: 'Trades strictly SOLUSDT & XRPUSDT with >= 74 consensus threshold',
+    description: 'Trades strictly SOLUSDT & XRPUSDT with >= 74 threshold & macro counter-trend >= 85 guard',
     enabled: true,
     consensusThreshold: 74,
     allowedSymbols: ['SOLUSDT', 'XRPUSDT'],
     counterImpulseGuardPct: 0.012,
+    macroCounterTrendMinScore: 85,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 2,
     requireProtectedForSlot2: true,
@@ -222,10 +224,12 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_tight_defense',
     name: 'Wing 9: Tight Defense',
-    description: 'Capital preservation: SL 1.6x ATR, 0.9% counter-impulse guard, BE 1.2x, $125 risk',
+    description: 'Capital preservation: SL 1.6x ATR, 0.9% guard, BE 1.2x, macro/momentum counter-trend >= 85, $125 risk',
     enabled: true,
     consensusThreshold: 72,
     counterImpulseGuardPct: 0.009,
+    counterMomentumSellMinScore: 85,
+    macroCounterTrendMinScore: 85,
     slAtrMult: 1.6,
     tp1AtrMult: 2.5,
     tp2AtrMult: 4.0,
@@ -242,10 +246,11 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_multi_slot_3',
     name: 'Wing 10: Active 3-Slot',
-    description: 'Protected 3-Slot (Slot 2>=70, Slot 3>=76 unlocked once prior positions protected)',
+    description: 'Protected 3-Slot with macro counter-trend >= 85 guard (Slot 2>=70, unlocked once prior protected)',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
+    macroCounterTrendMinScore: 85,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 3,
     requireProtectedForSlot2: true,
@@ -407,6 +412,22 @@ export function evaluateShadowSignalOverrides(
   if (!blockReason && antiImpulseBlocked) {
     blockReason = 'ANTI_IMPULSE_SELL_BLOCKED';
   }
+  let macroCounterBlocked = false;
+  if (variant.macroCounterTrendMinScore) {
+    const macroPillar = snap.pillars.find((p) => p.id === 'MACRO_REGIME');
+    const isMacroOpposite =
+      macroPillar &&
+      macroPillar.score >= 70 &&
+      ((side === 'BUY' && macroPillar.bias === 'BEARISH') ||
+        (side === 'SELL' && macroPillar.bias === 'BULLISH'));
+    if (isMacroOpposite) {
+      minThreshold = Math.max(minThreshold, variant.macroCounterTrendMinScore);
+      if (score < minThreshold) macroCounterBlocked = true;
+    }
+  }
+  if (!blockReason && macroCounterBlocked) {
+    blockReason = 'MACRO_COUNTER_TREND_BLOCKED';
+  }
   const eligible = !blockReason && snap.consensusMet && score >= minThreshold;
   return { eligible, side, score, blockReason };
 }
@@ -557,6 +578,8 @@ export class ShadowArenaService {
       for (const state of this.variants.values()) {
         state.pendingChases.clear();
         for (const trade of state.openPositions.values()) {
+          // Do not drain trades that already belong to the target regimeId (e.g. boot hydrate -> loadRegimeState)
+          if (trade.regime_id === regimeId) continue;
           const drainState: VariantRuntimeState = {
             config: { ...state.config },
             startedAt: state.startedAt,
@@ -599,10 +622,19 @@ export class ShadowArenaService {
 
     this.activeRegimeId = regimeId;
     const snapshotById = new Map((snapshots ?? []).map((s) => [s.variantId, s]));
+    const dbVariantsById = new Map(this.repo.listVariants().map((r) => [r.id, r]));
+    const openTradesForRegime = this.repo
+      .listOpenTrades()
+      .filter((t) => (t.regime_id ?? regimeId) === regimeId);
     const nowMs = Date.now();
 
     for (const [variantId, state] of this.variants.entries()) {
       state.openPositions.clear();
+      for (const t of openTradesForRegime) {
+        if (t.variant_id === variantId && !this.drainingPositions.has(t.id)) {
+          state.openPositions.set(t.symbol.toUpperCase(), t);
+        }
+      }
       state.pendingChases.clear();
       state.dirtyOpenTradeIds.clear();
       state.lastPeakFlushByTradeId.clear();
@@ -611,18 +643,26 @@ export class ShadowArenaService {
       state.lastFundingEpochByTradeId.clear();
 
       const snap = snapshotById.get(variantId);
+      const dbRow = dbVariantsById.get(variantId);
+      const preset = this.initialPresets.find((p) => p.id === variantId);
       if (snap) {
         state.config = {
           ...snap.config,
           enabled: snap.enabled,
           ...(snap.config.symbolMinScores ? { symbolMinScores: { ...snap.config.symbolMinScores } } : {}),
           ...(snap.config.pillarWeights ? { pillarWeights: { ...snap.config.pillarWeights } } : {}),
+          ...(preset?.macroCounterTrendMinScore !== undefined && snap.config.macroCounterTrendMinScore === undefined
+            ? { macroCounterTrendMinScore: preset.macroCounterTrendMinScore }
+            : {}),
+          ...(preset?.counterMomentumSellMinScore !== undefined && snap.config.counterMomentumSellMinScore === undefined
+            ? { counterMomentumSellMinScore: preset.counterMomentumSellMinScore }
+            : {}),
         };
         state.startedAt = snap.startedAt;
         state.resetAt = snap.resetAt;
-        state.consecutiveLosses = snap.consecutiveLosses;
-        state.cooldownUntil = snap.cooldownUntil;
-        state.lastCloseAt = snap.lastCloseAt;
+        state.consecutiveLosses = Math.max(snap.consecutiveLosses, dbRow?.consecutive_losses ?? 0);
+        state.cooldownUntil = Math.max(snap.cooldownUntil, dbRow?.cooldown_until ?? 0);
+        state.lastCloseAt = Math.max(snap.lastCloseAt, dbRow?.last_close_at ?? 0);
         state.lastSlCloseAtBySym = new Map(
           Object.entries(snap.lastSlCloseAtBySym ?? {}).map(([k, v]) => [k, Number(v) || 0])
         );

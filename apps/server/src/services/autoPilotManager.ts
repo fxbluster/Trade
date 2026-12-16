@@ -2154,8 +2154,8 @@ export class AutoPilotManager {
     }
 
     if (trade.stop_loss && trade.stop_loss > 0) {
-      if (trade.side === 'BUY' && markPrice <= trade.stop_loss) {
-        console.warn(`[AutoPilot Watchdog] Long markPrice ${markPrice} <= SL ${trade.stop_loss}. Emergency closing.`);
+      if (trade.side === 'BUY' && markPrice <= trade.stop_loss * 0.9997) {
+        console.warn(`[AutoPilot Watchdog] Long markPrice ${markPrice} <= SL ${trade.stop_loss} (-0.03% buffer). Emergency closing.`);
         this.state = 'CLOSING';
         this.tradesRepo.update(trade.id, { status: 'CLOSING_IN_PROGRESS' });
         this.broadcastStatus();
@@ -2167,8 +2167,8 @@ export class AutoPilotManager {
         }
         return;
       }
-      if (trade.side === 'SELL' && markPrice >= trade.stop_loss) {
-        console.warn(`[AutoPilot Watchdog] Short markPrice ${markPrice} >= SL ${trade.stop_loss}. Emergency closing.`);
+      if (trade.side === 'SELL' && markPrice >= trade.stop_loss * 1.0003) {
+        console.warn(`[AutoPilot Watchdog] Short markPrice ${markPrice} >= SL ${trade.stop_loss} (+0.03% buffer). Emergency closing.`);
         this.state = 'CLOSING';
         this.tradesRepo.update(trade.id, { status: 'CLOSING_IN_PROGRESS' });
         this.broadcastStatus();

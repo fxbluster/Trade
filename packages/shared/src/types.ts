@@ -140,6 +140,7 @@ export interface ShadowVariantConfig {
   minDirectionalVotes?: number;
   tp1CloseRatio?: number;
   counterMomentumSellMinScore?: number;
+  macroCounterTrendMinScore?: number;
   maxConcurrentPositions: number;
   requireProtectedForSlot2?: boolean;
   slot2MinScore?: number;
@@ -155,6 +156,7 @@ export interface ShadowVariantConfig {
 export interface ShadowTradeRecord {
   id: string;
   variant_id: string;
+  regime_id?: string | null;
   symbol: string;
   side: TradeSide;
   status: 'OPEN' | 'PARTIALLY_CLOSED' | 'CLOSED';

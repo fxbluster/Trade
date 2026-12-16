@@ -127,6 +127,7 @@ export interface AutoPilotConfig {
   timeDecayMs?: number;
   counterImpulseGuardPct?: number;
   counterMomentumSellMinScore?: number;
+  macroCounterTrendMinScore?: number;
   maxConcurrentPositions?: number;
   requireProtectedForSlot2?: boolean;
   slot2MinScore?: number;

@@ -247,6 +247,19 @@ export class RegimeChampionManager {
 
     if (existingChamp && existingChamp.initialized === 1 && existingSnaps.length > 0) {
       const champConfig = this.parseChampionConfig(existingChamp.config_json);
+      if (
+        existingChamp.champion_variant_id !== champConfig.id ||
+        existingChamp.champion_name !== champConfig.name
+      ) {
+        this.deps.regimeRepo.upsertChampion({
+          regime_id: this.activeYol,
+          champion_variant_id: champConfig.id,
+          champion_name: champConfig.name,
+          config_json: JSON.stringify(champConfig),
+          initialized: 1,
+          updated_at: existingChamp.updated_at,
+        });
+      }
       this.deps.shadowArenaService.loadRegimeState(
         this.activeYol,
         fromDbSnapshots(existingSnaps)
@@ -319,6 +332,19 @@ export class RegimeChampionManager {
 
     if (targetChamp && targetChamp.initialized === 1 && targetSnaps.length > 0) {
       incomingChampConfig = this.parseChampionConfig(targetChamp.config_json);
+      if (
+        targetChamp.champion_variant_id !== incomingChampConfig.id ||
+        targetChamp.champion_name !== incomingChampConfig.name
+      ) {
+        this.deps.regimeRepo.upsertChampion({
+          regime_id: toYol,
+          champion_variant_id: incomingChampConfig.id,
+          champion_name: incomingChampConfig.name,
+          config_json: JSON.stringify(incomingChampConfig),
+          initialized: 1,
+          updated_at: targetChamp.updated_at,
+        });
+      }
       this.deps.shadowArenaService.loadRegimeState(toYol, fromDbSnapshots(targetSnaps));
     } else {
       this.deps.shadowArenaService.loadRegimeState(toYol);
@@ -337,10 +363,12 @@ export class RegimeChampionManager {
       );
       this.deps.shadowArenaService.loadRegimeState(toYol, seededSnaps);
 
-      incomingChampConfig = seededSnaps[0]?.config ?? outgoingChampConfig;
+      const defaultSnap =
+        seededSnaps.find((s) => s.variantId === DEFAULT_SHADOW_VARIANTS[0]!.id) ?? seededSnaps[0];
+      incomingChampConfig = defaultSnap?.config ?? outgoingChampConfig;
       this.deps.regimeRepo.upsertChampion({
         regime_id: toYol,
-        champion_variant_id: DEFAULT_SHADOW_VARIANTS[0]!.id,
+        champion_variant_id: incomingChampConfig.id,
         champion_name: incomingChampConfig.name,
         config_json: JSON.stringify(incomingChampConfig),
         initialized: 1,

@@ -79,11 +79,25 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
    * `GET /api/audit/blocks?sinceMs=...` cavabı ilə kəsişdirərək qaçırılan dalğaların başlanğıcında hansı coinlərin `>= threshold` siqnal verib hansı səbəblə (`LOCKED_BY_<COIN>`, `WAIT_SLOT1_PROTECTED`, `ANTI_IMPULSE_SELL_BLOCKED` və s.) bloklandığını dəqiq göstər.
    * `audit/daily` içindən `sub_threshold_impulses`, `blocked_setups` və bütün `FAILED` / `ABORTED` Maker Chase əməliyyatlarını çıxar.
    * **MƏCBURİ SERVER LOQ SKANI:** `railway_mcp:get-logs` (`projectId`, `environmentId`, `serviceId`, `limit: 200`) çağırıb `ExchangeDegradedError` (Rate Limit), `Circuit Breaker`, `ABORTED`, `ERROR` xətalarını yoxla.
-3. **Kvant Faktorları, Sütunlar və Kölgə Yarışı Telemetriyası:**
-   * `/api/audit/daily?session=all&format=json` içindən `factor_attribution_summary` (`IC`, `IR`, `empiricalHitRate`) və `GET /api/shadow/leaderboard` (variantların `rejectionCounts` daxil) nəticələrini çıxar.
-   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv versiyada (və əsas Kölgə variantlarında) tam `SL` vurmuş və ya `peak_mfe <= 0` / yüksək MAE (`worst_price`) olmuş zərərli əməliyyatları `trade_id` üzrə `/api/audit/daily?session=all&format=json` və `/api/shadow/trades?variantId=...&limit=100` içindən tapıb **hər birini tək-tək** yoxla:
+3. **10 Müstəqil Qanad (`Wing 1`–`Wing 10`) & Kvant Faktorları Təftişi (Hər Qanada Ayrı-Ayrı Baxış):**
+   * `/api/audit/daily?session=all&format=json` içindən `factor_attribution_summary` (`IC`, `IR`, `empiricalHitRate`) və `GET /api/shadow/leaderboard` (bütün `10` qanadın nəticələri + `rejectionCounts`) + `GET /api/regime/status` (`activeYol`, `pendingYol`, `recentPromotions`) çıxar.
+   * **MƏCBURİ 10-QANAD FƏRDİ TƏFTİŞİ (`Wing 1`..`Wing 10`):** Hər bir qanad üçün `/api/shadow/trades?variantId=<id>&limit=100` və `/api/audit/blocks?sinceMs=...&source=<id>` çəkib aşağıdakıları **hər qanad üçün ayrı-ayrı** çıxar:
+     - Fərdi statistika: `trades`, `W/L`, `WR%`, `PF`, `MaxDD`, `Net PnL`, `Fee/|Gross|`.
+     - Ən pis zərərli əməliyyatların tək-tək təftişi (`pillars_json` vs `factor_telemetry_json`, `worst_price` MAE, `peak_mfe`).
+     - Bloklanma səbəbləri (`rejectionCounts` — `LOCKED_BY_*`, `WAIT_SLOT1_PROTECTED`, `MIN_DIRECTIONAL_VOTES`, `SYMBOL_NOT_ALLOWED` və s.) və qaçırılan dalğalar.
+     - **Klon / Təkrar Yoxlaması:** İki qanadın əməliyyatları və ya nəticələri `>= 80%` üst-üstə düşürsə `[DEF-XX]` kimi qeyd et ki, 10 qanadın çeşidliliyi qorunsun.
+   * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv canlı çempionda və hər qanadda tam `SL` vurmuş və ya `peak_mfe <= 0` olmuş zərərli əməliyyatları `trade_id` üzrə tapıb **hər birini tək-tək** yoxla:
      - `pillars_json` ilə `factor_telemetry_json` nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz), `worst_price` (MAE) və `score` dəyərlərini yoxla.
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.
+
+## 4B. Tərəfsiz Goldfish Subagent Protokolu (Anti-Bias & Zero-Roleplay)
+
+Audit datası yığıldıqdan sonra öz tək baxışınla kifayətlənmə — nəticələri **heç bir əvvəlki söhbət tarixçəsi görməyən 3 paralel, tərəfsiz Goldfish subagentinə** (`invoke_subagent`, yalnız xam faktlar/JSON statistikası ilə; söhbət içi uydurma dialoq/roleplay QADAĞANDIR) ötür:
+1. **Goldfish 1 (`Execution & Telemetry Auditor`):** İcra keyfiyyəti, Maker/Taker komissiya nisbəti, `FAILED` chase-lər, `Qty invalid` xətaları, `tracked: false` pozisiyalar və `1s` Recorder sağlamlığını yoxlayır.
+2. **Goldfish 2 (`10-Wing Strategy & Diversity Critic`):** Hər 10 qanadın (`Wing 1`–`Wing 10`) fərdi PnL/PF/WR göstəricisini, zərərli əməliyyatlardakı `pillars_json` vs `factor_telemetry_json` uyğunsuzluğunu və qanadlar arası `>= 80%` təkrarlanmanı tənqid edir.
+3. **Goldfish 3 (`Missed Waves & PropFirm Risk Auditor`):** `1h >= 1.5%` / `4h >= 2.5%` / `1m` flash spike dalğalarını `rejectionCounts` ilə kəsişdirir, `BUY` vs `SELL` asimmetriyasını, `EVENT_BLACKOUT_UNWIND` zərərlərini və HyroTrader/Upcomers drawdown təhlükəsizliyini yoxlayır.
+
+3 Goldfish-in tapıntılarını təsdiqləyib yalnız faktiki rəqəmlərlə yekun **TradeOS-v2 Kvant Audit Raporu**nda birləşdir.
 4. **Birja İcrası, Komissiya İtkisi və Qoruma Mexanizmləri:**
    * Saf aktiv versiyada `fees_usd / |gross_pnl|` nisbətini hesabla (**Xəbərdarlıq həddi:** `> 0.35` və ya `expectedFeeToTp1Pct > 10%` olarsa `[DEF-XX]` kimi işarələ).
    * `decision_logs.sizing_breakdown_json` (və `shadow_trades.sizing_breakdown_json`) içində aktiv konfiqdəki (`GET /api/audit/config`) `SL/TP` həndəsəsinə uyğunluğu yoxla.

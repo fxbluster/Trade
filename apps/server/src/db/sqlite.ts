@@ -402,6 +402,15 @@ export function ensureShadowArenaSchema(db: DatabaseSync): void {
   if (!cols.has('regime_id')) {
     db.exec("ALTER TABLE shadow_trades ADD COLUMN regime_id TEXT NOT NULL DEFAULT 'LEGACY'");
   }
+  if (!cols.has('tp1_hit_at')) {
+    db.exec('ALTER TABLE shadow_trades ADD COLUMN tp1_hit_at INTEGER');
+  }
+  if (!cols.has('be_triggered_at')) {
+    db.exec('ALTER TABLE shadow_trades ADD COLUMN be_triggered_at INTEGER');
+  }
+  if (!cols.has('funding_pnl_usd')) {
+    db.exec('ALTER TABLE shadow_trades ADD COLUMN funding_pnl_usd REAL NOT NULL DEFAULT 0');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_shadow_trades_regime_status ON shadow_trades(regime_id, status);');
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_shadow_trades_regime_variant_closed ON shadow_trades(regime_id, variant_id, closed_at DESC);'
@@ -452,6 +461,22 @@ const REGIME_SCHEMA_DDL = `
  */
 export function ensureRegimeSchema(db: DatabaseSync): void {
   db.exec(REGIME_SCHEMA_DDL);
+  const snapCols = new Set(
+    (db.prepare('PRAGMA table_info(regime_shadow_snapshots)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!snapCols.has('rejection_counts_json')) {
+    db.exec("ALTER TABLE regime_shadow_snapshots ADD COLUMN rejection_counts_json TEXT NOT NULL DEFAULT '{}'");
+  }
+  const promoCols = new Set(
+    (db.prepare('PRAGMA table_info(regime_promotions)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!promoCols.has('transition_type')) {
+    db.exec("ALTER TABLE regime_promotions ADD COLUMN transition_type TEXT NOT NULL DEFAULT 'NORMAL_PROMOTION'");
+  }
 }
 
 /**
@@ -2673,10 +2698,10 @@ export class ShadowTradesRepo {
         INSERT INTO shadow_trades (
           id, variant_id, symbol, side, status, entry_price, exit_price,
           initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
-          tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
-          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+          tp1_hit, tp1_hit_at, is_breakeven, be_triggered_at, trailing_stop_active, peak_price, peak_mfe, worst_price,
+          partial_realized_pnl_usd, funding_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
           pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id, opened_at, closed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         trade.id,
@@ -2694,12 +2719,15 @@ export class ShadowTradesRepo {
         trade.remaining_qty,
         trade.atr,
         trade.tp1_hit,
+        trade.tp1_hit_at ?? null,
         trade.is_breakeven,
+        trade.be_triggered_at ?? null,
         trade.trailing_stop_active,
         trade.peak_price,
         trade.peak_mfe,
         trade.worst_price,
         trade.partial_realized_pnl_usd,
+        trade.funding_pnl_usd ?? 0,
         trade.realized_pnl_usd,
         trade.fees_usd,
         trade.exit_reason,
@@ -2718,9 +2746,9 @@ export class ShadowTradesRepo {
       .prepare(`
         UPDATE shadow_trades SET
           status = ?, exit_price = ?, stop_loss = ?, remaining_qty = ?,
-          tp1_hit = ?, is_breakeven = ?, trailing_stop_active = ?,
+          tp1_hit = ?, tp1_hit_at = ?, is_breakeven = ?, be_triggered_at = ?, trailing_stop_active = ?,
           peak_price = ?, peak_mfe = ?, worst_price = ?,
-          partial_realized_pnl_usd = ?, realized_pnl_usd = ?, fees_usd = ?,
+          partial_realized_pnl_usd = ?, funding_pnl_usd = ?, realized_pnl_usd = ?, fees_usd = ?,
           exit_reason = ?, closed_at = ?
         WHERE id = ?
       `)
@@ -2730,12 +2758,15 @@ export class ShadowTradesRepo {
         trade.stop_loss,
         trade.remaining_qty,
         trade.tp1_hit,
+        trade.tp1_hit_at ?? null,
         trade.is_breakeven,
+        trade.be_triggered_at ?? null,
         trade.trailing_stop_active,
         trade.peak_price,
         trade.peak_mfe,
         trade.worst_price,
         trade.partial_realized_pnl_usd,
+        trade.funding_pnl_usd ?? 0,
         trade.realized_pnl_usd,
         trade.fees_usd,
         trade.exit_reason,
@@ -2894,6 +2925,7 @@ export interface RegimeShadowSnapshotRow {
   cooldown_until: number;
   last_close_at: number;
   last_sl_close_by_sym_json: string;
+  rejection_counts_json?: string;
 }
 
 export interface RegimePromotionRow {
@@ -2906,6 +2938,7 @@ export interface RegimePromotionRow {
   candidate_mdd: number;
   trades_count: number;
   promoted_at: number;
+  transition_type?: 'NORMAL_PROMOTION' | 'EMERGENCY_RESCUE' | 'AUTO_DEMOTION';
 }
 
 /**
@@ -2966,8 +2999,8 @@ export class RegimeRepo {
       const stmt = this.db.prepare(`
         INSERT INTO regime_shadow_snapshots (
           regime_id, variant_id, config_json, enabled, started_at, reset_at,
-          consecutive_losses, cooldown_until, last_close_at, last_sl_close_by_sym_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          consecutive_losses, cooldown_until, last_close_at, last_sl_close_by_sym_json, rejection_counts_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(regime_id, variant_id) DO UPDATE SET
           config_json = excluded.config_json,
           enabled = excluded.enabled,
@@ -2976,7 +3009,8 @@ export class RegimeRepo {
           consecutive_losses = excluded.consecutive_losses,
           cooldown_until = excluded.cooldown_until,
           last_close_at = excluded.last_close_at,
-          last_sl_close_by_sym_json = excluded.last_sl_close_by_sym_json
+          last_sl_close_by_sym_json = excluded.last_sl_close_by_sym_json,
+          rejection_counts_json = excluded.rejection_counts_json
       `);
       for (const snap of snapshots) {
         stmt.run(
@@ -2989,7 +3023,8 @@ export class RegimeRepo {
           snap.consecutive_losses,
           snap.cooldown_until,
           snap.last_close_at,
-          snap.last_sl_close_by_sym_json
+          snap.last_sl_close_by_sym_json,
+          snap.rejection_counts_json ?? '{}'
         );
       }
     });
@@ -3000,8 +3035,8 @@ export class RegimeRepo {
       .prepare(`
         INSERT INTO regime_promotions (
           regime_id, from_variant_id, to_variant_id, candidate_pf,
-          baseline_pf, candidate_mdd, trades_count, promoted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          baseline_pf, candidate_mdd, trades_count, promoted_at, transition_type
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         row.regime_id,
@@ -3011,7 +3046,8 @@ export class RegimeRepo {
         row.baseline_pf,
         row.candidate_mdd,
         row.trades_count,
-        row.promoted_at
+        row.promoted_at,
+        row.transition_type ?? 'NORMAL_PROMOTION'
       );
   }
 

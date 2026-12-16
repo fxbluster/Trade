@@ -247,6 +247,7 @@ export interface ShadowVariantSnapshot {
   cooldownUntil: number;
   lastCloseAt: number;
   lastSlCloseAtBySym: Record<string, number>;
+  rejectionCounts?: Record<string, number>;
 }
 
 type RegimeAwareShadowTradesRepo = ShadowTradesRepo & {
@@ -466,6 +467,7 @@ export class ShadowArenaService {
       cooldownUntil: state.cooldownUntil,
       lastCloseAt: state.lastCloseAt,
       lastSlCloseAtBySym: Object.fromEntries(state.lastSlCloseAtBySym),
+      rejectionCounts: Object.fromEntries(state.rejectionCounts),
     }));
   }
 
@@ -543,6 +545,9 @@ export class ShadowArenaService {
         state.lastCloseAt = snap.lastCloseAt;
         state.lastSlCloseAtBySym = new Map(
           Object.entries(snap.lastSlCloseAtBySym ?? {}).map(([k, v]) => [k, Number(v) || 0])
+        );
+        state.rejectionCounts = new Map(
+          Object.entries(snap.rejectionCounts ?? {}).map(([k, v]) => [k, Number(v) || 0])
         );
       } else {
         const preset = this.initialPresets.find((p) => p.id === variantId) ?? state.config;
@@ -1041,7 +1046,7 @@ export class ShadowArenaService {
         if (rate !== undefined && rate !== null && Number.isFinite(rate) && rate !== 0) {
           const notional = trade.remaining_qty * markPrice;
           const fundingPnl = isBuy ? -(notional * rate) : notional * rate;
-          trade.partial_realized_pnl_usd = Number((trade.partial_realized_pnl_usd + fundingPnl).toFixed(4));
+          trade.funding_pnl_usd = Number(((trade.funding_pnl_usd ?? 0) + fundingPnl).toFixed(4));
           criticalChanged = true;
         }
       }
@@ -1091,6 +1096,7 @@ export class ShadowArenaService {
         trade.fees_usd = Number((trade.fees_usd + exitFeeHalf).toFixed(4));
         trade.remaining_qty = Number((trade.remaining_qty - halfQty).toFixed(4));
         trade.tp1_hit = 1;
+        trade.tp1_hit_at = nowMs;
         trade.status = 'PARTIALLY_CLOSED';
         const postTp1Sl = Number(
           (isBuy ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988).toFixed(priceDecimals)
@@ -1111,6 +1117,7 @@ export class ShadowArenaService {
     const beMinPct = state.config.beMinPct ?? 0.0085;
     if (trade.is_breakeven === 0 && profitPerUnit >= Math.max(beAtrMult * tradeAtr, trade.entry_price * beMinPct)) {
       trade.is_breakeven = 1;
+      trade.be_triggered_at = nowMs;
       const minNetSl = Number(
         (isBuy ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
       );
@@ -1263,7 +1270,9 @@ export class ShadowArenaService {
       : (trade.entry_price - effectiveExitPrice) * trade.remaining_qty;
     const exitFeeRem = effectiveExitPrice * trade.remaining_qty * feeRate;
 
-    const totalRealized = Number((trade.partial_realized_pnl_usd + grossRem).toFixed(4));
+    const totalRealized = Number(
+      (trade.partial_realized_pnl_usd + (trade.funding_pnl_usd ?? 0) + grossRem).toFixed(4)
+    );
     const totalFees = Number((trade.fees_usd + exitFeeRem).toFixed(4));
     const netPnl = totalRealized - totalFees;
 

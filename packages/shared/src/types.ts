@@ -168,12 +168,15 @@ export interface ShadowTradeRecord {
   remaining_qty: number;
   atr: number;
   tp1_hit: number;
+  tp1_hit_at?: number | null;
   is_breakeven: number;
+  be_triggered_at?: number | null;
   trailing_stop_active: number;
   peak_price: number;
   peak_mfe: number;
   worst_price: number;
   partial_realized_pnl_usd: number;
+  funding_pnl_usd?: number;
   realized_pnl_usd: number;
   fees_usd: number;
   exit_reason: string | null;
@@ -249,6 +252,7 @@ export interface RegimePromotionEvent {
   candidateMdd: number;
   tradesCount: number;
   promotedAt: number;
+  transitionType?: 'NORMAL_PROMOTION' | 'EMERGENCY_RESCUE' | 'AUTO_DEMOTION';
 }
 
 export interface RegimeStatusResponse {

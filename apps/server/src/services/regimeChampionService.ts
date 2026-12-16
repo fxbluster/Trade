@@ -146,6 +146,7 @@ function toDbSnapshots(
     cooldown_until: s.cooldownUntil,
     last_close_at: s.lastCloseAt,
     last_sl_close_by_sym_json: JSON.stringify(s.lastSlCloseAtBySym ?? {}),
+    rejection_counts_json: JSON.stringify(s.rejectionCounts ?? {}),
   }));
 }
 
@@ -170,6 +171,13 @@ function fromDbSnapshots(rows: RegimeShadowSnapshotRow[]): ShadowVariantSnapshot
       lastSlCloseAtBySym = {};
     }
 
+    let rejectionCounts: Record<string, number> = {};
+    try {
+      rejectionCounts = JSON.parse(row.rejection_counts_json || '{}') as Record<string, number>;
+    } catch {
+      rejectionCounts = {};
+    }
+
     return {
       variantId: row.variant_id,
       config: parsedConfig,
@@ -180,6 +188,7 @@ function fromDbSnapshots(rows: RegimeShadowSnapshotRow[]): ShadowVariantSnapshot
       cooldownUntil: row.cooldown_until,
       lastCloseAt: row.last_close_at,
       lastSlCloseAtBySym,
+      rejectionCounts,
     };
   });
 }
@@ -505,6 +514,7 @@ export class RegimeChampionManager {
         candidate_mdd: targetMdd,
         trades_count: liveStats.count,
         promoted_at: nowMs,
+        transition_type: 'AUTO_DEMOTION',
       });
     });
 
@@ -609,6 +619,7 @@ export class RegimeChampionManager {
         candidate_mdd: winner.maxDrawdownUsd,
         trades_count: winner.trades,
         promoted_at: nowMs,
+        transition_type: isEmergencyRescue ? 'EMERGENCY_RESCUE' : 'NORMAL_PROMOTION',
       });
     });
 
@@ -700,6 +711,7 @@ export class RegimeChampionManager {
       candidateMdd: p.candidate_mdd,
       tradesCount: p.trades_count,
       promotedAt: p.promoted_at,
+      ...(p.transition_type ? { transitionType: p.transition_type } : {}),
     }));
 
     return {

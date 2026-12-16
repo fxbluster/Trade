@@ -1067,12 +1067,13 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     const query = (req.query || {}) as Record<string, string>;
     const sinceMs = query.sinceMs ? Number(query.sinceMs) : undefined;
     const limit = query.limit ? Number(query.limit) : 200;
-    const events = ctx.gateBlocksRepo.listSince({
+    const rawEvents = ctx.gateBlocksRepo.listSince({
       sinceMs: Number.isFinite(sinceMs) ? sinceMs : undefined,
       source: query.source?.trim() || undefined,
       symbol: query.symbol?.trim() || undefined,
-      limit: Number.isFinite(limit) ? limit : 200,
+      limit: Number.isFinite(limit) ? Math.min(1000, Math.max(1, limit)) : 200,
     });
+    const events = rawEvents.map((e) => ({ ...e, reason: e.gate_reason }));
     sendJson(res, 200, { events });
   });
 
@@ -1320,6 +1321,10 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         'decision_logs',
         'execution_chase_logs',
         'pillar_telemetry',
+        'pillar_telemetry_events',
+        'factor_telemetry',
+        'factor_telemetry_records',
+        'gate_block_events',
         'propfirm_daily_snapshots',
         'propfirm_challenge_cycles',
       ];
@@ -1562,12 +1567,17 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
     const query = (req.query || {}) as Record<string, string>;
     const variantId = query.variantId ? String(query.variantId).trim() : undefined;
+    const regimeId = query.regimeId ? String(query.regimeId).trim() : undefined;
     const rawLimit = query.limit !== undefined ? Number(query.limit) : 50;
-    if (!Number.isFinite(rawLimit) || rawLimit < 1 || rawLimit > 100) {
-      return sendJson(res, 400, { error: 'Invalid limit parameter (must be 1..100)' });
+    if (!Number.isFinite(rawLimit) || rawLimit < 1 || rawLimit > 500) {
+      return sendJson(res, 400, { error: 'Invalid limit parameter (must be 1..500)' });
     }
     sendJson(res, 200, {
-      trades: ctx.shadowArenaService.listTrades(variantId || undefined, Math.floor(rawLimit)),
+      trades: ctx.shadowArenaService.listTrades(
+        variantId || undefined,
+        Math.floor(rawLimit),
+        (regimeId as any) || undefined
+      ),
     });
   });
 

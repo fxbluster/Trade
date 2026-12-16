@@ -806,13 +806,17 @@ export class AutoPilotManager {
   ): void {
     try {
       const snap = this.getConfluenceForSymbol(sym).getSnapshot(sym);
-      if (!snap || !snap.consensusMet) return;
+      if (!snap) return;
       const side =
         snap.recommendedAction === 'BUY' || snap.recommendedAction === 'STRONG_BUY'
           ? 'BUY'
           : snap.recommendedAction === 'SELL' || snap.recommendedAction === 'STRONG_SELL'
             ? 'SELL'
-            : null;
+            : snap.consensusBias === 'BEARISH'
+              ? 'SELL'
+              : snap.consensusBias === 'BULLISH'
+                ? 'BUY'
+                : null;
       if (!side) return;
       const nowMs = Date.now();
       const key = `${sym}:${gateReason}`;
@@ -1655,11 +1659,23 @@ export class AutoPilotManager {
           }
         }
 
+        const chaseDurationMs = Date.now() - startTime;
+
+        if (finalStatus !== 'FILLED' || executedQty <= 0) {
+          // Safety net: Bybit /v5/order/history can lag 150-300ms after a PostOnly cancel race or IOC fill.
+          // Check live exchange positions before declaring FAILED so a filled position is never orphaned.
+          const liveFallbackPos = await this.broker.getPosition(symbol).catch(() => null);
+          if (liveFallbackPos && Math.abs(liveFallbackPos.positionAmt) > 0 && !this.tradesRepo.getActivePosition(this.broker.mode, symbol)) {
+            executedQty = Math.abs(liveFallbackPos.positionAmt);
+            effectivePrice = liveFallbackPos.entryPrice > 0 ? liveFallbackPos.entryPrice : effectivePrice;
+            finalStatus = 'FILLED';
+          }
+        }
+
         const actualNotionalUsd = executedQty > 0 ? executedQty * effectivePrice : notionalUsd;
         const feeSavedUsd = filledViaIocFallback
           ? 0
           : Number((actualNotionalUsd * 0.0003).toFixed(4));
-        const chaseDurationMs = Date.now() - startTime;
 
         this.executionChaseLogsRepo.insert({
           trade_id: tradeId,
@@ -1697,17 +1713,6 @@ export class AutoPilotManager {
           feeSavedVsTakerUsd: finalStatus === 'FILLED' ? feeSavedUsd : 0,
         };
         const serializedChaseTelemetry = JSON.stringify(finalChasingTelemetry);
-
-        if (finalStatus !== 'FILLED' || executedQty <= 0) {
-          // Safety net: Bybit /v5/order/history can lag 150-300ms after a PostOnly cancel race or IOC fill.
-          // Check live exchange positions before declaring FAILED so a filled position is never orphaned.
-          const liveFallbackPos = await this.broker.getPosition(symbol).catch(() => null);
-          if (liveFallbackPos && Math.abs(liveFallbackPos.positionAmt) > 0 && !this.tradesRepo.getActivePosition(this.broker.mode, symbol)) {
-            executedQty = Math.abs(liveFallbackPos.positionAmt);
-            effectivePrice = liveFallbackPos.entryPrice > 0 ? liveFallbackPos.entryPrice : effectivePrice;
-            finalStatus = 'FILLED';
-          }
-        }
 
         if (finalStatus !== 'FILLED' || executedQty <= 0) {
           const remaining = this.syncOpenTradesFromDb();
@@ -2399,6 +2404,21 @@ export class AutoPilotManager {
       }
     }
 
+    // Track worst_price (MAE) across ALL open ticks (including first 480s)
+    let trackedWorstPrice = trade.worst_price ?? trade.entry_price;
+    if (trade.status === 'OPEN' && trade.opened_at && trade.opened_at > 0) {
+      const prevWorst = this.worstPriceByTrade.get(trade.id) ?? trade.worst_price ?? trade.entry_price;
+      trackedWorstPrice =
+        trade.side === 'BUY' ? Math.min(prevWorst, markPrice) : Math.max(prevWorst, markPrice);
+      if (trackedWorstPrice !== prevWorst || !this.worstPriceByTrade.has(trade.id)) {
+        this.worstPriceByTrade.set(trade.id, trackedWorstPrice);
+        if (trackedWorstPrice !== prevWorst) {
+          this.tradesRepo.update(trade.id, { worst_price: trackedWorstPrice });
+          trade.worst_price = trackedWorstPrice;
+        }
+      }
+    }
+
     // Case 3: Opposite-Confluence Exit (v2.20: 480s hold guard, >= 78 opposite conviction for 60s, 0.15% deadband)
     if (this.config.oppositeExitEnabled) {
       const nowMs = Date.now();
@@ -2456,16 +2476,7 @@ export class AutoPilotManager {
 
     // Case 4: Stale Recovery Breakeven (20m+) & Time-Decay Exit (40m+) when TP1 has not hit
     if (trade.status === 'OPEN' && trade.opened_at && trade.opened_at > 0) {
-      const prevWorst = this.worstPriceByTrade.get(trade.id) ?? trade.worst_price ?? trade.entry_price;
-      const worstPrice =
-        trade.side === 'BUY' ? Math.min(prevWorst, markPrice) : Math.max(prevWorst, markPrice);
-      if (worstPrice !== prevWorst || !this.worstPriceByTrade.has(trade.id)) {
-        this.worstPriceByTrade.set(trade.id, worstPrice);
-        if (worstPrice !== prevWorst) {
-          this.tradesRepo.update(trade.id, { worst_price: worstPrice });
-          trade.worst_price = worstPrice;
-        }
-      }
+      const worstPrice = trackedWorstPrice;
 
       const nowMs = Date.now();
       const tradeAgeMs = nowMs - trade.opened_at;

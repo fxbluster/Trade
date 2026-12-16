@@ -468,11 +468,11 @@ export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now(
     { sql: 'DELETE FROM factor_telemetry WHERE timestamp < ?', args: [cutoff12h] },
     { sql: 'DELETE FROM pillar_telemetry_events WHERE timestamp < ?', args: [cutoff12h] },
     {
-      sql: "DELETE FROM factor_telemetry_records WHERE event_type = 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
+      sql: "DELETE FROM factor_telemetry_records WHERE trigger_type = 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
       args: [cutoff12h],
     },
     {
-      sql: "DELETE FROM factor_telemetry_records WHERE event_type != 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
+      sql: "DELETE FROM factor_telemetry_records WHERE trigger_type != 'SUB_THRESHOLD_IMPULSE' AND timestamp < ?",
       args: [cutoff30d],
     },
     { sql: 'DELETE FROM decision_logs WHERE trade_id IS NULL AND timestamp < ?', args: [cutoff3d] },
@@ -2779,14 +2779,14 @@ export class ShadowTradesRepo {
   }
 
   public listRecentTrades(variantId?: string, limit: number = 50, regimeId?: string): ShadowTradeRecord[] {
-    const safeLimit = Math.max(1, Math.min(100, limit));
+    const safeLimit = Math.max(1, Math.min(500, limit));
     const clauses: string[] = [];
     const args: (string | number)[] = [];
     if (variantId) {
       clauses.push('variant_id = ?');
       args.push(variantId);
     }
-    if (regimeId) {
+    if (regimeId && regimeId !== 'ALL') {
       clauses.push('regime_id = ?');
       args.push(regimeId);
     }

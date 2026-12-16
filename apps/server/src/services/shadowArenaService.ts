@@ -658,6 +658,18 @@ export class ShadowArenaService {
         }
         if (this.canPropFirmTrade && !this.canPropFirmTrade()) {
           state.pendingChases.delete(sym);
+          const snap = ctx.confluenceSnapshot;
+          if (snap && snap.consensusMet) {
+            const side =
+              snap.recommendedAction === 'BUY' || snap.recommendedAction === 'STRONG_BUY'
+                ? 'BUY'
+                : snap.recommendedAction === 'SELL' || snap.recommendedAction === 'STRONG_SELL'
+                  ? 'SELL'
+                  : null;
+            if (side) {
+              this.recordRejection(state, 'PROP_FIRM_HALTED', sym, side, snap.compositeScore ?? 0, markPrice, nowMs);
+            }
+          }
           continue;
         }
         const pendingChase = state.pendingChases.get(sym);
@@ -714,7 +726,9 @@ export class ShadowArenaService {
     const cfg = state.config;
     const { eligible, side, score, blockReason } = evaluateShadowSignalOverrides(ctx, cfg);
     if (!eligible || !side) {
-      if (side && blockReason) this.recordRejection(state, blockReason, sym, side, score, markPrice, nowMs);
+      if (side) {
+        this.recordRejection(state, blockReason ?? 'SUB_THRESHOLD', sym, side, score, markPrice, nowMs);
+      }
       return;
     }
 
@@ -1361,7 +1375,7 @@ export class ShadowArenaService {
     }
   }
 
-  public listTrades(variantId?: string, limit: number = 50, regimeId: YolRegimeId = this.activeRegimeId): ShadowTradeRecord[] {
+  public listTrades(variantId?: string, limit: number = 50, regimeId: YolRegimeId | 'ALL' = this.activeRegimeId): ShadowTradeRecord[] {
     return (this.repo as unknown as RegimeAwareShadowTradesRepo).listRecentTrades(variantId, limit, regimeId);
   }
 

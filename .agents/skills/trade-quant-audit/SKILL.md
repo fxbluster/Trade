@@ -86,6 +86,7 @@ Audit çağırıldıqda **yalnız son bir neçə saata və ya son bir neçə əm
      - Ən pis zərərli əməliyyatların tək-tək təftişi (`pillars_json` vs `factor_telemetry_json`, `worst_price` MAE, `peak_mfe`).
      - Bloklanma səbəbləri (`rejectionCounts` — `LOCKED_BY_*`, `WAIT_SLOT1_PROTECTED`, `MIN_DIRECTIONAL_VOTES`, `SYMBOL_NOT_ALLOWED` və s.) və qaçırılan dalğalar.
      - **Klon / Təkrar Yoxlaması:** İki qanadın əməliyyatları və ya nəticələri `>= 80%` üst-üstə düşürsə `[DEF-XX]` kimi qeyd et ki, 10 qanadın çeşidliliyi qorunsun.
+     - **Qanadlararası Fürsət Müqayisəsi (`Cross-Wing Opportunity Diff`):** İstənilən qanadın tutduğu böyük qazanclı (`+$10+` və ya `TP2`) hər əməliyyatı digər 9 qanadla kəsişdir və `audit/blocks` + `rejectionCounts` üzərindən **digər qanadların həmin fürsəti niyə açmadığını** (məsələn `WAIT_SLOT1_PROTECTED`, `MIN_DIRECTIONAL_VOTES`, `SYMBOL_NOT_ALLOWED`, `LOCKED_BY_*`, yaxud `pillarWeights` bal fərqi) dəqiq göstər.
    * **MƏCBURİ TƏK-TƏK ZƏRƏR TƏFTİŞİ (`decision_logs` vs `journal` + `shadow_trades`):** Aktiv canlı çempionda və hər qanadda tam `SL` vurmuş və ya `peak_mfe <= 0` olmuş zərərli əməliyyatları `trade_id` üzrə tapıb **hər birini tək-tək** yoxla:
      - `pillars_json` ilə `factor_telemetry_json` nəticələrini yan-yana müqayisə et (uyğunsuzluq varsa `[DEF-XX]` yaz), `worst_price` (MAE) və `score` dəyərlərini yoxla.
      - Hər zərərli əməliyyatda **hansı indikatorun düz, hansının səhv** təxmin etdiyini faktiki qiymət hərəkəti ilə qeyd et.

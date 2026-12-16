@@ -1,6 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
+import type { KlineCandle } from '@tradeos/shared';
+import type { CvdSerializedState } from '../quant/cvd.js';
+import type { OrderFlowSerializedState } from '../quant/orderFlowEngine.js';
+import type { SmcState } from '../quant/nativeSmcEngine.js';
 
 export interface RecordedEconomicEvent {
   id: string;
@@ -24,6 +28,30 @@ export interface RecorderContextSnapshot {
   economicEvents?: RecordedEconomicEvent[];
 }
 
+export interface RecordedKlineCloseLine {
+  type: 'kline_close';
+  t: number;
+  s: string;
+  tf: '1m' | '15m' | '1h';
+  candle: KlineCandle;
+}
+
+export interface RecorderSymbolCheckpoint {
+  candles1m?: KlineCandle[];
+  candles15m?: KlineCandle[];
+  candles1h?: KlineCandle[];
+  last1hUpdate?: number;
+  cvd?: CvdSerializedState;
+  orderFlow?: OrderFlowSerializedState;
+  smc?: SmcState;
+}
+
+export interface RecorderStateCheckpoint {
+  type: 'checkpoint';
+  t: number;
+  symbols: Record<string, RecorderSymbolCheckpoint>;
+}
+
 export interface MarketRecorderOptions {
   dir: string;
   sliceMs?: number;
@@ -35,11 +63,13 @@ export interface MarketRecorderOptions {
   cloudUrl?: string;
   cloudKey?: string;
   getContextSnapshot?: (symbol: string) => RecorderContextSnapshot | null | undefined;
+  getCheckpointSnapshot?: (tsMs: number) => RecorderStateCheckpoint | null | undefined;
 }
 
 export interface RecordedMarketSliceLine {
   t: number;
   s: string;
+  o?: number;
   p: number;
   h: number;
   l: number;
@@ -62,6 +92,7 @@ export interface RecordedMarketSliceLine {
 
 interface ActiveBucket {
   sliceTs: number;
+  o: number;
   pv: number;
   vol: number;
   h: number;
@@ -109,6 +140,7 @@ export class MarketRecorderService {
   private readonly cloudUrl?: string;
   private readonly cloudKey?: string;
   private readonly getContextSnapshot?: (symbol: string) => RecorderContextSnapshot | null | undefined;
+  private readonly getCheckpointSnapshot?: (tsMs: number) => RecorderStateCheckpoint | null | undefined;
 
   private readonly activeBuckets = new Map<string, ActiveBucket>();
   private readonly pendingLinesByDate = new Map<string, string[]>();
@@ -119,6 +151,7 @@ export class MarketRecorderService {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private isFlushing = false;
   private lastMaintainDate = '';
+  private lastCheckpointDate = '';
   private totalLinesRecorded = 0;
 
   constructor(options: MarketRecorderOptions) {
@@ -132,6 +165,7 @@ export class MarketRecorderService {
     this.cloudUrl = options.cloudUrl?.replace(/\/+$/, '');
     this.cloudKey = options.cloudKey;
     this.getContextSnapshot = options.getContextSnapshot;
+    this.getCheckpointSnapshot = options.getCheckpointSnapshot;
 
     if (this.enabled) {
       try {
@@ -177,6 +211,59 @@ export class MarketRecorderService {
     }
   }
 
+  public recordStartupCheckpoint(tsMs: number = Date.now()): void {
+    if (!this.enabled || !this.getCheckpointSnapshot) return;
+    const cp = this.getCheckpointSnapshot(tsMs);
+    if (!cp || Object.keys(cp.symbols).length === 0) return;
+    this.recordCheckpoint(cp, tsMs);
+  }
+
+  private getOrCreateDateLines(dateStr: string): string[] {
+    let arr = this.pendingLinesByDate.get(dateStr);
+    if (!arr) {
+      arr = [];
+      this.pendingLinesByDate.set(dateStr, arr);
+    }
+    return arr;
+  }
+
+  private maybeRecordDailyCheckpoint(tsMs: number): void {
+    if (!this.enabled || !this.getCheckpointSnapshot) return;
+    const dateStr = new Date(tsMs).toISOString().slice(0, 10);
+    if (this.lastCheckpointDate === dateStr) return;
+    const cp = this.getCheckpointSnapshot(tsMs);
+    if (!cp || Object.keys(cp.symbols).length === 0) return;
+    this.lastCheckpointDate = dateStr;
+    this.getOrCreateDateLines(dateStr).push(JSON.stringify(cp));
+  }
+
+  public recordCheckpoint(checkpoint: RecorderStateCheckpoint, tsMs: number = checkpoint.t): void {
+    if (!this.enabled) return;
+    const dateStr = new Date(tsMs).toISOString().slice(0, 10);
+    this.lastCheckpointDate = dateStr;
+    this.getOrCreateDateLines(dateStr).push(JSON.stringify(checkpoint));
+  }
+
+  public recordKlineClose(
+    symbol: string,
+    tf: '1m' | '15m' | '1h',
+    candle: KlineCandle,
+    tsMs: number = Date.now()
+  ): void {
+    if (!this.enabled || !candle || !Number.isFinite(tsMs)) return;
+    const sym = symbol.toUpperCase();
+    const dateStr = new Date(tsMs).toISOString().slice(0, 10);
+    this.maybeRecordDailyCheckpoint(tsMs);
+    const line: RecordedKlineCloseLine = {
+      type: 'kline_close',
+      t: tsMs,
+      s: sym,
+      tf,
+      candle,
+    };
+    this.getOrCreateDateLines(dateStr).push(JSON.stringify(line));
+  }
+
   public async stop(): Promise<void> {
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
@@ -210,6 +297,7 @@ export class MarketRecorderService {
       this.enqueueBucket(sym, existing);
       this.activeBuckets.set(sym, {
         sliceTs,
+        o: price,
         pv: price * qty,
         vol: qty,
         h: price,
@@ -224,6 +312,7 @@ export class MarketRecorderService {
     if (!existing) {
       this.activeBuckets.set(sym, {
         sliceTs,
+        o: price,
         pv: price * qty,
         vol: qty,
         h: price,
@@ -275,6 +364,7 @@ export class MarketRecorderService {
     const lineObj: RecordedMarketSliceLine = {
       t: bucket.sliceTs,
       s: symbol,
+      o: bucket.o,
       p: roundedVwap,
       h: bucket.h,
       l: bucket.l,
@@ -326,12 +416,9 @@ export class MarketRecorderService {
       }
     }
 
+    this.maybeRecordDailyCheckpoint(bucket.sliceTs);
     const dateStr = new Date(bucket.sliceTs).toISOString().slice(0, 10);
-    let arr = this.pendingLinesByDate.get(dateStr);
-    if (!arr) {
-      arr = [];
-      this.pendingLinesByDate.set(dateStr, arr);
-    }
+    const arr = this.getOrCreateDateLines(dateStr);
 
     if (snap?.economicEvents && snap.economicEvents.length > 0) {
       const evHash = snap.economicEvents.map((e) => `${e.id}:${e.timestamp}`).join('|');

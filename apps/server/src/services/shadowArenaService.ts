@@ -42,6 +42,17 @@ function computeNetStats(netList: number[]): { profitFactor: number; maxDrawdown
   };
 }
 
+export interface ShadowChasingConfig {
+  latencyMs?: number;
+  debounceMs?: number;
+  maxAmendments?: number;
+  timeoutMs?: number;
+  iocFallbackMinScore?: number;
+  spreadJoinTicks?: number;
+  useQueueDepletion?: boolean;
+  requireValidBbo?: boolean;
+}
+
 export interface ShadowTickContext {
   symbol: string;
   markPrice: number;
@@ -53,10 +64,18 @@ export interface ShadowTickContext {
     bids: Array<{ price: number; qty: number } | [number, number]>;
     asks: Array<{ price: number; qty: number } | [number, number]>;
   };
-  shouldDeferEntry?: (symbol: string, score: number) => boolean;
+  shouldDeferEntry?: (symbol: string, score: number, nowMs?: number) => boolean;
   eventBlackoutActive?: boolean;
   fundingRate?: number;
   entryIsMaker?: boolean;
+  tickMicro?: {
+    low?: number;
+    high?: number;
+    buyVol?: number;
+    sellVol?: number;
+    bestBid?: number;
+    bestAsk?: number;
+  };
   nowMs?: number;
 }
 
@@ -272,8 +291,10 @@ interface PendingShadowChase {
   anchorPrice: number;
   atr: number;
   startedAt: number;
+  placedAt: number;
   lastAmendAt: number;
   amendCount: number;
+  queueAhead: number;
   slotMarginMultiplier: number;
   ctx: ShadowTickContext;
 }
@@ -395,7 +416,18 @@ const CHASE_MAX_AMENDMENTS = 15;
 const CHASE_TIMEOUT_MS = 25_000;
 const CHASE_MAX_DEVIATION_PCT = 0.002;
 
-function extractBbo(depth: ShadowTickContext['depth']): { bestBid: number; bestAsk: number } | null {
+function extractBbo(
+  depth: ShadowTickContext['depth'],
+  tickMicro?: ShadowTickContext['tickMicro']
+): { bestBid: number; bestAsk: number } | null {
+  if (
+    tickMicro?.bestBid &&
+    tickMicro.bestBid > 0 &&
+    tickMicro?.bestAsk &&
+    tickMicro.bestAsk > 0
+  ) {
+    return { bestBid: tickMicro.bestBid, bestAsk: tickMicro.bestAsk };
+  }
   if (!depth || !depth.bids?.length || !depth.asks?.length) return null;
   const b0 = depth.bids[0]!;
   const a0 = depth.asks[0]!;
@@ -408,11 +440,52 @@ function extractBbo(depth: ShadowTickContext['depth']): { bestBid: number; bestA
 function computePassiveLimitPrice(
   side: TradeSide,
   bbo: { bestBid: number; bestAsk: number },
-  tickSize: number
+  tickSize: number,
+  spreadJoinTicks?: number
 ): number {
-  const raw = side === 'BUY' ? bbo.bestBid - tickSize : bbo.bestAsk + tickSize;
-  const decimals = getDecimalPrecision(tickSize);
-  return Number(Math.max(tickSize, raw).toFixed(decimals));
+  let offset = tickSize;
+  if (spreadJoinTicks !== undefined && spreadJoinTicks > 0 && tickSize > 0) {
+    const spreadTicks = Math.round((bbo.bestAsk - bbo.bestBid) / tickSize);
+    offset = spreadTicks >= spreadJoinTicks ? 0 : tickSize;
+  }
+  const raw =
+    side === 'BUY'
+      ? Math.max(tickSize, Math.min(bbo.bestBid - offset, bbo.bestAsk - offset))
+      : Math.max(bbo.bestAsk + offset, bbo.bestBid + offset);
+  return snapPriceToTick(raw, tickSize);
+}
+
+function getQueueSizeAtBboPrice(
+  levels: Array<{ price: number; qty: number } | [number, number]> | undefined,
+  targetPrice: number,
+  tickSize: number,
+  side: TradeSide,
+  bbo: { bestBid: number; bestAsk: number }
+): number {
+  if (!levels || levels.length === 0) return 0;
+  if (side === 'BUY' && targetPrice > bbo.bestBid + tickSize * 0.5) return 0;
+  if (side === 'SELL' && targetPrice < bbo.bestAsk - tickSize * 0.5) return 0;
+  for (const lvl of levels) {
+    const p = Array.isArray(lvl) ? lvl[0] : lvl.price;
+    const q = Array.isArray(lvl) ? lvl[1] : lvl.qty;
+    if (Math.abs(p - targetPrice) <= tickSize * 0.5) return q;
+  }
+  const first = levels[0]!;
+  return Array.isArray(first) ? first[1] : first.qty;
+}
+
+function isBboValidForMark(
+  bbo: { bestBid: number; bestAsk: number } | null,
+  markPrice: number
+): bbo is { bestBid: number; bestAsk: number } {
+  if (!bbo || markPrice <= 0) return false;
+  return (
+    bbo.bestBid > 0 &&
+    bbo.bestAsk > 0 &&
+    bbo.bestAsk >= bbo.bestBid &&
+    Math.abs(bbo.bestBid - markPrice) / markPrice <= 0.0015 &&
+    Math.abs(bbo.bestAsk - markPrice) / markPrice <= 0.0015
+  );
 }
 
 /**
@@ -425,6 +498,7 @@ export class ShadowArenaService {
   private readonly lastGateBlockLogAt = new Map<string, number>();
   private readonly initialPresets: ShadowVariantConfig[];
   private activeRegimeId: YolRegimeId = 'YOL_3_CHOP';
+  private chasingConfig: ShadowChasingConfig = {};
 
   constructor(
     private readonly repo: ShadowTradesRepo,
@@ -432,11 +506,17 @@ export class ShadowArenaService {
     enabled: boolean = process.env.SHADOW_ARENA_ENABLED !== 'false',
     private readonly gateBlocksRepo?: GateBlocksRepo,
     private getPropFirmAccountSizeUsd?: () => number,
-    private canPropFirmTrade?: () => boolean
+    private canPropFirmTrade?: () => boolean,
+    chasingConfig?: ShadowChasingConfig
   ) {
     this.enabled = enabled;
+    this.chasingConfig = chasingConfig ?? {};
     this.initialPresets = presets.slice(0, 12).map((p) => ({ ...p }));
     this.initializeVariants(this.initialPresets);
+  }
+
+  public setChasingConfig(config: ShadowChasingConfig): void {
+    this.chasingConfig = { ...config };
   }
 
   public getActiveRegimeId(): YolRegimeId {
@@ -766,7 +846,7 @@ export class ShadowArenaService {
       }
     }
 
-    if (ctx.shouldDeferEntry?.(sym, score)) {
+    if (ctx.shouldDeferEntry?.(sym, score, nowMs)) {
       this.recordRejection(state, 'DEFERRED_TO_PEER', sym, side, score, markPrice, nowMs);
       return;
     }
@@ -805,12 +885,29 @@ export class ShadowArenaService {
     }
 
     const symRules = cfg.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
-    const bbo = extractBbo(ctx.depth);
+    const bbo = extractBbo(ctx.depth, ctx.tickMicro);
 
     // 1:1 Maker Limit Chasing (Post-Only GTX) when L2 BBO depth is available
     if (bbo && ctx.entryIsMaker === undefined) {
+      if (this.chasingConfig.requireValidBbo && !isBboValidForMark(bbo, markPrice)) {
+        return;
+      }
       const tickSize = symRules?.tickSize ?? (markPrice < 10 ? 0.0001 : 0.01);
-      const limitPrice = computePassiveLimitPrice(side, bbo, tickSize);
+      const limitPrice = computePassiveLimitPrice(
+        side,
+        bbo,
+        tickSize,
+        this.chasingConfig.spreadJoinTicks
+      );
+      const queueAhead = this.chasingConfig.useQueueDepletion
+        ? getQueueSizeAtBboPrice(
+            side === 'BUY' ? ctx.depth?.bids : ctx.depth?.asks,
+            limitPrice,
+            tickSize,
+            side,
+            bbo
+          )
+        : 0;
       state.pendingChases.set(sym, {
         symbol: sym,
         side,
@@ -819,11 +916,17 @@ export class ShadowArenaService {
         anchorPrice: markPrice,
         atr,
         startedAt: nowMs,
+        placedAt: nowMs,
         lastAmendAt: nowMs,
         amendCount: 0,
+        queueAhead,
         slotMarginMultiplier,
         ctx,
       });
+      return;
+    }
+
+    if (this.chasingConfig.requireValidBbo && ctx.entryIsMaker === undefined) {
       return;
     }
 
@@ -838,17 +941,49 @@ export class ShadowArenaService {
     nowMs: number
   ): void {
     const sym = chase.symbol;
-    const bbo = extractBbo(ctx.depth);
+    if (ctx.eventBlackoutActive || ctx.confluenceSnapshot?.eventBlackoutActive) {
+      state.pendingChases.delete(sym);
+      this.recordRejection(state, 'EVENT_BLACKOUT', sym, chase.side, chase.score, markPrice, nowMs);
+      return;
+    }
+
+    const bbo = extractBbo(ctx.depth, ctx.tickMicro);
+    const bboUsable = this.chasingConfig.requireValidBbo ? isBboValidForMark(bbo, markPrice) : bbo !== null;
+    const latencyMs = this.chasingConfig.latencyMs ?? 0;
+    const latencyElapsed = nowMs - chase.placedAt >= latencyMs;
 
     // Check if maker limit order filled (price touched or crossed our passive limit)
-    const filled =
-      chase.side === 'BUY'
-        ? markPrice <= chase.limitPrice || (bbo !== null && bbo.bestAsk <= chase.limitPrice)
-        : markPrice >= chase.limitPrice || (bbo !== null && bbo.bestBid >= chase.limitPrice);
+    let filled = false;
+    if (latencyElapsed) {
+      if (this.chasingConfig.useQueueDepletion && ctx.tickMicro) {
+        const microLow = ctx.tickMicro.low ?? markPrice;
+        const microHigh = ctx.tickMicro.high ?? markPrice;
+        if (chase.side === 'BUY') {
+          if (microLow < chase.limitPrice) {
+            filled = true;
+          } else if (microLow <= chase.limitPrice) {
+            chase.queueAhead -= ctx.tickMicro.sellVol ?? 0;
+            if (chase.queueAhead <= 0) filled = true;
+          }
+        } else {
+          if (microHigh > chase.limitPrice) {
+            filled = true;
+          } else if (microHigh >= chase.limitPrice) {
+            chase.queueAhead -= ctx.tickMicro.buyVol ?? 0;
+            if (chase.queueAhead <= 0) filled = true;
+          }
+        }
+      } else {
+        filled =
+          chase.side === 'BUY'
+            ? markPrice <= chase.limitPrice || (bbo !== null && bbo.bestAsk <= chase.limitPrice)
+            : markPrice >= chase.limitPrice || (bbo !== null && bbo.bestBid >= chase.limitPrice);
+      }
+    }
 
     if (filled) {
       state.pendingChases.delete(sym);
-      const makerCtx: ShadowTickContext = { ...ctx, entryIsMaker: true };
+      const makerCtx: ShadowTickContext = { ...chase.ctx, entryIsMaker: true };
       this.executeEntryFill(
         state,
         sym,
@@ -863,9 +998,33 @@ export class ShadowArenaService {
       return;
     }
 
-    // Timeout check (15s matching ChasingExecutionEngine)
-    if (nowMs - chase.startedAt >= CHASE_TIMEOUT_MS) {
+    const timeoutMs = this.chasingConfig.timeoutMs ?? CHASE_TIMEOUT_MS;
+    if (nowMs - chase.startedAt >= timeoutMs) {
       state.pendingChases.delete(sym);
+      if (
+        this.chasingConfig.iocFallbackMinScore !== undefined &&
+        chase.score >= this.chasingConfig.iocFallbackMinScore
+      ) {
+        const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
+        const tickSize = symRules?.tickSize ?? (markPrice < 10 ? 0.0001 : 0.01);
+        const iocPrice =
+          chase.side === 'BUY'
+            ? (bbo ? snapPriceToTick(bbo.bestAsk * 1.0010, tickSize) : markPrice)
+            : (bbo ? snapPriceToTick(bbo.bestBid * 0.9990, tickSize) : markPrice);
+        const takerCtx: ShadowTickContext = { ...chase.ctx, depth: undefined, entryIsMaker: false };
+        this.executeEntryFill(
+          state,
+          sym,
+          chase.side,
+          chase.score,
+          iocPrice,
+          chase.atr,
+          chase.slotMarginMultiplier,
+          takerCtx,
+          nowMs
+        );
+        return;
+      }
       this.recordRejection(state, 'MAKER_CHASE_TIMEOUT', sym, chase.side, chase.score, markPrice, nowMs);
       return;
     }
@@ -878,20 +1037,37 @@ export class ShadowArenaService {
       return;
     }
 
-    // Amend passive limit price behind BBO (max 10 amendments, debounce 250ms)
-    if (bbo && nowMs - chase.lastAmendAt >= CHASE_DEBOUNCE_MS) {
-      if (chase.amendCount >= CHASE_MAX_AMENDMENTS) {
-        state.pendingChases.delete(sym);
-        this.recordRejection(state, 'MAKER_CHASE_MAX_AMENDS', sym, chase.side, chase.score, markPrice, nowMs);
-        return;
-      }
+    // Amend passive limit price behind BBO
+    const debounceMs = this.chasingConfig.debounceMs ?? CHASE_DEBOUNCE_MS;
+    const maxAmendments = this.chasingConfig.maxAmendments ?? CHASE_MAX_AMENDMENTS;
+    if (bboUsable && bbo && nowMs - chase.lastAmendAt >= debounceMs) {
       const symRules = state.config.useSymbolRules ? DEFAULT_SYMBOL_RULES[sym] : undefined;
       const tickSize = symRules?.tickSize ?? (markPrice < 10 ? 0.0001 : 0.01);
-      const nextLimit = computePassiveLimitPrice(chase.side, bbo, tickSize);
+      const nextLimit = computePassiveLimitPrice(
+        chase.side,
+        bbo,
+        tickSize,
+        this.chasingConfig.spreadJoinTicks
+      );
       if (nextLimit !== chase.limitPrice) {
+        if (chase.amendCount >= maxAmendments) {
+          state.pendingChases.delete(sym);
+          this.recordRejection(state, 'MAKER_CHASE_MAX_AMENDS', sym, chase.side, chase.score, markPrice, nowMs);
+          return;
+        }
         chase.limitPrice = nextLimit;
-        chase.amendCount += 1;
+        chase.placedAt = nowMs;
         chase.lastAmendAt = nowMs;
+        chase.amendCount += 1;
+        if (this.chasingConfig.useQueueDepletion) {
+          chase.queueAhead = getQueueSizeAtBboPrice(
+            chase.side === 'BUY' ? ctx.depth?.bids : ctx.depth?.asks,
+            nextLimit,
+            tickSize,
+            chase.side,
+            bbo
+          );
+        }
       }
     }
   }

@@ -9,20 +9,26 @@ import type {
   ShadowTradeRecord,
   ShadowVariantConfig,
 } from '@tradeos/shared';
-import { DEFAULT_SYMBOL_RULES, snapPriceToTick } from '../../exchange/binanceClient.js';
 import type { SymbolPrecisionRule } from '../../exchange/bybitClient.js';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
 import {
   DEFAULT_SHADOW_VARIANTS,
-  evaluateShadowSignalOverrides,
   ShadowArenaService,
 } from '../../services/shadowArenaService.js';
-import { calculateIndicators } from '../indicators.js';
+import type {
+  RecordedKlineCloseLine,
+  RecorderStateCheckpoint,
+} from '../../services/marketRecorderService.js';
 import { SymbolQuantRegistry } from '../symbolQuantRegistry.js';
 import { HierarchicalMtfManager, type MtfTimeframe } from '../hierarchicalMtfManager.js';
 import { NativeSmcEngine } from '../nativeSmcEngine.js';
 import { SentimentHarvester } from '../sentimentHarvester.js';
 import { EconomicEventGuard } from '../economicEventGuard.js';
+import {
+  evaluateSymbolTick,
+  tickShadowArenaForEvaluation,
+  type EvaluatedSymbolTick,
+} from '../tickEvaluationProcessor.js';
 import type { RecordedMarketLine } from './recorderLoader.js';
 
 export interface Recorder1sSlice extends RecordedMarketLine {
@@ -38,6 +44,8 @@ export interface Recorder1sSlice extends RecordedMarketLine {
 export interface Recorder1sArchive {
   slices: Recorder1sSlice[];
   economicEvents: EconomicEvent[];
+  klineCloses: RecordedKlineCloseLine[];
+  checkpoints: RecorderStateCheckpoint[];
 }
 
 export interface Recorder1sReplayOptions {
@@ -59,6 +67,9 @@ export interface Recorder1sReplayOptions {
     string,
     { c1m: KlineCandle[]; c15m: KlineCandle[]; c1h: KlineCandle[] }
   >;
+  klineCloses?: RecordedKlineCloseLine[];
+  checkpoints?: RecorderStateCheckpoint[];
+  onTickEvaluated?: (evaluated: EvaluatedSymbolTick) => void;
 }
 
 export interface Recorder1sReplayResult {
@@ -66,36 +77,6 @@ export interface Recorder1sReplayResult {
   trades: ShadowTradeRecord[];
   openPositions: ShadowTradeRecord[];
   evaluatedTicks: number;
-}
-
-function computeChaseTarget(
-  side: 'BUY' | 'SELL',
-  bestBid: number,
-  bestAsk: number,
-  tickSize: number
-): number {
-  const spreadTicks = tickSize > 0 ? Math.round((bestAsk - bestBid) / tickSize) : 0;
-  const offset = spreadTicks >= 3 ? 0 : tickSize;
-  const raw =
-    side === 'BUY'
-      ? Math.max(tickSize, Math.min(bestBid - offset, bestAsk - offset))
-      : Math.max(bestAsk + offset, bestBid + offset);
-  return snapPriceToTick(raw, tickSize);
-}
-
-function getQueueSizeAtPrice(
-  levels: Array<{ price: number; qty: number }>,
-  targetPrice: number,
-  tickSize: number,
-  side: 'BUY' | 'SELL',
-  bestBid: number,
-  bestAsk: number
-): number {
-  if (side === 'BUY' && targetPrice > bestBid + tickSize * 0.5) return 0;
-  if (side === 'SELL' && targetPrice < bestAsk - tickSize * 0.5) return 0;
-  const match = levels.find((l) => Math.abs(l.price - targetPrice) <= tickSize * 0.5);
-  if (match) return match.qty;
-  return levels[0]?.qty ?? 0;
 }
 
 const TF_CONFIG: Array<{ tf: MtfTimeframe; ms: number }> = [
@@ -113,7 +94,11 @@ export function loadRecorded1sArchive(
   const symSet = new Set(symbols.map((s) => s.toUpperCase()));
   const slices: Recorder1sSlice[] = [];
   const eventsById = new Map<string, EconomicEvent>();
-  if (!fs.existsSync(dir)) return { slices, economicEvents: [] };
+  const klineCloses: RecordedKlineCloseLine[] = [];
+  const checkpoints: RecorderStateCheckpoint[] = [];
+  if (!fs.existsSync(dir)) {
+    return { slices, economicEvents: [], klineCloses, checkpoints };
+  }
 
   const files = fs
     .readdirSync(dir)
@@ -136,6 +121,23 @@ export function loadRecorded1sArchive(
         }
         continue;
       }
+      if (obj && obj.type === 'kline_close' && typeof obj.s === 'string' && obj.candle) {
+        const sym = obj.s.toUpperCase();
+        if (symSet.has(sym) && typeof obj.t === 'number' && obj.t <= maxTsMs) {
+          klineCloses.push({
+            type: 'kline_close',
+            t: obj.t,
+            s: sym,
+            tf: obj.tf,
+            candle: obj.candle as KlineCandle,
+          });
+        }
+        continue;
+      }
+      if (obj && obj.type === 'checkpoint' && typeof obj.t === 'number' && obj.symbols) {
+        checkpoints.push(obj as RecorderStateCheckpoint);
+        continue;
+      }
       if (!obj || typeof obj.s !== 'string' || typeof obj.t !== 'number') continue;
       const sym = obj.s.toUpperCase();
       if (!symSet.has(sym) || obj.t < minTsMs || obj.t > maxTsMs) continue;
@@ -156,6 +158,7 @@ export function loadRecorded1sArchive(
       if (totVol > 0) {
         prev.p = Number(((prev.p * prevVol + sl.p * curVol) / totVol).toFixed(6));
       }
+      if (prev.o === undefined && sl.o !== undefined) prev.o = sl.o;
       prev.h = Math.max(prev.h, sl.h);
       prev.l = Math.min(prev.l, sl.l);
       prev.c = sl.c ?? sl.p;
@@ -180,9 +183,14 @@ export function loadRecorded1sArchive(
     }
   }
 
+  klineCloses.sort((a, b) => a.t - b.t);
+  checkpoints.sort((a, b) => a.t - b.t);
+
   return {
     slices: merged,
     economicEvents: Array.from(eventsById.values()).sort((a, b) => a.timestamp - b.timestamp),
+    klineCloses,
+    checkpoints,
   };
 }
 
@@ -220,27 +228,31 @@ export function runRecorder1sReplay(
 
   const db = initializeDatabase(':memory:');
   const shadowRepo = new ShadowTradesRepo(db);
-  const arena = new ShadowArenaService(shadowRepo, [{ ...variant, enabled: true }], true);
+  const arena = new ShadowArenaService(
+    shadowRepo,
+    [{ ...variant, enabled: true }],
+    true,
+    undefined,
+    undefined,
+    undefined,
+    executionMode === 'chasing'
+      ? {
+          latencyMs,
+          debounceMs,
+          maxAmendments,
+          timeoutMs: 15_000,
+          iocFallbackMinScore: 75,
+          spreadJoinTicks: 3,
+          useQueueDepletion: true,
+          requireValidBbo: true,
+        }
+      : undefined
+  );
 
   const mtfManager = new HierarchicalMtfManager();
   const smcEngine = new NativeSmcEngine();
   const sentimentHarvester = new SentimentHarvester();
   const economicEventGuard = new EconomicEventGuard(undefined, options.initialEvents);
-  const pendingChaseMap = new Map<
-    string,
-    {
-      side: 'BUY' | 'SELL';
-      anchorPrice: number;
-      limitPrice: number;
-      startedAt: number;
-      placedAt: number;
-      lastAmendAt: number;
-      amendCount: number;
-      queueAhead: number;
-      score: number;
-      snapshot: ConfluenceSnapshot;
-    }
-  >();
   const registry = new SymbolQuantRegistry({
     mtfManager,
     smcEngine,
@@ -255,310 +267,268 @@ export function runRecorder1sReplay(
   const latestSnapMap = new Map<string, ConfluenceSnapshot>();
   const latestSnapAtMap = new Map<string, number>();
 
-  // Preload initial historical klines if provided
+  // Restore latest state checkpoint at or before replay start / warmupEndMs if available
+  const firstSliceTs = options.slices.length > 0 ? options.slices[0]!.t : options.warmupEndMs;
+  const checkpointCeiling = Math.max(firstSliceTs, options.warmupEndMs);
+  const candidateCheckpoints = (options.checkpoints ?? [])
+    .filter((cp) => cp.t <= checkpointCeiling)
+    .sort((a, b) => a.t - b.t);
+  const activeCheckpoint =
+    candidateCheckpoints.length > 0
+      ? candidateCheckpoints[candidateCheckpoints.length - 1]
+      : undefined;
+
   for (const sym of symbols) {
     const ctx = registry.getOrCreate(sym);
+    const cpSym = activeCheckpoint?.symbols?.[sym];
+    if (cpSym) {
+      if (cpSym.candles1m && cpSym.candles1m.length > 0) {
+        mtfManager.setInitialCandles(sym, '1m', cpSym.candles1m, activeCheckpoint!.t);
+        for (const c of cpSym.candles1m) ctx.alphaRegistry.onCandleClosed(c, '1m');
+      }
+      if (cpSym.candles15m && cpSym.candles15m.length > 0) {
+        mtfManager.setInitialCandles(sym, '15m', cpSym.candles15m, activeCheckpoint!.t);
+        ctx.noiseBandEngine.loadKlines(cpSym.candles15m);
+        vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(cpSym.candles15m));
+        for (const c of cpSym.candles15m) ctx.alphaRegistry.onCandleClosed(c, '15m');
+      }
+      if (cpSym.candles1h && cpSym.candles1h.length > 0) {
+        mtfManager.setInitialCandles(
+          sym,
+          '1h',
+          cpSym.candles1h,
+          cpSym.last1hUpdate ?? activeCheckpoint!.t
+        );
+        for (const c of cpSym.candles1h) ctx.alphaRegistry.onCandleClosed(c, '1h');
+      }
+      if (cpSym.smc) {
+        smcEngine.restoreState(sym, cpSym.smc);
+      } else if (cpSym.candles15m && cpSym.candles15m.length > 0) {
+        smcEngine.onCandleClosed(sym, '15m', cpSym.candles15m, activeCheckpoint!.t);
+      }
+      if (cpSym.cvd) {
+        ctx.cvdEngine.restoreState(cpSym.cvd);
+      }
+      if (cpSym.orderFlow) {
+        ctx.confluenceEngine.orderFlowEngine.restoreState(cpSym.orderFlow);
+      }
+    }
+
+    // Explicit initialCandles override or supplement if provided
     const init = options.initialCandles?.[sym];
     if (init) {
       if (init.c1m.length > 0) {
-        mtfManager.setInitialCandles(sym, '1m', init.c1m);
+        mtfManager.setInitialCandles(sym, '1m', init.c1m, firstSliceTs);
         for (const c of init.c1m) ctx.alphaRegistry.onCandleClosed(c, '1m');
       }
       if (init.c15m.length > 0) {
-        mtfManager.setInitialCandles(sym, '15m', init.c15m);
+        mtfManager.setInitialCandles(sym, '15m', init.c15m, firstSliceTs);
         ctx.noiseBandEngine.loadKlines(init.c15m);
         vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(init.c15m));
-        smcEngine.onCandleClosed(sym, '15m', init.c15m);
+        smcEngine.onCandleClosed(sym, '15m', init.c15m, firstSliceTs);
         for (const c of init.c15m) ctx.alphaRegistry.onCandleClosed(c, '15m');
       }
       if (init.c1h.length > 0) {
-        mtfManager.setInitialCandles(sym, '1h', init.c1h);
-        smcEngine.onCandleClosed(sym, '1h', init.c1h);
+        mtfManager.setInitialCandles(sym, '1h', init.c1h, firstSliceTs);
+        smcEngine.onCandleClosed(sym, '1h', init.c1h, firstSliceTs);
         for (const c of init.c1h) ctx.alphaRegistry.onCandleClosed(c, '1h');
       }
     }
   }
 
+  const closedBarTime = new Map<string, Record<MtfTimeframe, number>>();
   for (const sym of symbols) {
-    activeBar.set(sym, { '1m': null, '15m': null, '1h': null });
+    const bars: Record<MtfTimeframe, KlineCandle | null> = { '1m': null, '15m': null, '1h': null };
+    const closed: Record<MtfTimeframe, number> = {
+      '1m': -Infinity,
+      '15m': -Infinity,
+      '1h': -Infinity,
+    };
+    for (const { tf, ms } of TF_CONFIG) {
+      const existing = mtfManager.getCandles(sym, tf);
+      const last = existing.length > 0 ? existing[existing.length - 1] : undefined;
+      if (last) {
+        const firstBucketSec = Math.floor(firstSliceTs / ms) * Math.floor(ms / 1000);
+        if (last.time === firstBucketSec) {
+          bars[tf] = { ...last };
+        } else {
+          closed[tf] = last.time;
+        }
+      }
+    }
+    activeBar.set(sym, bars);
+    closedBarTime.set(sym, closed);
   }
+
+  const klineCloses = (options.klineCloses ?? []).slice().sort((a, b) => a.t - b.t);
+  let klineCloseIdx = 0;
 
   let evaluatedTicks = 0;
   let lastTsMs = 0;
 
-  for (const sl of options.slices) {
-    if (sl.t > endMs) break;
-    lastTsMs = sl.t;
-    const sym = sl.s;
-    const ctx = registry.get(sym);
-    if (!ctx) continue;
+  const slices = options.slices;
+  let i = 0;
+  while (i < slices.length) {
+    const t = slices[i]!.t;
+    if (t > endMs) break;
+    lastTsMs = t;
 
-    // 1. AggTrade feed
-    const closePx = sl.c && sl.c > 0 ? sl.c : sl.p;
-    if (sl.b > 0) {
-      ctx.cvdEngine.processTrade({ p: closePx, q: sl.b, m: false, T: sl.t });
-      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.b, false, sl.t, closePx);
-    }
-    if (sl.q > 0) {
-      ctx.cvdEngine.processTrade({ p: closePx, q: sl.q, m: true, T: sl.t });
-      ctx.confluenceEngine.orderFlowEngine.processTrade(sl.q, true, sl.t, closePx);
-    }
-
-    // 2. L2 Depth feed (only full 5s depth snapshots)
-    if (sl.bids && sl.asks && (sl.bids.length > 0 || sl.asks.length > 0)) {
-      ctx.confluenceEngine.orderFlowEngine.updateDepth(sl.bids, sl.asks, sl.t);
-    }
-
-    if (typeof sl.f === 'number') {
-      latestFundingMap.set(sym, sl.f);
-    }
-
-    // 3. Progressive 1m, 15m, 1h candles
-    const bars = activeBar.get(sym)!;
-    const vol = sl.b + sl.q;
-    for (const { tf, ms } of TF_CONFIG) {
-      const bucketSec = Math.floor(sl.t / ms) * Math.floor(ms / 1000);
-      const cur = bars[tf];
-      if (!cur || cur.time !== bucketSec) {
-        if (cur) {
-          mtfManager.updateCandle(sym, tf, cur, true, sl.t);
-          ctx.alphaRegistry.onCandleClosed(cur, tf);
-          if (tf === '15m' || tf === '1h') {
-            const allTf = mtfManager.getCandles(sym, tf);
-            smcEngine.onCandleClosed(sym, tf, allTf);
-            if (tf === '15m') {
-              ctx.noiseBandEngine.loadKlines(allTf);
-              vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(allTf));
-            }
+    // Apply any canonical exchange kline_close events up to timestamp t
+    while (klineCloseIdx < klineCloses.length && klineCloses[klineCloseIdx]!.t <= t) {
+      const kc = klineCloses[klineCloseIdx++]!;
+      const kCtx = registry.get(kc.s);
+      if (kCtx) {
+        mtfManager.updateCandle(kc.s, kc.tf, kc.candle, true, kc.t);
+        kCtx.alphaRegistry.onCandleClosed(kc.candle, kc.tf);
+        if (kc.tf === '15m' || kc.tf === '1h') {
+          const allTf = mtfManager.getCandles(kc.s, kc.tf);
+          smcEngine.onCandleClosed(kc.s, kc.tf, allTf, kc.t);
+          if (kc.tf === '15m') {
+            kCtx.noiseBandEngine.loadKlines(allTf);
+            vwap15mMap.set(kc.s, kCtx.noiseBandEngine.calculateVWAP(allTf));
           }
         }
-        const nextBar: KlineCandle = {
-          time: bucketSec,
-          open: sl.p,
-          high: sl.h,
-          low: sl.l,
-          close: closePx,
-          volume: vol,
-        };
-        bars[tf] = nextBar;
-        mtfManager.updateCandle(sym, tf, nextBar, false, sl.t);
-      } else {
-        if (sl.h > cur.high) cur.high = sl.h;
-        if (sl.l < cur.low) cur.low = sl.l;
-        cur.close = closePx;
-        cur.volume += vol;
-        mtfManager.updateCandle(sym, tf, cur, false, sl.t);
+        const closedMap = closedBarTime.get(kc.s);
+        if (closedMap && kc.candle.time > closedMap[kc.tf]) {
+          closedMap[kc.tf] = kc.candle.time;
+        }
+        const bars = activeBar.get(kc.s);
+        if (bars && bars[kc.tf]?.time === kc.candle.time) {
+          bars[kc.tf] = null;
+        }
       }
     }
 
-    if (typeof sl.sent === 'number' && Number.isFinite(sl.sent)) {
-      const bias = sl.sb === 'B' ? 'BULLISH' : sl.sb === 'S' ? 'BEARISH' : 'NEUTRAL';
-      sentimentHarvester.setRecordedEvaluation(sl.sent, bias, sl.t);
-    }
+    // Collect all slices at identical timestamp t for two-pass evaluation (eliminates alphabetical (t, s) skew)
+    const evaluatedAtT: Array<{ sl: Recorder1sSlice; evalRes: EvaluatedSymbolTick }> = [];
 
-    if (sl.t < options.warmupEndMs) continue;
+    // Pass 1: Feed market data + evaluate all symbols at timestamp t
+    while (i < slices.length && slices[i]!.t === t) {
+      const sl = slices[i++]!;
+      const sym = sl.s;
+      const ctx = registry.get(sym);
+      if (!ctx) continue;
 
-    // 4. Confluence Evaluation + ShadowArena tick
-    const c1m = mtfManager.getCandles(sym, '1m');
-    const c15m = mtfManager.getCandles(sym, '15m');
-    if (c1m.length < 20 || c15m.length < 15) continue;
+      // 1. AggTrade feed
+      const closePx = sl.c && sl.c > 0 ? sl.c : sl.p;
+      if (sl.b > 0) {
+        ctx.cvdEngine.processTrade({ p: closePx, q: sl.b, m: false, T: sl.t });
+        ctx.confluenceEngine.orderFlowEngine.processTrade(sl.b, false, sl.t, closePx);
+      }
+      if (sl.q > 0) {
+        ctx.cvdEngine.processTrade({ p: closePx, q: sl.q, m: true, T: sl.t });
+        ctx.confluenceEngine.orderFlowEngine.processTrade(sl.q, true, sl.t, closePx);
+      }
 
-    const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : closePx) : closePx;
-    const tickSize =
-      options.symbolRules?.[sym]?.tickSize ?? DEFAULT_SYMBOL_RULES[sym]?.tickSize ?? 0.01;
-    const ind1m = calculateIndicators(c1m, tickSize);
-    const ind15m = calculateIndicators(c15m, tickSize);
-    const recent1m = c1m.slice(-20);
-    const recentHigh = Math.max(...recent1m.map((c) => c.high));
-    const recentLow = Math.min(...recent1m.map((c) => c.low));
-    const candle15m = c15m[c15m.length - 1];
-    const prevCandle15m = c15m.length >= 2 ? c15m[c15m.length - 2] : undefined;
-    const depth = ctx.confluenceEngine.orderFlowEngine.getDepth();
+      // 2. L2 Depth feed (only full 5s depth snapshots)
+      if (sl.bids && sl.asks && (sl.bids.length > 0 || sl.asks.length > 0)) {
+        ctx.confluenceEngine.orderFlowEngine.updateDepth(sl.bids, sl.asks, sl.t);
+      }
 
-    const snapshot: ConfluenceSnapshot = ctx.confluenceEngine.evaluate({
-      symbol: sym,
-      currentPrice: evalPrice,
-      indicators: ind1m,
-      indicators15m: ind15m,
-      cvd: ctx.cvdEngine.getSnapshot(),
-      recentHigh,
-      recentLow,
-      candle15m,
-      prevCandle15m,
-      candles: c15m,
-      vwap: vwap15mMap.get(sym),
-      fundingRate: latestFundingMap.get(sym),
-      spotPrice: typeof sl.sp === 'number' ? sl.sp : undefined,
-      depth: depth.bids.length > 0 || depth.asks.length > 0 ? depth : undefined,
-      timestamp: sl.t,
-    });
+      if (typeof sl.f === 'number') {
+        latestFundingMap.set(sym, sl.f);
+      }
 
-    latestSnapMap.set(sym, snapshot);
-    latestSnapAtMap.set(sym, sl.t);
-
-    const atr = ind15m.atr14 ?? ind1m.atr14 ?? evalPrice * 0.005;
-    let tickPrice = evalPrice;
-    let tickSnapshot: ConfluenceSnapshot | null = snapshot;
-    let entryIsMaker: boolean | undefined = undefined;
-
-    if (executionMode === 'chasing') {
-      const hasOpen = arena.hasOpenPosition(variant.id, sym);
-      if (hasOpen) {
-        pendingChaseMap.delete(sym);
-      } else {
-        const bestBid = sl.bb && sl.bb > 0 ? sl.bb : 0;
-        const bestAsk = sl.ba && sl.ba > 0 ? sl.ba : 0;
-        const bboValid =
-          bestBid > 0 &&
-          bestAsk > 0 &&
-          bestAsk >= bestBid &&
-          Math.abs(bestBid - evalPrice) / evalPrice <= 0.0015 &&
-          Math.abs(bestAsk - evalPrice) / evalPrice <= 0.0015;
-
-        let chase = pendingChaseMap.get(sym);
-
-        if (chase) {
-          if (sl.eb || snapshot.eventBlackoutActive) {
-            tickSnapshot = null;
-            pendingChaseMap.delete(sym);
-          } else {
-            const latencyElapsed = sl.t - chase.placedAt >= latencyMs;
-            let passiveFilled = false;
-            if (latencyElapsed) {
-              if (chase.side === 'BUY') {
-                if (sl.l < chase.limitPrice) {
-                  passiveFilled = true;
-                } else if (sl.l <= chase.limitPrice) {
-                  chase.queueAhead -= sl.q;
-                  if (chase.queueAhead <= 0) passiveFilled = true;
-                }
-              } else {
-                if (sl.h > chase.limitPrice) {
-                  passiveFilled = true;
-                } else if (sl.h >= chase.limitPrice) {
-                  chase.queueAhead -= sl.b;
-                  if (chase.queueAhead <= 0) passiveFilled = true;
-                }
-              }
-            }
-
-            if (passiveFilled) {
-              tickPrice = chase.limitPrice;
-              tickSnapshot = chase.snapshot;
-              entryIsMaker = true;
-              pendingChaseMap.delete(sym);
-            } else if (sl.t - chase.startedAt >= 15_000) {
-              if (chase.score >= 75) {
-                tickPrice =
-                  chase.side === 'BUY'
-                    ? (bestAsk > 0 ? snapPriceToTick(bestAsk * 1.0010, tickSize) : evalPrice)
-                    : (bestBid > 0 ? snapPriceToTick(bestBid * 0.9990, tickSize) : evalPrice);
-                tickSnapshot = chase.snapshot;
-                entryIsMaker = false;
-              } else {
-                tickSnapshot = null;
-              }
-              pendingChaseMap.delete(sym);
-            } else if (Math.abs(evalPrice - chase.anchorPrice) / chase.anchorPrice > 0.002) {
-              tickSnapshot = null;
-              pendingChaseMap.delete(sym);
-            } else {
-              if (bboValid && sl.t - chase.lastAmendAt >= debounceMs) {
-                const newTarget = computeChaseTarget(chase.side, bestBid, bestAsk, tickSize);
-                if (newTarget !== chase.limitPrice) {
-                  if (chase.amendCount >= maxAmendments) {
-                    tickSnapshot = null;
-                    pendingChaseMap.delete(sym);
-                  } else {
-                    chase.limitPrice = newTarget;
-                    chase.placedAt = sl.t;
-                    chase.lastAmendAt = sl.t;
-                    chase.amendCount += 1;
-                    chase.queueAhead = getQueueSizeAtPrice(
-                      chase.side === 'BUY' ? depth.bids : depth.asks,
-                      newTarget,
-                      tickSize,
-                      chase.side,
-                      bestBid,
-                      bestAsk
-                    );
-                    tickSnapshot = null;
-                  }
-                } else {
-                  tickSnapshot = null;
-                }
-              } else {
-                tickSnapshot = null;
+      // 3. Progressive 1m, 15m, 1h candles (using true slice open `sl.o` when available)
+      const bars = activeBar.get(sym)!;
+      const closedMap = closedBarTime.get(sym)!;
+      const vol = sl.b + sl.q;
+      const openPx = sl.o && sl.o > 0 ? sl.o : sl.p;
+      for (const { tf, ms } of TF_CONFIG) {
+        const bucketSec = Math.floor(sl.t / ms) * Math.floor(ms / 1000);
+        if (bucketSec <= closedMap[tf]) continue;
+        const cur = bars[tf];
+        if (!cur || cur.time !== bucketSec) {
+          if (cur && cur.time > closedMap[tf]) {
+            closedMap[tf] = cur.time;
+            mtfManager.updateCandle(sym, tf, cur, true, sl.t);
+            ctx.alphaRegistry.onCandleClosed(cur, tf);
+            if (tf === '15m' || tf === '1h') {
+              const allTf = mtfManager.getCandles(sym, tf);
+              smcEngine.onCandleClosed(sym, tf, allTf, sl.t);
+              if (tf === '15m') {
+                ctx.noiseBandEngine.loadKlines(allTf);
+                vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(allTf));
               }
             }
           }
+          const nextBar: KlineCandle = {
+            time: bucketSec,
+            open: openPx,
+            high: sl.h,
+            low: sl.l,
+            close: closePx,
+            volume: vol,
+          };
+          bars[tf] = nextBar;
+          mtfManager.updateCandle(sym, tf, nextBar, false, sl.t);
         } else {
-          const evalRes = evaluateShadowSignalOverrides(
-            { symbol: sym, markPrice: evalPrice, atr, candle15m, confluenceSnapshot: snapshot },
-            variant
-          );
-          if (evalRes.eligible && evalRes.side && !sl.eb && !snapshot.eventBlackoutActive) {
-            if (bboValid) {
-              const side = evalRes.side;
-              const limitPrice = computeChaseTarget(side, bestBid, bestAsk, tickSize);
-              const queueAhead = getQueueSizeAtPrice(
-                side === 'BUY' ? depth.bids : depth.asks,
-                limitPrice,
-                tickSize,
-                side,
-                bestBid,
-                bestAsk
-              );
-              pendingChaseMap.set(sym, {
-                side,
-                anchorPrice: evalPrice,
-                limitPrice,
-                startedAt: sl.t,
-                placedAt: sl.t,
-                lastAmendAt: sl.t,
-                amendCount: 0,
-                queueAhead,
-                score: evalRes.score,
-                snapshot,
-              });
-            }
-            // Do not enter unguarded in chasing mode when starting chase or when BBO is stale/missing
-            tickSnapshot = null;
-          }
+          if (sl.h > cur.high) cur.high = sl.h;
+          if (sl.l < cur.low) cur.low = sl.l;
+          cur.close = closePx;
+          cur.volume += vol;
+          mtfManager.updateCandle(sym, tf, cur, false, sl.t);
         }
       }
+
+      if (typeof sl.sent === 'number' && Number.isFinite(sl.sent)) {
+        const bias = sl.sb === 'B' ? 'BULLISH' : sl.sb === 'S' ? 'BEARISH' : 'NEUTRAL';
+        sentimentHarvester.setRecordedEvaluation(sl.sent, bias, sl.t);
+      }
+
+      if (sl.t < options.warmupEndMs) continue;
+
+      const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : closePx) : closePx;
+      const evalRes = evaluateSymbolTick({
+        symbol: sym,
+        evalPrice,
+        nowMs: sl.t,
+        ctx,
+        mtfManager,
+        vwap: vwap15mMap.get(sym),
+        fundingRate: latestFundingMap.get(sym),
+        spotPrice: typeof sl.sp === 'number' ? sl.sp : undefined,
+        symbolRules: options.symbolRules,
+        requireWarmCandles: true,
+      });
+
+      if (!evalRes) continue;
+      latestSnapMap.set(sym, evalRes.snapshot);
+      latestSnapAtMap.set(sym, sl.t);
+      options.onTickEvaluated?.(evalRes);
+      evaluatedAtT.push({ sl, evalRes });
     }
 
-    arena.onTick({
-      symbol: sym,
-      markPrice: tickPrice,
-      atr,
-      candle15m,
-      confluenceSnapshot: tickSnapshot,
-      liquidationClusters: ctx.confluenceEngine.liquidationEngine.projectClusters(
-        evalPrice,
-        100_000_000
-      ),
-      depth: entryIsMaker !== undefined ? undefined : depth,
-      shouldDeferEntry: (s, myScore) => {
-        for (const peer of symbols) {
-          if (peer === s) continue;
-          const pSnap = latestSnapMap.get(peer);
-          const pTs = latestSnapAtMap.get(peer) ?? 0;
-          if (!pSnap || sl.t - pTs > 2_500) continue;
-          if (!pSnap.consensusMet || pSnap.blockReason) continue;
-          const pScore = pSnap.compositeScore ?? 0;
-          if (pScore > myScore || (pScore === myScore && peer < s)) return true;
-        }
-        return false;
-      },
-      eventBlackoutActive: Boolean(sl.eb || snapshot.eventBlackoutActive),
-      fundingRate: latestFundingMap.get(sym),
-      entryIsMaker,
-      nowMs: sl.t,
-    });
-
-    evaluatedTicks++;
+    // Pass 2: Run ShadowArenaService.onTick for all evaluated symbols at timestamp t
+    for (const { sl, evalRes } of evaluatedAtT) {
+      tickShadowArenaForEvaluation(evalRes, arena, {
+        shouldDeferEntry: (s, myScore, nowMs = t) => {
+          for (const peer of symbols) {
+            if (peer === s) continue;
+            const pSnap = latestSnapMap.get(peer);
+            const pTs = latestSnapAtMap.get(peer) ?? 0;
+            if (!pSnap || nowMs - pTs > 2_500) continue;
+            if (!pSnap.consensusMet || pSnap.blockReason) continue;
+            const pScore = pSnap.compositeScore ?? 0;
+            if (pScore > myScore || (pScore === myScore && peer < s)) return true;
+          }
+          return false;
+        },
+        eventBlackoutActive: Boolean(sl.eb || evalRes.snapshot.eventBlackoutActive),
+        tickMicro:
+          executionMode === 'chasing'
+            ? {
+                low: sl.l,
+                high: sl.h,
+                buyVol: sl.b,
+                sellVol: sl.q,
+                bestBid: sl.bb,
+                bestAsk: sl.ba,
+              }
+            : undefined,
+      });
+      evaluatedTicks++;
+    }
   }
 
   if (options.closeOpenAtEnd) {

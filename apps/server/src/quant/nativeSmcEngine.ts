@@ -28,7 +28,7 @@ export interface SmcState {
 export class NativeSmcEngine {
   private readonly symbolStates: Map<string, SmcState> = new Map();
 
-  private getOrCreateState(symbol: string): SmcState {
+  private getOrCreateState(symbol: string, nowMs: number = Date.now()): SmcState {
     const sym = symbol.toUpperCase();
     let state = this.symbolStates.get(sym);
     if (!state) {
@@ -36,7 +36,7 @@ export class NativeSmcEngine {
         activeFvgs: [],
         activeOrderBlocks: [],
         latestSweep: null,
-        lastUpdate: Date.now(),
+        lastUpdate: nowMs,
       };
       this.symbolStates.set(sym, state);
     }
@@ -266,9 +266,10 @@ export class NativeSmcEngine {
   public onCandleClosed(
     symbol: string,
     timeframe: string,
-    closedCandles: KlineCandle[]
+    closedCandles: KlineCandle[],
+    nowMs: number = Date.now()
   ): void {
-    const state = this.getOrCreateState(symbol);
+    const state = this.getOrCreateState(symbol, nowMs);
     const fvgs = this.detectFairValueGaps(closedCandles, timeframe);
     const obs = this.detectOrderBlocks(closedCandles, timeframe);
     const sweep = this.detectLiquiditySweeps(closedCandles, 20);
@@ -282,7 +283,7 @@ export class NativeSmcEngine {
       state.latestSweep = sweep;
     }
 
-    state.lastUpdate = Date.now();
+    state.lastUpdate = nowMs;
   }
 
   /**
@@ -363,6 +364,26 @@ export class NativeSmcEngine {
     return this.getOrCreateState(symbol);
   }
 
+  public exportState(symbol: string): SmcState | null {
+    const state = this.symbolStates.get(symbol.toUpperCase());
+    if (!state) return null;
+    return {
+      activeFvgs: state.activeFvgs.map((f) => ({ ...f })),
+      activeOrderBlocks: state.activeOrderBlocks.map((o) => ({ ...o })),
+      latestSweep: state.latestSweep ? { ...state.latestSweep } : null,
+      lastUpdate: state.lastUpdate,
+    };
+  }
+
+  public restoreState(symbol: string, state: SmcState): void {
+    this.symbolStates.set(symbol.toUpperCase(), {
+      activeFvgs: (state.activeFvgs ?? []).map((f) => ({ ...f })),
+      activeOrderBlocks: (state.activeOrderBlocks ?? []).map((o) => ({ ...o })),
+      latestSweep: state.latestSweep ? { ...state.latestSweep } : null,
+      lastUpdate: state.lastUpdate ?? 0,
+    });
+  }
+
   /**
    * Evaluates Pillar 2: NATIVE_SMC (Weight: 25%)
    */
@@ -371,7 +392,7 @@ export class NativeSmcEngine {
     currentPrice: number,
     evalTime: number = Date.now()
   ): PillarEvaluation {
-    const state = this.getOrCreateState(symbol);
+    const state = this.getOrCreateState(symbol, evalTime);
     const now = evalTime;
 
     // Check recent sweep within 15 minutes (900,000 ms)

@@ -104,6 +104,10 @@ export class HierarchicalMtfManager {
     }
   }
 
+  public getLast1hUpdate(symbol: string): number {
+    return this.buffers.get(symbol.toUpperCase())?.last1hUpdate ?? 0;
+  }
+
   /**
    * Returns snapshot copy of candles for a timeframe.
    */

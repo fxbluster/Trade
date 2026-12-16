@@ -30,6 +30,25 @@ export interface VolumeProfileResult {
   totalVolume: number;
 }
 
+export interface OrderFlowSerializedState {
+  minuteBars: Array<{
+    minuteTimestamp: number;
+    buyVol: number;
+    sellVol: number;
+    delta: number;
+    openPrice: number;
+    closePrice: number;
+    priceVolume: Array<[number, number]>;
+  }>;
+  vpinBuckets: Array<{ buyVol: number; sellVol: number }>;
+  vpinBucketHead: number;
+  vpinBucketCount: number;
+  curVpinBuyVol: number;
+  curVpinSellVol: number;
+  curVpinFilledVol: number;
+  rolling24hQuoteVol: number;
+}
+
 /**
  * OrderFlowEngine — Level-2 Depth, Tick Imbalance, Signed CVD Absorption Divergence,
  * and Micro Volume Profile Engine.
@@ -843,6 +862,48 @@ export class OrderFlowEngine {
       val: sortedPrices[lowIdx]!.price,
       totalVolume,
     };
+  }
+
+  public exportState(): OrderFlowSerializedState {
+    return {
+      minuteBars: this.minuteBars.map((b) => ({
+        minuteTimestamp: b.minuteTimestamp,
+        buyVol: b.buyVol,
+        sellVol: b.sellVol,
+        delta: b.delta,
+        openPrice: b.openPrice,
+        closePrice: b.closePrice,
+        priceVolume: Array.from(b.priceVolume.entries()),
+      })),
+      vpinBuckets: this.vpinBuckets.map((v) => ({ ...v })),
+      vpinBucketHead: this.vpinBucketHead,
+      vpinBucketCount: this.vpinBucketCount,
+      curVpinBuyVol: this.curVpinBuyVol,
+      curVpinSellVol: this.curVpinSellVol,
+      curVpinFilledVol: this.curVpinFilledVol,
+      rolling24hQuoteVol: this.rolling24hQuoteVol,
+    };
+  }
+
+  public restoreState(state: OrderFlowSerializedState): void {
+    this.minuteBars = (state.minuteBars ?? []).map((b) => ({
+      minuteTimestamp: b.minuteTimestamp,
+      buyVol: b.buyVol,
+      sellVol: b.sellVol,
+      delta: b.delta,
+      openPrice: b.openPrice,
+      closePrice: b.closePrice,
+      priceVolume: new Map(b.priceVolume ?? []),
+    }));
+    this.vpinBuckets = (state.vpinBuckets ?? []).map((v) => ({ ...v }));
+    this.vpinBucketHead = state.vpinBucketHead ?? 0;
+    this.vpinBucketCount = state.vpinBucketCount ?? 0;
+    this.curVpinBuyVol = state.curVpinBuyVol ?? 0;
+    this.curVpinSellVol = state.curVpinSellVol ?? 0;
+    this.curVpinFilledVol = state.curVpinFilledVol ?? 0;
+    if (Number.isFinite(state.rolling24hQuoteVol) && state.rolling24hQuoteVol > 0) {
+      this.rolling24hQuoteVol = state.rolling24hQuoteVol;
+    }
   }
 
   public reset(): void {

@@ -203,7 +203,7 @@ export class AlphaRegistry {
         compositeScore: 50,
         rawConviction: 0,
         details: [],
-        evaluatedAt: Date.now(),
+        evaluatedAt: context.timestamp ?? Date.now(),
       };
     }
 
@@ -432,7 +432,7 @@ export class AlphaRegistry {
       compositeScore,
       rawConviction,
       details,
-      evaluatedAt: Date.now(),
+      evaluatedAt: context.timestamp ?? Date.now(),
     };
   }
 

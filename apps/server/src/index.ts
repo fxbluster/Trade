@@ -67,6 +67,10 @@ import {
   SymbolQuantRegistry,
   parseWatchlistSymbols,
 } from './quant/symbolQuantRegistry.js';
+import {
+  evaluateAndTickShadowArena,
+  resolveSymbolTickSize,
+} from './quant/tickEvaluationProcessor.js';
 import { AdaptiveSizingEngine } from './quant/adaptiveSizingEngine.js';
 import { ChasingExecutionEngine } from './services/chasingExecutionEngine.js';
 import { TwapExecutionSlicer } from './services/twapExecutionSlicer.js';
@@ -359,7 +363,7 @@ export async function bootstrapServer(): Promise<{
     const openOrders = await activeBroker.getOpenOrders(sym).catch(() => []);
 
     const candles = candleHistoryMap.get(sym) || [];
-    const indicators = calculateIndicators(candles, 0.01);
+    const indicators = calculateIndicators(candles, resolveSymbolTickSize(sym));
     const cvdSnapshot = symbolQuantRegistry.getOrCreate(sym).cvdEngine.getSnapshot();
 
     const currentRisk = riskRepo.get(activeBroker.mode) || {
@@ -480,12 +484,33 @@ export async function bootstrapServer(): Promise<{
         bids: toPairs(depth?.bids),
         asks: toPairs(depth?.asks),
         vpin: qCtx?.confluenceEngine.orderFlowEngine.getMicrostructureMetrics().vpin ?? null,
-        cvd: qCtx?.cvdEngine.getSnapshot().cvd ?? null,
+        cvd: qCtx?.cvdEngine.getSnapshot(nowRecMs).cvd ?? null,
         eventBlackout: economicEventGuard.isBlackoutActive(nowRecMs).active,
         sentimentScore: sentEval.score,
         sentimentBias:
           sentEval.bias === 'BULLISH' || sentEval.bias === 'BEARISH' ? sentEval.bias : 'NEUTRAL',
         economicEvents: economicEventGuard.getUpcomingEvents(168, nowRecMs - 24 * 3600_000),
+      };
+    },
+    getCheckpointSnapshot: (tsMs) => {
+      const symbols: Record<string, any> = {};
+      for (const sym of watchlistSymbols) {
+        const qCtx = symbolQuantRegistry.get(sym);
+        if (!qCtx) continue;
+        symbols[sym] = {
+          candles1m: mtfManager.getCandles(sym, '1m'),
+          candles15m: mtfManager.getCandles(sym, '15m'),
+          candles1h: mtfManager.getCandles(sym, '1h'),
+          last1hUpdate: mtfManager.getLast1hUpdate(sym),
+          cvd: qCtx.cvdEngine.exportState(),
+          orderFlow: qCtx.confluenceEngine.orderFlowEngine.exportState(),
+          smc: smcEngine.exportState(sym) ?? undefined,
+        };
+      }
+      return {
+        type: 'checkpoint',
+        t: tsMs,
+        symbols,
       };
     },
   });
@@ -629,11 +654,12 @@ export async function bootstrapServer(): Promise<{
     alertNotifier,
     getMarkPrice: (sym) => markPriceMap.get(sym) || 0,
     getAtr: (sym) => {
+      const tickSize = resolveSymbolTickSize(sym);
       const candles15m = mtfManager.getCandles(sym, '15m');
-      const ind15m = candles15m.length >= 15 ? calculateIndicators(candles15m, 0.01) : null;
+      const ind15m = candles15m.length >= 15 ? calculateIndicators(candles15m, tickSize) : null;
       if (ind15m?.atr14 && ind15m.atr14 > 0) return ind15m.atr14;
       const candles = candleHistoryMap.get(sym) || [];
-      const ind = calculateIndicators(candles, 0.01);
+      const ind = calculateIndicators(candles, tickSize);
       return ind?.atr14 || (markPriceMap.get(sym) || 100) * 0.005;
     },
     broadcastWs: (msg) => wsHub?.broadcast(msg),
@@ -794,6 +820,7 @@ export async function bootstrapServer(): Promise<{
   streamsManager.onMarkPrice((event) => {
     const sym = event.symbol.toUpperCase();
     if (!watchlistSet.has(sym) && sym !== activeSymbol) return;
+    const nowMs = Date.now();
     const effectivePrice =
       activeBroker.mode === 'LOCAL_PAPER'
         ? (lastPriceMap.get(sym) || event.markPrice)
@@ -805,7 +832,7 @@ export async function bootstrapServer(): Promise<{
     });
 
     if (activeBroker.mode === 'LOCAL_PAPER' && 'onMarkPriceTick' in activeBroker) {
-      (activeBroker as any).onMarkPriceTick(sym, effectivePrice);
+      (activeBroker as any).onMarkPriceTick(sym, effectivePrice, nowMs);
     }
 
     // Throttled tick broadcast (<= 4Hz)
@@ -833,7 +860,7 @@ export async function bootstrapServer(): Promise<{
     }
 
     const ctx = symbolQuantRegistry.getOrCreate(sym);
-    const cvdSnap = ctx.cvdEngine.getSnapshot();
+    const cvdSnap = ctx.cvdEngine.getSnapshot(nowMs);
 
     if (sym === activeSymbol) {
       const activePos = tradesRepo.getActivePositionCached(activeBroker.mode, sym);
@@ -854,38 +881,47 @@ export async function bootstrapServer(): Promise<{
       });
     }
 
-    // 6+1 Confluence Matrix Evaluation & Throttled 2Hz Broadcast
-    const ind = calculateIndicators(candles, 0.01);
-    const recentHigh = candles.length > 0 ? Math.max(...candles.slice(-20).map(c => c.high)) : undefined;
-    const recentLow = candles.length > 0 ? Math.min(...candles.slice(-20).map(c => c.low)) : undefined;
-
-    const candles15m = mtfManager.getCandles(sym, '15m');
-    const ind15m = candles15m.length >= 15 ? calculateIndicators(candles15m, 0.01) : null;
-    const candle15m = candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
-    const prevCandle15m = candles15m.length > 1 ? candles15m[candles15m.length - 2] : undefined;
+    // Unified 6+1 Confluence Matrix Evaluation & Shadow Arena Tick
     const rollingVwap15m = vwap15mMap.get(sym) ?? event.markPrice;
-
-    const confluenceSnapshot = ctx.confluenceEngine.evaluate({
-      symbol: sym,
-      currentPrice: event.markPrice,
-      indicators: ind,
-      indicators15m: ind15m,
-      cvd: cvdSnap,
-      recentHigh,
-      recentLow,
-      candle15m,
-      prevCandle15m,
-      vwap: rollingVwap15m,
-      fundingRate: fundingRateMap.get(sym)?.rate ?? undefined,
-    });
-    latestSnapshotAtMap.set(sym, Date.now());
+    const evalFundingRate = fundingRateMap.get(sym)?.rate ?? undefined;
+    const evalRes = evaluateAndTickShadowArena(
+      {
+        symbol: sym,
+        evalPrice: event.markPrice,
+        nowMs,
+        ctx,
+        mtfManager,
+        vwap: rollingVwap15m,
+        fundingRate: evalFundingRate,
+        candles1mFallback: candles,
+      },
+      shadowArenaService,
+      {
+        shouldDeferEntry: (s, myScore, ts = nowMs) => {
+          for (const peer of watchlistSymbols) {
+            if (peer === s) continue;
+            const pSnap = symbolQuantRegistry.getLatestSnapshot(peer);
+            const pTs = latestSnapshotAtMap.get(peer) ?? 0;
+            if (!pSnap || ts - pTs > 2_500) continue;
+            if (!pSnap.consensusMet || pSnap.blockReason) continue;
+            const pScore = pSnap.compositeScore ?? 0;
+            if (pScore > myScore || (pScore === myScore && peer < s)) {
+              return true;
+            }
+          }
+          return false;
+        },
+      }
+    )!;
+    const confluenceSnapshot = evalRes.snapshot;
+    latestSnapshotAtMap.set(sym, nowMs);
     if (sym === activeSymbol) {
       createdWsHub.broadcastConfluence(confluenceSnapshot);
     }
 
-    const atr = ind15m?.atr14 || ind?.atr14 || (markPriceMap.get(sym) || event.markPrice || 100) * 0.005;
-    if (Date.now() - lastTelemetryPruneAt >= 6 * 3600_000) {
-      lastTelemetryPruneAt = Date.now();
+    const atr = evalRes.atr;
+    if (nowMs - lastTelemetryPruneAt >= 6 * 3600_000) {
+      lastTelemetryPruneAt = nowMs;
       try { pruneTelemetryTables(db, lastTelemetryPruneAt); } catch {}
     }
     try {
@@ -899,9 +935,8 @@ export async function bootstrapServer(): Promise<{
           });
         } else if (!autoPilotManager.getConfig().enabled || !confluenceSnapshot.consensusMet) {
           const key = `${te.symbol}:${te.consensusSide}`;
-          const nowTs = Date.now();
-          if (nowTs - (lastTickTelemetryAt.get(key) ?? 0) >= 180_000) {
-            lastTickTelemetryAt.set(key, nowTs);
+          if (nowMs - (lastTickTelemetryAt.get(key) ?? 0) >= 180_000) {
+            lastTickTelemetryAt.set(key, nowMs);
             decisionAuditService.recordFactorTelemetry(te);
           }
         }
@@ -916,38 +951,6 @@ export async function bootstrapServer(): Promise<{
     } catch {
       // Telemetry DB write must never block AutoPilot execution
     }
-
-    // Live Shadow Arena multi-variant paper tick evaluation
-    try {
-      shadowArenaService.onTick({
-        symbol: sym,
-        markPrice: event.markPrice,
-        atr,
-        candle15m,
-        confluenceSnapshot,
-        liquidationClusters: ctx.confluenceEngine.liquidationEngine.projectClusters(
-          event.markPrice,
-          100_000_000
-        ),
-        depth: ctx.confluenceEngine.orderFlowEngine.getDepth(),
-        shouldDeferEntry: (s, myScore) => {
-          const now = Date.now();
-          for (const peer of watchlistSymbols) {
-            if (peer === s) continue;
-            const pSnap = symbolQuantRegistry.getLatestSnapshot(peer);
-            const pTs = latestSnapshotAtMap.get(peer) ?? 0;
-            if (!pSnap || now - pTs > 2_500) continue;
-            if (!pSnap.consensusMet || pSnap.blockReason) continue;
-            const pScore = pSnap.compositeScore ?? 0;
-            if (pScore > myScore || (pScore === myScore && peer < s)) {
-              return true;
-            }
-          }
-          return false;
-        },
-        eventBlackoutActive: Boolean(confluenceSnapshot.eventBlackoutActive),
-      });
-    } catch {}
 
     // Autonomous Auto-Pilot Tick Evaluation & Live Prop Firm Equity Watchdog
     autoPilotManager
@@ -986,16 +989,20 @@ export async function bootstrapServer(): Promise<{
   streamsManager.onKline((event) => {
     const sym = event.symbol.toUpperCase();
     if (!watchlistSet.has(sym) && sym !== activeSymbol) return;
+    const nowMs = Date.now();
     const interval = event.interval;
     const ctx = symbolQuantRegistry.getOrCreate(sym);
 
     // Feed MTF Manager ring buffers for 1m, 15m, and 1h
     if (interval === '1m' || interval === '15m' || interval === '1h') {
-      mtfManager.updateCandle(sym, interval as any, event.candle, event.isFinal);
+      mtfManager.updateCandle(sym, interval as any, event.candle, event.isFinal, nowMs);
     }
 
     if (event.isFinal) {
       ctx.alphaRegistry.onCandleClosed(event.candle, interval);
+      if (interval === '1m' || interval === '15m' || interval === '1h') {
+        marketRecorder.recordKlineClose(sym, interval, event.candle, nowMs);
+      }
     }
 
     if (interval === '1m') {
@@ -1016,7 +1023,7 @@ export async function bootstrapServer(): Promise<{
     // Trigger SMC closed-candle geometry updates on confirmed 15m/1h candle close
     if (event.isFinal && (interval === '15m' || interval === '1h')) {
       const closedCandles = mtfManager.getCandles(sym, interval as any);
-      smcEngine.onCandleClosed(sym, interval, closedCandles);
+      smcEngine.onCandleClosed(sym, interval, closedCandles, nowMs);
       if (interval === '15m') {
         ctx.noiseBandEngine.loadKlines(closedCandles);
         vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(closedCandles));
@@ -1094,14 +1101,16 @@ export async function bootstrapServer(): Promise<{
   streamsManager.onDepth((event) => {
     const sym = event.symbol ? event.symbol.toUpperCase() : activeSymbol;
     if (!watchlistSet.has(sym) && sym !== activeSymbol) return;
+    const nowMs = Date.now();
     latestDepthMap.set(sym, {
       bids: event.bids,
       asks: event.asks,
-      updatedAt: Date.now(),
+      updatedAt: nowMs,
     });
     symbolQuantRegistry.getOrCreate(sym).confluenceEngine.orderFlowEngine.updateDepth(
       event.bids,
-      event.asks
+      event.asks,
+      nowMs
     );
   });
 
@@ -1191,7 +1200,7 @@ export async function bootstrapServer(): Promise<{
     setActiveSymbol: (sym) => switchActiveSymbol(sym),
     getIndicators: (sym) => {
       const candles = candleHistoryMap.get(sym) || [];
-      return calculateIndicators(candles, 0.01);
+      return calculateIndicators(candles, resolveSymbolTickSize(sym));
     },
     getKlines: async (sym, interval, limit, startTime, endTime) => {
       try {
@@ -1334,6 +1343,9 @@ export async function bootstrapServer(): Promise<{
       console.warn(`[BOOT] Failed to preload L2 depth for ${sym}: ${err.message}`);
     }
   }
+
+  // Record startup State Checkpoint now that MTF candles, SMC, NoiseBand, and L2 depth are hydrated
+  marketRecorder.recordStartupCheckpoint(Date.now());
 
   // Start hourly economic event calendar ingestion cron and fetch initial events
   await economicEventGuard.fetchCalendar().catch((err: any) => {

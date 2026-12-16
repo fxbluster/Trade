@@ -10,6 +10,7 @@ import type {
 export interface RecordedMarketLine {
   t: number;
   s: string;
+  o?: number;
   p: number;
   h: number;
   l: number;
@@ -59,7 +60,14 @@ export function loadRecordedMarketDirectory(
         const line = raw.trim();
         if (!line) continue;
         const obj = JSON.parse(line) as Partial<RecordedMarketLine> & { type?: string };
-        if (!obj || obj.type === 'events' || typeof obj.s !== 'string' || typeof obj.t !== 'number') {
+        if (
+          !obj ||
+          obj.type === 'events' ||
+          obj.type === 'kline_close' ||
+          obj.type === 'checkpoint' ||
+          typeof obj.s !== 'string' ||
+          typeof obj.t !== 'number'
+        ) {
           continue;
         }
         const sym = obj.s.toUpperCase();
@@ -93,7 +101,7 @@ export function loadRecordedMarketDirectory(
 
     for (const [bMs, list] of Array.from(barMap.entries()).sort((a, b) => a[0] - b[0])) {
       list.sort((a, b) => a.t - b.t);
-      const open = list[0]!.p;
+      const open = list[0]!.o && list[0]!.o > 0 ? list[0]!.o : list[0]!.p;
       let high = list[0]!.h;
       let low = list[0]!.l;
       let vol = 0;

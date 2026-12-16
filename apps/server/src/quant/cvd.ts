@@ -12,6 +12,18 @@ export interface AggTradeInput {
   [key: string]: unknown;
 }
 
+export interface CvdSerializedState {
+  cumulativeDelta: number;
+  rollingDelta: number;
+  totalBuyVolume: number;
+  totalSellVolume: number;
+  openInterestUsd: number | null;
+  lastTimestamp: number;
+  ringBuffer: number[];
+  head: number;
+  count: number;
+}
+
 /**
  * CvdEngine — Real Cumulative Volume Delta (CVD) and Open Interest Engine.
  *
@@ -100,7 +112,7 @@ export class CvdEngine {
   /**
    * Returns a snapshot of the current CVD state.
    */
-  public getSnapshot(): CvdSnapshot {
+  public getSnapshot(nowMs: number = Date.now()): CvdSnapshot {
     return {
       symbol: this.symbol,
       cvd: Number(this.cumulativeDelta.toFixed(4)),
@@ -108,8 +120,38 @@ export class CvdEngine {
       sellVolume: Number(this.totalSellVolume.toFixed(4)),
       delta: Number(this.rollingDelta.toFixed(4)),
       openInterestUsd: this.openInterestUsd !== null ? Number(this.openInterestUsd.toFixed(2)) : null,
-      timestamp: this.lastTimestamp || Date.now()
+      timestamp: this.lastTimestamp || nowMs
     };
+  }
+
+  public exportState(): CvdSerializedState {
+    return {
+      cumulativeDelta: this.cumulativeDelta,
+      rollingDelta: this.rollingDelta,
+      totalBuyVolume: this.totalBuyVolume,
+      totalSellVolume: this.totalSellVolume,
+      openInterestUsd: this.openInterestUsd,
+      lastTimestamp: this.lastTimestamp,
+      ringBuffer: Array.from(this.ringBuffer),
+      head: this.head,
+      count: this.count,
+    };
+  }
+
+  public restoreState(state: CvdSerializedState): void {
+    this.cumulativeDelta = state.cumulativeDelta;
+    this.rollingDelta = state.rollingDelta;
+    this.totalBuyVolume = state.totalBuyVolume;
+    this.totalSellVolume = state.totalSellVolume;
+    this.openInterestUsd = state.openInterestUsd;
+    this.lastTimestamp = state.lastTimestamp;
+    this.head = Math.max(0, Math.min(this.capacity - 1, state.head));
+    this.count = Math.max(0, Math.min(this.capacity, state.count));
+    this.ringBuffer.fill(0);
+    const len = Math.min(this.capacity, state.ringBuffer.length);
+    for (let i = 0; i < len; i++) {
+      this.ringBuffer[i] = state.ringBuffer[i] ?? 0;
+    }
   }
 
   /**

@@ -240,11 +240,12 @@ export const ShadowArenaPanel: React.FC = () => {
   }, [regimeStatus]);
 
   const baseline = leaderboard?.liveBaseline;
+  const isViewingActiveYol = !viewedRegimeId || viewedRegimeId === regimeStatus?.activeYol;
   const activeChampionId = useMemo(
     () =>
-      regimeStatus?.regimes.find((r) => r.regimeId === regimeStatus.activeYol)?.championVariantId ??
-      null,
-    [regimeStatus]
+      regimeStatus?.regimes.find((r) => r.regimeId === (viewedRegimeId ?? regimeStatus.activeYol))
+        ?.championVariantId ?? null,
+    [regimeStatus, viewedRegimeId]
   );
 
   const handleSortClick = (col: ShadowSortColumn) => {
@@ -260,7 +261,7 @@ export const ShadowArenaPanel: React.FC = () => {
 
   const displayVariants = useMemo(() => {
     const list = leaderboard?.variants ?? [];
-    if (!baseline || !activeChampionId) return list;
+    if (!baseline || !activeChampionId || !isViewingActiveYol) return list;
     return list.map((v) =>
       v.variantId === activeChampionId
         ? {
@@ -276,7 +277,7 @@ export const ShadowArenaPanel: React.FC = () => {
           }
         : v
     );
-  }, [leaderboard?.variants, baseline, activeChampionId]);
+  }, [leaderboard?.variants, baseline, activeChampionId, isViewingActiveYol]);
 
   const sortedVariants = useMemo(() => {
     if (!sortCol) return displayVariants;
@@ -1130,7 +1131,11 @@ export const ShadowArenaPanel: React.FC = () => {
                     >
                       <td className="py-1 px-1.5 font-semibold text-[#e6edf3] max-w-[175px]">
                         <div className="flex items-center gap-1 truncate" title={v.name}>
-                          {isLiveChamp && <span className="text-[9px] px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-bold flex-shrink-0">CANLI</span>}
+                          {isLiveChamp && (
+                            <span className="text-[9px] px-1 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-bold flex-shrink-0">
+                              {isViewingActiveYol ? 'CANLI' : 'ÇEMPİON'}
+                            </span>
+                          )}
                           <span className={`truncate ${isLiveChamp ? 'text-[#f0b90b]' : ''}`}>{v.name}</span>
                           {isSelected && <span className="text-[9px] px-1 rounded bg-[#2962ff]/30 text-[#58a6ff] flex-shrink-0">SEÇİLİ</span>}
                         </div>

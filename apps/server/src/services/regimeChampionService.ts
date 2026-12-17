@@ -19,7 +19,7 @@ import {
 import type { RegimeDetectorService } from '../quant/regimeDetector.js';
 import type { AutoPilotManager } from './autoPilotManager.js';
 import {
-  DEFAULT_SHADOW_VARIANTS,
+  getShadowPresetsForRegime,
   type ShadowArenaService,
   type ShadowVariantSnapshot,
 } from './shadowArenaService.js';
@@ -150,15 +150,19 @@ function toDbSnapshots(
   }));
 }
 
-function fromDbSnapshots(rows: RegimeShadowSnapshotRow[]): ShadowVariantSnapshot[] {
+function fromDbSnapshots(
+  rows: RegimeShadowSnapshotRow[],
+  regimeId: YolRegimeId
+): ShadowVariantSnapshot[] {
+  const regimePresets = getShadowPresetsForRegime(regimeId);
   return rows.map((row) => {
     let parsedConfig: ShadowVariantConfig;
     try {
       parsedConfig = JSON.parse(row.config_json) as ShadowVariantConfig;
     } catch {
       parsedConfig =
-        DEFAULT_SHADOW_VARIANTS.find((v) => v.id === row.variant_id) ??
-        DEFAULT_SHADOW_VARIANTS[0]!;
+        regimePresets.find((v) => v.id === row.variant_id) ??
+        regimePresets[0]!;
     }
 
     let lastSlCloseAtBySym: Record<string, number> = {};
@@ -244,9 +248,28 @@ export class RegimeChampionManager {
   private initializeActiveRegime(): void {
     const existingChamp = this.deps.regimeRepo.getChampion(this.activeYol);
     const existingSnaps = this.deps.regimeRepo.listSnapshots(this.activeYol);
+    const regimePresets = getShadowPresetsForRegime(this.activeYol);
+    const validIds = new Set(regimePresets.map((p) => p.id));
+    const nowMs = Date.now();
 
-    if (existingChamp && existingChamp.initialized === 1 && existingSnaps.length > 0) {
-      const champConfig = this.parseChampionConfig(existingChamp.config_json);
+    if (
+      existingChamp &&
+      existingChamp.initialized === 1 &&
+      existingSnaps.length > 0 &&
+      validIds.has(existingChamp.champion_variant_id)
+    ) {
+      let champConfig = this.parseChampionConfig(existingChamp.config_json, this.activeYol);
+      const presetMatch = regimePresets.find((p) => p.id === champConfig.id);
+      if (
+        presetMatch &&
+        (champConfig.name !== presetMatch.name || champConfig.description !== presetMatch.description)
+      ) {
+        champConfig = {
+          ...champConfig,
+          name: presetMatch.name,
+          description: presetMatch.description,
+        };
+      }
       if (
         existingChamp.champion_variant_id !== champConfig.id ||
         existingChamp.champion_name !== champConfig.name
@@ -262,14 +285,19 @@ export class RegimeChampionManager {
       }
       this.deps.shadowArenaService.loadRegimeState(
         this.activeYol,
-        fromDbSnapshots(existingSnaps)
+        fromDbSnapshots(existingSnaps, this.activeYol)
       );
       this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(champConfig));
       return;
     }
 
-    const defaultChamp = DEFAULT_SHADOW_VARIANTS[0]!;
-    const nowMs = Date.now();
+    if (existingChamp && !validIds.has(existingChamp.champion_variant_id)) {
+      this.deps.db
+        .prepare('DELETE FROM regime_shadow_snapshots WHERE regime_id = ?')
+        .run(this.activeYol);
+    }
+
+    const defaultChamp = regimePresets[0]!;
     this.deps.shadowArenaService.loadRegimeState(this.activeYol);
     const seededSnaps = this.deps.shadowArenaService.exportVariantSnapshots();
     this.deps.regimeRepo.upsertChampion({
@@ -287,26 +315,31 @@ export class RegimeChampionManager {
     this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(defaultChamp));
   }
 
-  private parseChampionConfig(configJson: string): ShadowVariantConfig {
+  private parseChampionConfig(configJson: string, regimeId: YolRegimeId): ShadowVariantConfig {
+    const regimePresets = getShadowPresetsForRegime(regimeId);
     try {
       return JSON.parse(configJson) as ShadowVariantConfig;
     } catch {
-      return DEFAULT_SHADOW_VARIANTS[0]!;
+      return regimePresets[0]!;
     }
   }
 
   private getCurrentChampionConfig(regimeId: YolRegimeId): ShadowVariantConfig {
+    const regimePresets = getShadowPresetsForRegime(regimeId);
     const row = this.deps.regimeRepo.getChampion(regimeId);
-    if (!row) return DEFAULT_SHADOW_VARIANTS[0]!;
-    return this.parseChampionConfig(row.config_json);
+    if (!row) return regimePresets[0]!;
+    return this.parseChampionConfig(row.config_json, regimeId);
   }
 
   private switchRegime(fromYol: YolRegimeId, toYol: YolRegimeId): void {
     if (fromYol === toYol) return;
     const nowMs = Date.now();
     const outgoingChampConfig = this.getCurrentChampionConfig(fromYol);
+    const fromPresets = getShadowPresetsForRegime(fromYol);
+    const toPresets = getShadowPresetsForRegime(toYol);
+    const validToIds = new Set(toPresets.map((p) => p.id));
 
-    let incomingChampConfig: ShadowVariantConfig = outgoingChampConfig;
+    let incomingChampConfig: ShadowVariantConfig = toPresets[0]!;
 
     // 1. Freeze outgoing Yol snapshots
     const outgoingSnapshots = this.deps.shadowArenaService.exportVariantSnapshots();
@@ -318,20 +351,37 @@ export class RegimeChampionManager {
     if (!this.deps.regimeRepo.getChampion(fromYol)) {
       this.deps.regimeRepo.upsertChampion({
         regime_id: fromYol,
-        champion_variant_id: DEFAULT_SHADOW_VARIANTS[0]!.id,
-        champion_name: DEFAULT_SHADOW_VARIANTS[0]!.name,
+        champion_variant_id: fromPresets[0]!.id,
+        champion_name: fromPresets[0]!.name,
         config_json: JSON.stringify(outgoingChampConfig),
         initialized: 1,
         updated_at: nowMs,
       });
     }
 
-    // 2. Unfreeze incoming Yol OR seed fresh 0-trade variants
+    // 2. Unfreeze incoming Yol OR migrate stale champion OR seed fresh 0-trade variants
     const targetChamp = this.deps.regimeRepo.getChampion(toYol);
     const targetSnaps = this.deps.regimeRepo.listSnapshots(toYol);
 
-    if (targetChamp && targetChamp.initialized === 1 && targetSnaps.length > 0) {
-      incomingChampConfig = this.parseChampionConfig(targetChamp.config_json);
+    if (
+      targetChamp &&
+      targetChamp.initialized === 1 &&
+      targetSnaps.length > 0 &&
+      validToIds.has(targetChamp.champion_variant_id)
+    ) {
+      incomingChampConfig = this.parseChampionConfig(targetChamp.config_json, toYol);
+      const presetMatch = toPresets.find((p) => p.id === incomingChampConfig.id);
+      if (
+        presetMatch &&
+        (incomingChampConfig.name !== presetMatch.name ||
+          incomingChampConfig.description !== presetMatch.description)
+      ) {
+        incomingChampConfig = {
+          ...incomingChampConfig,
+          name: presetMatch.name,
+          description: presetMatch.description,
+        };
+      }
       if (
         targetChamp.champion_variant_id !== incomingChampConfig.id ||
         targetChamp.champion_name !== incomingChampConfig.name
@@ -345,27 +395,19 @@ export class RegimeChampionManager {
           updated_at: targetChamp.updated_at,
         });
       }
-      this.deps.shadowArenaService.loadRegimeState(toYol, fromDbSnapshots(targetSnaps));
+      this.deps.shadowArenaService.loadRegimeState(toYol, fromDbSnapshots(targetSnaps, toYol));
     } else {
+      if (targetChamp && !validToIds.has(targetChamp.champion_variant_id)) {
+        this.deps.db
+          .prepare('DELETE FROM regime_shadow_snapshots WHERE regime_id = ?')
+          .run(toYol);
+      }
       this.deps.shadowArenaService.loadRegimeState(toYol);
-      const seededSnaps = this.deps.shadowArenaService.exportVariantSnapshots().map((s) =>
-        s.variantId === DEFAULT_SHADOW_VARIANTS[0]!.id
-          ? {
-              ...s,
-              config: {
-                ...outgoingChampConfig,
-                id: DEFAULT_SHADOW_VARIANTS[0]!.id,
-                name: DEFAULT_SHADOW_VARIANTS[0]!.name,
-                enabled: s.enabled,
-              },
-            }
-          : s
-      );
-      this.deps.shadowArenaService.loadRegimeState(toYol, seededSnaps);
-
+      const seededSnaps = this.deps.shadowArenaService.exportVariantSnapshots();
+      const defaultChamp = toPresets[0]!;
       const defaultSnap =
-        seededSnaps.find((s) => s.variantId === DEFAULT_SHADOW_VARIANTS[0]!.id) ?? seededSnaps[0];
-      incomingChampConfig = defaultSnap?.config ?? outgoingChampConfig;
+        seededSnaps.find((s) => s.variantId === defaultChamp.id) ?? seededSnaps[0];
+      incomingChampConfig = defaultSnap?.config ?? defaultChamp;
       this.deps.regimeRepo.upsertChampion({
         regime_id: toYol,
         champion_variant_id: incomingChampConfig.id,
@@ -481,8 +523,9 @@ export class RegimeChampionManager {
     if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
 
     const regimeId = this.activeYol;
+    const regimePresets = getShadowPresetsForRegime(regimeId);
     const champRow = this.deps.regimeRepo.getChampion(regimeId);
-    const baseVariantId = DEFAULT_SHADOW_VARIANTS[0]!.id;
+    const baseVariantId = regimePresets[0]!.id;
     const currentChampionId = champRow?.champion_variant_id ?? baseVariantId;
     if (!champRow) return null;
 
@@ -518,8 +561,8 @@ export class RegimeChampionManager {
     const variantConfigs = this.deps.shadowArenaService.getVariantConfigs();
     const targetConfig =
       variantConfigs.find((c) => c.id === targetId) ??
-      DEFAULT_SHADOW_VARIANTS.find((c) => c.id === targetId) ??
-      DEFAULT_SHADOW_VARIANTS[0]!;
+      regimePresets.find((c) => c.id === targetId) ??
+      regimePresets[0]!;
     const targetPf = fallbackCandidates[0]?.profitFactor ?? 0;
     const targetMdd = fallbackCandidates[0]?.maxDrawdownUsd ?? 0;
 
@@ -568,9 +611,10 @@ export class RegimeChampionManager {
     if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return null;
 
     const regimeId = this.activeYol;
+    const regimePresets = getShadowPresetsForRegime(regimeId);
     const champRow = this.deps.regimeRepo.getChampion(regimeId);
     const currentChampionId =
-      champRow?.champion_variant_id ?? DEFAULT_SHADOW_VARIANTS[0]!.id;
+      champRow?.champion_variant_id ?? regimePresets[0]!.id;
 
     const leaderboard = this.deps.shadowArenaService.getLeaderboard({
       brokerMode: 'LOCAL_PAPER',
@@ -625,7 +669,7 @@ export class RegimeChampionManager {
     const variantConfigs = this.deps.shadowArenaService.getVariantConfigs();
     const winnerConfig =
       variantConfigs.find((c) => c.id === winner.variantId) ??
-      DEFAULT_SHADOW_VARIANTS.find((c) => c.id === winner.variantId);
+      regimePresets.find((c) => c.id === winner.variantId);
     if (!winnerConfig) return null;
 
     runTransaction(this.deps.db, () => {
@@ -668,20 +712,28 @@ export class RegimeChampionManager {
    * Manually switches and/or pins/unpins the active regime when AutoPilot is flat.
    */
   public overrideRegime(req: RegimeOverrideRequest): OverrideRegimeResult {
+    if (req.regimeId === null) {
+      this.pinnedYol = null;
+      this.deps.settingsRepo.set(SETTING_PINNED_YOL, null);
+      const detectedYol = this.deps.regimeDetector.getState().activeYol;
+      if (detectedYol !== this.activeYol) {
+        if (this.deps.autoPilotManager.isFlatAndIdleForSwitch()) {
+          this.switchRegime(this.activeYol, detectedYol);
+        } else {
+          this.pendingSwitchYol = detectedYol;
+        }
+      }
+      const status = this.getStatus();
+      this.deps.onStatusChange?.(status);
+      return { ok: true, status };
+    }
+
     if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) {
       return {
         ok: false,
         statusCode: 409,
         error: 'Cannot override regime while AutoPilot has an open position or active order',
       };
-    }
-
-    if (req.regimeId === null) {
-      this.pinnedYol = null;
-      this.deps.settingsRepo.set(SETTING_PINNED_YOL, null);
-      const status = this.getStatus();
-      this.deps.onStatusChange?.(status);
-      return { ok: true, status };
     }
 
     this.pinnedYol = req.pin === true ? req.regimeId : null;
@@ -705,11 +757,12 @@ export class RegimeChampionManager {
 
     const regimes: RegimeSummary[] = ALL_YOL_REGIMES.map((regimeId) => {
       const champ = championsByRegime.get(regimeId);
+      const defaultPreset = getShadowPresetsForRegime(regimeId)[0]!;
       const initialized = champ ? champ.initialized === 1 : false;
       const championVariantId =
-        champ?.champion_variant_id ?? DEFAULT_SHADOW_VARIANTS[0]!.id;
+        champ?.champion_variant_id ?? defaultPreset.id;
       const championName =
-        champ?.champion_name ?? DEFAULT_SHADOW_VARIANTS[0]!.name;
+        champ?.champion_name ?? defaultPreset.name;
 
       const closed = initialized
         ? this.deps.shadowTradesRepo.listClosedTrades(championVariantId, 10_000, regimeId)

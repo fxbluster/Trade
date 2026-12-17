@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfluenceSnapshot, ShadowTradeRecord } from '@tradeos/shared';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
-import { ShadowArenaService, DEFAULT_SHADOW_VARIANTS } from '../shadowArenaService.js';
+import {
+  ShadowArenaService,
+  DEFAULT_SHADOW_VARIANTS,
+  REGIME_SHADOW_VARIANTS,
+  getShadowPresetsForRegime,
+} from '../shadowArenaService.js';
 
 function createRegimeAwareRepo(db: ReturnType<typeof initializeDatabase>) {
   const base = new ShadowTradesRepo(db);
@@ -501,5 +506,138 @@ describe('ShadowArenaService', () => {
     const updatedTrend = arena.listTrades('v28_trend_rider', 5)[0]!;
     expect(updatedTrend.tp1_hit).toBe(1);
     expect(updatedTrend.remaining_qty).toBeCloseTo(beforeQty * 0.65, 2);
+  });
+
+  it('provides distinct 10-wing presets per regime and isolates getLeaderboard by regimeId', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = createRegimeAwareRepo(db);
+    const arena = new ShadowArenaService(repo as unknown as ShadowTradesRepo);
+
+    expect(getShadowPresetsForRegime('YOL_1_BULL')).toHaveLength(10);
+    expect(getShadowPresetsForRegime('YOL_2_BEAR')).toHaveLength(10);
+    expect(getShadowPresetsForRegime('YOL_3_CHOP')).toHaveLength(10);
+    expect(getShadowPresetsForRegime('YOL_4_PANIC')).toHaveLength(10);
+
+    expect(REGIME_SHADOW_VARIANTS.YOL_3_CHOP.map((v) => v.id)).toEqual([
+      'v28_sweep_reclaim',
+      'v28_fast_be_xrp',
+      'v28_chop_scalp',
+      'v28_trend_rider',
+      'v28_sniper_78',
+      'v28_majors_only',
+      'v28_alts_strict',
+      'v28_micro_pure',
+      'v28_tight_defense',
+      'v28_multi_slot_3',
+    ]);
+    expect(REGIME_SHADOW_VARIANTS.YOL_3_CHOP[0]!.name).toBe('Yol 3.1: Sweep & Reclaim');
+    expect(REGIME_SHADOW_VARIANTS.YOL_2_BEAR[0]!.id).toBe('v29_bear_2_1');
+    expect(REGIME_SHADOW_VARIANTS.YOL_2_BEAR[0]!.name).toBe('Yol 2.1: Sweep & Reclaim');
+    expect(REGIME_SHADOW_VARIANTS.YOL_1_BULL[0]!.id).toBe('v29_bull_1_1');
+    expect(REGIME_SHADOW_VARIANTS.YOL_4_PANIC[0]!.id).toBe('v29_panic_4_1');
+
+    // Seed a closed trade under YOL_3_CHOP for v28_sweep_reclaim
+    repo.insertTrade(
+      {
+        id: 'sh_chop_1',
+        variant_id: 'v28_sweep_reclaim',
+        symbol: 'SOLUSDT',
+        side: 'BUY',
+        status: 'CLOSED',
+        entry_price: 100,
+        exit_price: 102,
+        initial_stop_loss: 98,
+        stop_loss: 98,
+        tp1: 102,
+        tp2: 104,
+        qty: 10,
+        remaining_qty: 0,
+        atr: 1,
+        tp1_hit: 1,
+        is_breakeven: 0,
+        trailing_stop_active: 0,
+        peak_price: 102,
+        peak_mfe: 2,
+        worst_price: 100,
+        partial_realized_pnl_usd: 0,
+        realized_pnl_usd: 20,
+        fees_usd: 0,
+        exit_reason: 'TAKE_PROFIT_2',
+        score: 75,
+        opened_at: 1_700_000_000,
+        closed_at: 1_700_060_000,
+      },
+      'YOL_3_CHOP'
+    );
+
+    // Switch active regime to YOL_2_BEAR
+    arena.loadRegimeState('YOL_2_BEAR');
+    const bearLb = arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [], regimeId: 'YOL_2_BEAR' });
+    expect(bearLb.variants).toHaveLength(10);
+    expect(bearLb.variants.every((v) => v.variantId.startsWith('v29_bear_2_'))).toBe(true);
+    expect(bearLb.variants.every((v) => v.trades === 0)).toBe(true);
+
+    // Query YOL_3_CHOP leaderboard while YOL_2_BEAR is active -> returns YOL_3_CHOP's 10 variants + history
+    const chopLb = arena.getLeaderboard({ brokerMode: 'LOCAL_PAPER', liveTrades: [], regimeId: 'YOL_3_CHOP' });
+    expect(chopLb.variants).toHaveLength(10);
+    expect(chopLb.variants[0]!.variantId).toBe('v28_sweep_reclaim');
+    expect(chopLb.variants[0]!.name).toBe('Yol 3.1: Sweep & Reclaim');
+    expect(chopLb.variants[0]!.trades).toBe(1);
+    expect(chopLb.variants[0]!.netPnlUsd).toBe(20);
+  });
+
+  it('allows OPPOSITE_CONFLUENCE_REVERSAL inside 0.15% deadband only when macroFlipped or smcFlipped', () => {
+    const db = initializeDatabase(':memory:');
+    dbs.push(db);
+    const repo = new ShadowTradesRepo(db);
+    const variant = { ...DEFAULT_SHADOW_VARIANTS[0]!, maxConcurrentPositions: 1 };
+    const arena = new ShadowArenaService(repo, [variant], true);
+
+    const t0 = 1_700_100_000_000;
+    // Open SOLUSDT BUY at 100.0
+    arena.onTick({
+      symbol: 'SOLUSDT',
+      markPrice: 100.0,
+      atr: 0.5,
+      candle15m: { time: t0 / 1000, open: 100.0, high: 100.1, low: 99.9, close: 100.0, volume: 1000 },
+      confluenceSnapshot: makeSnapshot({ symbol: 'SOLUSDT', compositeScore: 76 }),
+      nowMs: t0,
+    });
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(true);
+
+    // Inside 0.15% deadband (100.05) with NO macro/SMC flip -> must NOT close
+    const noFlipOpp = makeSnapshot({
+      symbol: 'SOLUSDT',
+      consensusMet: true,
+      consensusBias: 'BEARISH',
+      recommendedAction: 'SELL',
+      compositeScore: 82,
+      macroRegime: 'MACRO_RANGING',
+      pillars: [
+        { id: 'NATIVE_SMC', title: 'SMC', bias: 'NEUTRAL', score: 50, valueText: '50', subText: '', confirmed: false, updatedAt: t0 },
+      ],
+    });
+    arena.onTick({ symbol: 'SOLUSDT', markPrice: 100.05, atr: 0.5, confluenceSnapshot: noFlipOpp, nowMs: t0 + 500_000 });
+    arena.onTick({ symbol: 'SOLUSDT', markPrice: 100.05, atr: 0.5, confluenceSnapshot: noFlipOpp, nowMs: t0 + 570_000 });
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(true);
+
+    // Inside 0.15% deadband (100.05) WITH smcFlipped -> closes via OPPOSITE_CONFLUENCE_REVERSAL after 60s & 2 ticks
+    const smcFlipOpp = makeSnapshot({
+      symbol: 'SOLUSDT',
+      consensusMet: true,
+      consensusBias: 'BEARISH',
+      recommendedAction: 'SELL',
+      compositeScore: 82,
+      macroRegime: 'MACRO_RANGING',
+      pillars: [
+        { id: 'NATIVE_SMC', title: 'SMC', bias: 'BEARISH', score: 85, valueText: '85', subText: '', confirmed: true, updatedAt: t0 },
+      ],
+    });
+    arena.onTick({ symbol: 'SOLUSDT', markPrice: 100.05, atr: 0.5, confluenceSnapshot: smcFlipOpp, nowMs: t0 + 600_000 });
+    arena.onTick({ symbol: 'SOLUSDT', markPrice: 100.05, atr: 0.5, confluenceSnapshot: smcFlipOpp, nowMs: t0 + 665_000 });
+    expect(arena.hasOpenPosition(variant.id, 'SOLUSDT')).toBe(false);
+    const closed = arena.listTrades(variant.id, 5);
+    expect(closed[0]!.exit_reason).toBe('OPPOSITE_CONFLUENCE_REVERSAL');
   });
 });

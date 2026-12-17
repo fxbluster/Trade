@@ -411,4 +411,154 @@ describe('RegimeChampionManager', () => {
     expect(unpinned.ok).toBe(true);
     expect(manager.getStatus().pinnedYol).toBeNull();
   });
+
+  it('migrates stale YOL_2_BEAR champion (v28_alts_strict) to v29_bear_2_1 on switchRegime and syncs AutoPilot', () => {
+    const staleBearCfg = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v28_alts_strict')!;
+    const now = Date.now() - 10_000;
+    regimeRepo.upsertChampion({
+      regime_id: 'YOL_2_BEAR',
+      champion_variant_id: staleBearCfg.id,
+      champion_name: staleBearCfg.name,
+      config_json: JSON.stringify(staleBearCfg),
+      initialized: 1,
+      updated_at: now,
+    });
+    regimeRepo.upsertSnapshots('YOL_2_BEAR', [
+      {
+        regime_id: 'YOL_2_BEAR',
+        variant_id: staleBearCfg.id,
+        config_json: JSON.stringify(staleBearCfg),
+        enabled: 1,
+        started_at: now,
+        reset_at: now,
+        consecutive_losses: 1,
+        cooldown_until: 0,
+        last_close_at: 0,
+        last_sl_close_by_sym_json: '{}',
+        rejection_counts_json: '{}',
+      },
+    ]);
+
+    updateConfigSpy.mockClear();
+    const res = manager.overrideRegime({ regimeId: 'YOL_2_BEAR', pin: true });
+    expect(res.ok).toBe(true);
+
+    const bearChamp = regimeRepo.getChampion('YOL_2_BEAR');
+    expect(bearChamp?.champion_variant_id).toBe('v29_bear_2_1');
+    expect(bearChamp?.champion_name).toBe('Yol 2.1: Sweep & Reclaim');
+
+    const bearSnaps = regimeRepo.listSnapshots('YOL_2_BEAR');
+    expect(bearSnaps).toHaveLength(10);
+    expect(bearSnaps.every((s) => s.variant_id.startsWith('v29_bear_2_'))).toBe(true);
+
+    expect(updateConfigSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        consensusThreshold: 72,
+        slAtrMult: 2.3,
+        tp1AtrMult: 3.0,
+        tp2AtrMult: 5.0,
+        allowedSymbols: ['BTCUSDT', 'SOLUSDT', 'XRPUSDT'],
+      })
+    );
+  });
+
+  it('migrates stale YOL_2_BEAR champion on boot initializeActiveRegime and updates YOL_3_CHOP champion_name', () => {
+    // 1. Seed stale YOL_3_CHOP name ('Wing 1: Sweep & Reclaim') and stale YOL_2_BEAR champion ('v28_alts_strict')
+    const oldChopCfg = { ...DEFAULT_SHADOW_VARIANTS[0]!, name: 'Wing 1: Sweep & Reclaim' };
+    const staleBearCfg = DEFAULT_SHADOW_VARIANTS.find((v) => v.id === 'v28_alts_strict')!;
+    const now = Date.now() - 10_000;
+
+    regimeRepo.upsertChampion({
+      regime_id: 'YOL_3_CHOP',
+      champion_variant_id: 'v28_sweep_reclaim',
+      champion_name: 'Wing 1: Sweep & Reclaim',
+      config_json: JSON.stringify(oldChopCfg),
+      initialized: 1,
+      updated_at: now,
+    });
+    regimeRepo.upsertSnapshots('YOL_3_CHOP', [
+      {
+        regime_id: 'YOL_3_CHOP',
+        variant_id: 'v28_sweep_reclaim',
+        config_json: JSON.stringify(oldChopCfg),
+        enabled: 1,
+        started_at: now,
+        reset_at: now,
+        consecutive_losses: 0,
+        cooldown_until: 0,
+        last_close_at: 0,
+        last_sl_close_by_sym_json: '{}',
+        rejection_counts_json: '{}',
+      },
+    ]);
+
+    // Boot manager on YOL_3_CHOP -> updates champion_name to Yol 3.1: Sweep & Reclaim
+    const chopArena = new ShadowArenaService(shadowTradesRepo, DEFAULT_SHADOW_VARIANTS, true);
+    new RegimeChampionManager({
+      db,
+      regimeDetector: new RegimeDetectorService(settingsRepo),
+      regimeRepo,
+      shadowTradesRepo,
+      shadowArenaService: chopArena,
+      autoPilotManager: {
+        isFlatAndIdleForSwitch: () => true,
+        updateConfig: updateConfigSpy,
+        getConfig: () => autoPilotConfig,
+      },
+      settingsRepo,
+    });
+    expect(regimeRepo.getChampion('YOL_3_CHOP')?.champion_name).toBe('Yol 3.1: Sweep & Reclaim');
+
+    // 2. Boot manager pinned to YOL_2_BEAR with stale v28_alts_strict -> migrates to v29_bear_2_1 & syncs AutoPilot
+    settingsRepo.set('pinned_yol', 'YOL_2_BEAR');
+    regimeRepo.upsertChampion({
+      regime_id: 'YOL_2_BEAR',
+      champion_variant_id: staleBearCfg.id,
+      champion_name: staleBearCfg.name,
+      config_json: JSON.stringify(staleBearCfg),
+      initialized: 1,
+      updated_at: now,
+    });
+    regimeRepo.upsertSnapshots('YOL_2_BEAR', [
+      {
+        regime_id: 'YOL_2_BEAR',
+        variant_id: staleBearCfg.id,
+        config_json: JSON.stringify(staleBearCfg),
+        enabled: 1,
+        started_at: now,
+        reset_at: now,
+        consecutive_losses: 0,
+        cooldown_until: 0,
+        last_close_at: 0,
+        last_sl_close_by_sym_json: '{}',
+        rejection_counts_json: '{}',
+      },
+    ]);
+
+    updateConfigSpy.mockClear();
+    const bearArena = new ShadowArenaService(shadowTradesRepo, DEFAULT_SHADOW_VARIANTS, true);
+    new RegimeChampionManager({
+      db,
+      regimeDetector: new RegimeDetectorService(settingsRepo),
+      regimeRepo,
+      shadowTradesRepo,
+      shadowArenaService: bearArena,
+      autoPilotManager: {
+        isFlatAndIdleForSwitch: () => true,
+        updateConfig: updateConfigSpy,
+        getConfig: () => autoPilotConfig,
+      },
+      settingsRepo,
+    });
+
+    const migratedBear = regimeRepo.getChampion('YOL_2_BEAR');
+    expect(migratedBear?.champion_variant_id).toBe('v29_bear_2_1');
+    expect(migratedBear?.champion_name).toBe('Yol 2.1: Sweep & Reclaim');
+    expect(updateConfigSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        consensusThreshold: 72,
+        slAtrMult: 2.3,
+      })
+    );
+  });
 });

@@ -99,11 +99,10 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_fast_be_xrp',
     name: 'Wing 2: Fast BE + XRP Strict',
-    description: 'Combines Fast BE (1.5x ATR, min 0.22%) with XRPUSDT >= 76 & macro counter-trend >= 85 guard',
+    description: 'Combines Fast BE (1.5x ATR, min 0.22%) with XRPUSDT >= 76 strict entry gate',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
-    macroCounterTrendMinScore: 85,
     beTriggerAtrMult: 1.5,
     beMinPct: 0.0022,
     symbolMinScores: { XRPUSDT: 76 },
@@ -190,12 +189,11 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_alts_strict',
     name: 'Wing 7: Alts Strict (SOL+XRP)',
-    description: 'Trades strictly SOLUSDT & XRPUSDT with >= 74 threshold & macro counter-trend >= 85 guard',
+    description: 'Trades strictly SOLUSDT & XRPUSDT with >= 74 consensus threshold',
     enabled: true,
     consensusThreshold: 74,
     allowedSymbols: ['SOLUSDT', 'XRPUSDT'],
     counterImpulseGuardPct: 0.012,
-    macroCounterTrendMinScore: 85,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 2,
     requireProtectedForSlot2: true,
@@ -224,12 +222,10 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_tight_defense',
     name: 'Wing 9: Tight Defense',
-    description: 'Capital preservation: SL 1.6x ATR, 0.9% guard, BE 1.2x, macro/momentum counter-trend >= 85, $125 risk',
+    description: 'Capital preservation: SL 1.6x ATR, 0.9% counter-impulse guard, BE 1.2x, $125 risk',
     enabled: true,
     consensusThreshold: 72,
     counterImpulseGuardPct: 0.009,
-    counterMomentumSellMinScore: 85,
-    macroCounterTrendMinScore: 85,
     slAtrMult: 1.6,
     tp1AtrMult: 2.5,
     tp2AtrMult: 4.0,
@@ -246,11 +242,10 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_multi_slot_3',
     name: 'Wing 10: Active 3-Slot',
-    description: 'Protected 3-Slot with macro counter-trend >= 85 guard (Slot 2>=70, unlocked once prior protected)',
+    description: 'Protected 3-Slot (Slot 2>=70, Slot 3>=76 unlocked once prior positions protected)',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
-    macroCounterTrendMinScore: 85,
     staleRecoveryEnabled: true,
     maxConcurrentPositions: 3,
     requireProtectedForSlot2: true,
@@ -646,23 +641,24 @@ export class ShadowArenaService {
       const dbRow = dbVariantsById.get(variantId);
       const preset = this.initialPresets.find((p) => p.id === variantId);
       if (snap) {
-        state.config = {
+        const syncedConfig: ShadowVariantConfig = {
           ...snap.config,
           enabled: snap.enabled,
           ...(snap.config.symbolMinScores ? { symbolMinScores: { ...snap.config.symbolMinScores } } : {}),
           ...(snap.config.pillarWeights ? { pillarWeights: { ...snap.config.pillarWeights } } : {}),
-          ...(preset?.macroCounterTrendMinScore !== undefined && snap.config.macroCounterTrendMinScore === undefined
-            ? { macroCounterTrendMinScore: preset.macroCounterTrendMinScore }
-            : {}),
-          ...(preset?.counterMomentumSellMinScore !== undefined && snap.config.counterMomentumSellMinScore === undefined
-            ? { counterMomentumSellMinScore: preset.counterMomentumSellMinScore }
-            : {}),
           ...(regimeId === 'YOL_3_CHOP' &&
           variantId === 'v28_fast_be_xrp' &&
           snap.config.beTriggerAtrMult === 1.25
             ? { beTriggerAtrMult: 1.5 }
             : {}),
         };
+        if (preset?.macroCounterTrendMinScore === undefined) {
+          delete syncedConfig.macroCounterTrendMinScore;
+        }
+        if (preset?.counterMomentumSellMinScore === undefined) {
+          delete syncedConfig.counterMomentumSellMinScore;
+        }
+        state.config = syncedConfig;
         state.startedAt = snap.startedAt;
         state.resetAt = snap.resetAt;
         state.consecutiveLosses = Math.max(snap.consecutiveLosses, dbRow?.consecutive_losses ?? 0);

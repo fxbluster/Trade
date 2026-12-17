@@ -259,25 +259,7 @@ export const ShadowArenaPanel: React.FC = () => {
     }
   };
 
-  const displayVariants = useMemo(() => {
-    const list = leaderboard?.variants ?? [];
-    if (!baseline || !activeChampionId || !isViewingActiveYol) return list;
-    return list.map((v) =>
-      v.variantId === activeChampionId
-        ? {
-            ...v,
-            trades: baseline.trades,
-            wins: baseline.wins,
-            losses: baseline.losses,
-            winRate: baseline.winRate,
-            profitFactor: baseline.profitFactor,
-            maxDrawdownUsd: baseline.maxDrawdownUsd,
-            netPnlUsd: baseline.netPnlUsd,
-            openCount: baseline.openCount,
-          }
-        : v
-    );
-  }, [leaderboard?.variants, baseline, activeChampionId, isViewingActiveYol]);
+  const displayVariants = leaderboard?.variants ?? [];
 
   const sortedVariants = useMemo(() => {
     if (!sortCol) return displayVariants;
@@ -1029,7 +1011,18 @@ export const ShadowArenaPanel: React.FC = () => {
           <div className="lg:flex-1 lg:min-h-0 lg:overflow-auto pt-1.5 border-t border-[#151d2c]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7d8590] mb-1.5">
               <span className="truncate" title={selectedVariant?.description}>{selectedVariant?.description}</span>
-              {leaderboard && <span className="whitespace-nowrap flex-shrink-0">Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
+              <div className="flex flex-wrap items-center gap-2 whitespace-nowrap flex-shrink-0">
+                {baseline && isViewingActiveYol && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#f0b90b]/10 border border-[#f0b90b]/30 text-[10px] font-mono tabular-nums text-[#e6edf3]">
+                    <span className="text-[#f0b90b] font-bold">CANLI İCRA:</span>{' '}
+                    {baseline.trades} əm. ({baseline.wins}/{baseline.losses}) · WR {baseline.winRate.toFixed(0)}% · PF {baseline.profitFactor.toFixed(2)} ·{' '}
+                    <span className={baseline.netPnlUsd >= 0 ? 'text-[#0ecb81] font-semibold' : 'text-[#f6465d] font-semibold'}>
+                      {formatUsd(baseline.netPnlUsd, true)}
+                    </span>
+                  </span>
+                )}
+                {leaderboard && <span>Başlanğıc: {formatTimeFull(leaderboard.startedAt)}</span>}
+              </div>
             </div>
 
             {/* Mobile Variants Cards (< md) */}

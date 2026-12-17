@@ -2480,9 +2480,13 @@ export class AutoPilotManager {
 
       const nowMs = Date.now();
       const tradeAgeMs = nowMs - trade.opened_at;
+      const refSl =
+        trade.initial_stop_loss && trade.initial_stop_loss > 0
+          ? trade.initial_stop_loss
+          : trade.stop_loss;
       const slDist =
-        trade.stop_loss && trade.stop_loss > 0
-          ? Math.abs(trade.entry_price - trade.stop_loss)
+        refSl && refSl > 0
+          ? Math.abs(trade.entry_price - refSl)
           : trade.entry_price * 0.01;
       const maxAdverseDist =
         trade.side === 'BUY'

@@ -99,12 +99,12 @@ export const DEFAULT_SHADOW_VARIANTS: ShadowVariantConfig[] = [
   {
     id: 'v28_fast_be_xrp',
     name: 'Wing 2: Fast BE + XRP Strict',
-    description: 'Combines Fast BE (1.25x ATR, min 0.22%) with XRPUSDT >= 76 & macro counter-trend >= 85 guard',
+    description: 'Combines Fast BE (1.5x ATR, min 0.22%) with XRPUSDT >= 76 & macro counter-trend >= 85 guard',
     enabled: true,
     consensusThreshold: 70,
     counterImpulseGuardPct: 0.012,
     macroCounterTrendMinScore: 85,
-    beTriggerAtrMult: 1.25,
+    beTriggerAtrMult: 1.5,
     beMinPct: 0.0022,
     symbolMinScores: { XRPUSDT: 76 },
     staleRecoveryEnabled: true,
@@ -656,6 +656,11 @@ export class ShadowArenaService {
             : {}),
           ...(preset?.counterMomentumSellMinScore !== undefined && snap.config.counterMomentumSellMinScore === undefined
             ? { counterMomentumSellMinScore: preset.counterMomentumSellMinScore }
+            : {}),
+          ...(regimeId === 'YOL_3_CHOP' &&
+          variantId === 'v28_fast_be_xrp' &&
+          snap.config.beTriggerAtrMult === 1.25
+            ? { beTriggerAtrMult: 1.5 }
             : {}),
         };
         state.startedAt = snap.startedAt;

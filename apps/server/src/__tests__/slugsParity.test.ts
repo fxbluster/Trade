@@ -9,6 +9,7 @@ import {
   ensureSlugsSchema,
   ensurePropFirmSchema,
   PropFirmRepo,
+  SettingsRepo,
   SlugsRepo,
   compactDatabaseViaTmp,
   pruneTelemetryTables,
@@ -22,6 +23,8 @@ import { SlugExecutionEngine, createInitialSlugRuntimeState } from '../services/
 import { AutoPilotManager } from '../services/autoPilotManager.js';
 import { TradeManager } from '../services/tradeManager.js';
 import { ConfluenceEngine } from '../quant/confluenceEngine.js';
+import { ParityRadarService } from '../services/parityRadarService.js';
+import { SlugsService } from '../services/slugsService.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -524,6 +527,118 @@ describe('AutoPilotManager Slug integration & async flat check', () => {
     (ap as any).state = 'POSITION_OPEN';
     ap.updateConfigIfFlatOrDefer({ marginAllocationPct: 8 });
     expect(ap.getConfig().marginAllocationPct).toBe(15); // still 15 while open
+    db.close();
+  });
+});
+
+describe('ParityRadarService & SlugsService', () => {
+  it('flags drift on >1 closed trade mismatch after 15s grace or >$15 PnL drift, ignoring MANUAL_CLOSE, and persists across restart', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at INTEGER);');
+    ensureSlugsSchema(db);
+    const repo = new SlugsRepo(db);
+    const settingsRepo = new SettingsRepo(db);
+
+    let clock = 1000;
+    const radar = new ParityRadarService({
+      slugsRepo: repo,
+      settingsRepo,
+      isExchangeAndAutoPilotFlat: async () => true,
+      getLiveSizingBasisUsd: () => 5000,
+      nowMs: () => clock,
+    });
+    clock = 100_000;
+
+    // Insert 1 MANUAL_CLOSE LIVE trade (ignored) + 2 closed TWIN trades (>15s ago)
+    repo.insertTrade({
+      id: 'live_m1', variant_id: 'v28_sweep_reclaim', symbol: 'BTCUSDT', side: 'BUY', status: 'CLOSED',
+      entry_price: 50000, exit_price: 50100, initial_stop_loss: 49500, stop_loss: 49500, tp1: 50500, tp2: 51000,
+      qty: 0.1, remaining_qty: 0, atr: 250, tp1_hit: 0, is_breakeven: 0, trailing_stop_active: 0,
+      peak_price: 50100, peak_mfe: 100, worst_price: 49900, partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 10, fees_usd: 1, exit_reason: 'MANUAL_CLOSE', score: 75, opened_at: 1000, closed_at: 50_000,
+    }, 'YOL_3_CHOP', 'LIVE', 1);
+
+    repo.insertTrade({
+      id: 'twin_1', variant_id: 'v28_sweep_reclaim', symbol: 'BTCUSDT', side: 'BUY', status: 'CLOSED',
+      entry_price: 50000, exit_price: 50200, initial_stop_loss: 49500, stop_loss: 49500, tp1: 50500, tp2: 51000,
+      qty: 0.1, remaining_qty: 0, atr: 250, tp1_hit: 0, is_breakeven: 0, trailing_stop_active: 0,
+      peak_price: 50200, peak_mfe: 200, worst_price: 49900, partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 20, fees_usd: 1, exit_reason: 'TP1', score: 75, opened_at: 1000, closed_at: 50_000,
+    }, 'YOL_3_CHOP', 'TWIN', 1);
+
+    repo.insertTrade({
+      id: 'twin_2', variant_id: 'v28_sweep_reclaim', symbol: 'ETHUSDT', side: 'BUY', status: 'CLOSED',
+      entry_price: 2000, exit_price: 2020, initial_stop_loss: 1980, stop_loss: 1980, tp1: 2020, tp2: 2040,
+      qty: 1, remaining_qty: 0, atr: 10, tp1_hit: 0, is_breakeven: 0, trailing_stop_active: 0,
+      peak_price: 2020, peak_mfe: 20, worst_price: 1995, partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 20, fees_usd: 1, exit_reason: 'TP1', score: 75, opened_at: 2000, closed_at: 60_000,
+    }, 'YOL_3_CHOP', 'TWIN', 1);
+
+    const status = radar.evaluate('v28_sweep_reclaim', 1);
+    expect(status.driftDetected).toBe(true);
+    expect(status.clean).toBe(false);
+
+    // Simulated restart reads persisted freeze from settingsRepo
+    const radar2 = new ParityRadarService({
+      slugsRepo: repo,
+      settingsRepo,
+      isExchangeAndAutoPilotFlat: async () => true,
+      getLiveSizingBasisUsd: () => 5000,
+      nowMs: () => clock,
+    });
+    expect(radar2.getStatus().driftDetected).toBe(true);
+    db.close();
+  });
+
+  it('resync() returns 409 when Live not flat, and succeeds when flat even if TWIN holds orphaned position', async () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at INTEGER);');
+    ensureSlugsSchema(db);
+    const repo = new SlugsRepo(db);
+    const settingsRepo = new SettingsRepo(db);
+
+    let liveFlat = false;
+    const twinBroker = new VirtualBroker({ initialBalanceUsd: 5000 });
+    twinBroker.onMarketTick('BTCUSDT', 50000, { bestBid: 49999, bestAsk: 50001 }, null, 1000);
+    await twinBroker.openOrder({ symbol: 'BTCUSDT', side: 'BUY', orderType: 'MARKET', marginUsd: 500, leverage: 10, quantity: 0.1 });
+
+    const radar = new ParityRadarService({
+      slugsRepo: repo,
+      settingsRepo,
+      isExchangeAndAutoPilotFlat: async () => liveFlat,
+      getLiveSizingBasisUsd: () => 5040,
+      onDiscardTwin: () => twinBroker.forceDiscardAll(),
+      onAnchorTwinBalance: (bal) => twinBroker.setBalance(bal),
+      nowMs: () => 200_000,
+    });
+
+    const denied = await radar.resync();
+    expect(denied.ok).toBe(false);
+    expect(denied.statusCode).toBe(409);
+
+    liveFlat = true;
+    const ok = await radar.resync();
+    expect(ok.ok).toBe(true);
+    expect(ok.statusCode).toBe(200);
+    expect(await twinBroker.getPosition('BTCUSDT')).toBeNull();
+    expect((await twinBroker.getAccount()).walletBalance).toBe(5040);
+    db.close();
+  });
+
+  it('SlugsService initializes 40 bounded Slugs (10 per Yol)', () => {
+    const db = new DatabaseSync(':memory:');
+    ensureSlugsSchema(db);
+    const slugsService = new SlugsService(db);
+    const all = slugsService.getAllSlugs();
+    expect(all).toHaveLength(40);
+    for (const s of all) {
+      expect(s.marginAllocationPct).toBeGreaterThanOrEqual(5);
+      expect(s.marginAllocationPct).toBeLessThanOrEqual(15);
+      expect(s.riskPct).toBeGreaterThanOrEqual(0.25);
+      expect(s.riskPct).toBeLessThanOrEqual(0.5);
+      expect(s.maxDailyTrades).toBeGreaterThanOrEqual(10);
+      expect(s.maxDailyTrades).toBeLessThanOrEqual(30);
+    }
     db.close();
   });
 });

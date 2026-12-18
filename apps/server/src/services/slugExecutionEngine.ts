@@ -9,6 +9,7 @@ import { clampSlugBounds } from '@tradeos/shared';
 import type { BrokerAdapter } from '../exchange/broker.js';
 import type { VirtualBbo } from '../exchange/virtualBroker.js';
 import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
+import { computeSlTpLevels as computeQuantSlTpLevels } from '../quant/slTpGeometry.js';
 
 export interface SlugRuntimeTrade extends ShadowTradeRecord {
   configEpoch: number;
@@ -16,6 +17,8 @@ export interface SlugRuntimeTrade extends ShadowTradeRecord {
   beTriggerAtrMult?: number;
   beMinPct?: number;
   slAlgoId?: string;
+  oppositeConsensusCount?: number;
+  oppositeFirstSeenAt?: number;
 }
 
 export interface PendingChaseState {
@@ -72,6 +75,9 @@ export interface SlugMarketTick {
   markPrice: number;
   atr: number;
   bbo?: VirtualBbo;
+  snapshot?: ConfluenceSnapshot | null;
+  oppositeExitEnabled?: boolean;
+  oppositePersistenceMs?: number;
   nowMs: number;
 }
 
@@ -248,27 +254,27 @@ export class SlugExecutionEngine {
     refPrice: number,
     side: TradeSide,
     atr: number,
-    cfg: Pick<SlugConfig, 'slAtrMult' | 'tp1AtrMult' | 'tp2AtrMult'>
+    cfg: Pick<SlugConfig, 'slAtrMult' | 'tp1AtrMult' | 'tp2AtrMult'> & { leverage?: number },
+    opts?: { clusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>; useClusterTp1?: boolean }
   ): { stopLoss: number; tp1: number; tp2: number } {
-    const safeAtr = Math.max(atr, refPrice * 0.002);
-    const rawSlDist = Math.max(safeAtr * (cfg.slAtrMult ?? 2.0), refPrice * 0.01);
-    const slDist = Math.min(rawSlDist, refPrice * 0.03);
-    const cappedAtr = Math.min(safeAtr, slDist / Math.max(0.5, cfg.slAtrMult ?? 2.0));
-    const tp1Dist = Math.max(cappedAtr * (cfg.tp1AtrMult ?? 3.0), slDist * 1.5);
-    const tp2Dist = Math.max(cappedAtr * (cfg.tp2AtrMult ?? 5.5), slDist * 2.5);
+    return computeQuantSlTpLevels({
+      anchorPrice: refPrice,
+      side,
+      atr,
+      leverage: cfg.leverage ?? 10,
+      clusters: opts?.clusters,
+      useClusterTp1: opts?.useClusterTp1 ?? false,
+      slAtrMult: cfg.slAtrMult,
+      tp1AtrMult: cfg.tp1AtrMult,
+      tp2AtrMult: cfg.tp2AtrMult,
+    });
+  }
 
-    if (side === 'BUY') {
-      return {
-        stopLoss: Number((refPrice - slDist).toFixed(4)),
-        tp1: Number((refPrice + tp1Dist).toFixed(4)),
-        tp2: Number((refPrice + tp2Dist).toFixed(4)),
-      };
-    }
-    return {
-      stopLoss: Number((refPrice + slDist).toFixed(4)),
-      tp1: Number((refPrice - tp1Dist).toFixed(4)),
-      tp2: Number((refPrice - tp2Dist).toFixed(4)),
-    };
+  public getSlotMarginMultiplier(state: SlugRuntimeState): number {
+    const activeCount = this.getActivePositionCount(state);
+    if (activeCount === 1) return 0.75;
+    if (activeCount === 2) return 0.35;
+    return 1.0;
   }
 
   public canEvaluateEntry(
@@ -285,19 +291,42 @@ export class SlugExecutionEngine {
     if (activeCount >= maxConcurrent) return false;
 
     if (activeCount >= 1 && (state.config.requireProtectedForSlot2 ?? true)) {
-      const hasUnprotected = Array.from(state.openTrades.values()).some(
-        (t) => t.is_breakeven !== 1 && t.tp1_hit !== 1
+      const hasProtected = Array.from(state.openTrades.values()).some(
+        (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1 || t.tp1_hit === 1
       );
-      if (hasUnprotected) return false;
+      if (!hasProtected) return false;
     }
 
+    const baseThreshold = state.config.consensusThreshold;
     const threshold =
       activeCount === 1
-        ? Math.max(state.config.consensusThreshold + 12, state.config.slot2MinScore ?? 72)
-        : state.config.consensusThreshold;
+        ? Math.max(baseThreshold + 2, state.config.slot2MinScore ?? 72)
+        : activeCount === 2
+        ? Math.max(baseThreshold + 20, 80)
+        : baseThreshold;
 
+    const symUpper = snapshot.symbol.toUpperCase();
     if (state.config.allowedSymbols && state.config.allowedSymbols.length > 0) {
-      if (!state.config.allowedSymbols.includes(snapshot.symbol)) return false;
+      if (!state.config.allowedSymbols.includes(symUpper)) return false;
+    }
+
+    const score = snapshot.compositeScore ?? 0;
+    const symMinScore = state.config.symbolMinScores?.[symUpper];
+    if (symMinScore !== undefined && score < symMinScore) {
+      return false;
+    }
+
+    const rawAct = (snapshot as any).action ?? snapshot.recommendedAction ?? snapshot.consensusBias;
+    const isSell = rawAct === 'SELL' || rawAct === 'STRONG_SELL' || rawAct === 'BEARISH';
+    if (state.config.counterMomentumSellMinScore !== undefined && isSell) {
+      const pillars = snapshot.pillars ?? [];
+      const momPillar = pillars.find((p) => p.id === 'MOMENTUM_RVOL');
+      const cvdPillar = pillars.find((p) => p.id === 'CVD_ABSORPTION');
+      if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
+        if (score < state.config.counterMomentumSellMinScore) {
+          return false;
+        }
+      }
     }
 
     return evaluateSlugConsensus(snapshot, threshold, state.config.minDirectionalVotes ?? 0);
@@ -347,6 +376,30 @@ export class SlugExecutionEngine {
     return { status: 'PENDING' };
   }
 
+  private async closeManagedTrade(
+    state: SlugRuntimeState,
+    trade: SlugRuntimeTrade,
+    exitPrice: number,
+    exitReason: string,
+    nowMs: number,
+    broker: BrokerAdapter
+  ): Promise<{ closed: boolean; exitReason: string; realizedPnlUsd: number }> {
+    const isLong = trade.side === 'BUY';
+    await broker.closePosition(trade.symbol, trade.remaining_qty).catch(() => {});
+    const pnl = isLong
+      ? (exitPrice - trade.entry_price) * trade.remaining_qty
+      : (trade.entry_price - exitPrice) * trade.remaining_qty;
+    trade.realized_pnl_usd = (trade.partial_realized_pnl_usd ?? 0) + pnl;
+    trade.remaining_qty = 0;
+    trade.status = 'CLOSED';
+    trade.exit_price = exitPrice;
+    trade.exit_reason = exitReason;
+    trade.closed_at = nowMs;
+    state.openTrades.delete(trade.id);
+    this.recordClosedTradeOutcome(state, trade.realized_pnl_usd, trade.fees_usd, nowMs);
+    return { closed: true, exitReason, realizedPnlUsd: trade.realized_pnl_usd };
+  }
+
   public async manageOpenPosition(
     state: SlugRuntimeState,
     trade: SlugRuntimeTrade,
@@ -355,12 +408,21 @@ export class SlugExecutionEngine {
   ): Promise<{ closed: boolean; exitReason?: string; realizedPnlUsd?: number }> {
     const isLong = trade.side === 'BUY';
     const markPrice = tick.markPrice;
+    const atr = tick.atr > 0 ? tick.atr : trade.atr > 0 ? trade.atr : trade.entry_price * 0.005;
+    const priceDecimals = trade.entry_price < 10 ? 4 : 2;
+    const profitPerUnit = isLong ? markPrice - trade.entry_price : trade.entry_price - markPrice;
 
     if (isLong) {
-      if (markPrice > trade.peak_price) trade.peak_price = markPrice;
+      if (markPrice > trade.peak_price) {
+        trade.peak_price = markPrice;
+        trade.peak_mfe = Math.max(0, markPrice - trade.entry_price);
+      }
       if (markPrice < trade.worst_price) trade.worst_price = markPrice;
     } else {
-      if (markPrice < trade.peak_price) trade.peak_price = markPrice;
+      if (markPrice < trade.peak_price) {
+        trade.peak_price = markPrice;
+        trade.peak_mfe = Math.max(0, trade.entry_price - markPrice);
+      }
       if (markPrice > trade.worst_price) trade.worst_price = markPrice;
     }
 
@@ -369,22 +431,26 @@ export class SlugExecutionEngine {
       ? markPrice <= trade.stop_loss * (1 + this.watchdogSlBufferPct)
       : markPrice >= trade.stop_loss * (1 - this.watchdogSlBufferPct);
     if (slHit) {
-      await broker.closePosition(trade.symbol, trade.remaining_qty).catch(() => {});
-      const pnl = isLong
-        ? (markPrice - trade.entry_price) * trade.remaining_qty
-        : (trade.entry_price - markPrice) * trade.remaining_qty;
-      trade.realized_pnl_usd = (trade.partial_realized_pnl_usd ?? 0) + pnl;
-      trade.remaining_qty = 0;
-      trade.status = 'CLOSED';
-      trade.exit_price = markPrice;
-      trade.exit_reason = trade.is_breakeven ? 'BREAKEVEN' : 'STOP_LOSS';
-      trade.closed_at = tick.nowMs;
-      state.openTrades.delete(trade.id);
-      this.recordClosedTradeOutcome(state, trade.realized_pnl_usd, trade.fees_usd, tick.nowMs);
-      return { closed: true, exitReason: trade.exit_reason, realizedPnlUsd: trade.realized_pnl_usd };
+      const reason = trade.is_breakeven ? 'BREAKEVEN' : 'STOP_LOSS';
+      return this.closeManagedTrade(state, trade, markPrice, reason, tick.nowMs, broker);
     }
 
-    // 2. TP1 partial close honoring tp1CloseRatio
+    // 2. Early Auto-Breakeven + net fee buffer (+-0.35%)
+    const minNetProfitSl = Number(
+      (isLong ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
+    );
+    if (trade.is_breakeven === 0) {
+      const beTriggerAtrMult = trade.beTriggerAtrMult ?? state.config.beTriggerAtrMult ?? 1.8;
+      const beMinPct = trade.beMinPct ?? state.config.beMinPct ?? 0.0085;
+      const triggerThreshold = Math.max(beTriggerAtrMult * atr, trade.entry_price * beMinPct);
+      if (profitPerUnit >= triggerThreshold) {
+        trade.is_breakeven = 1;
+        trade.stop_loss = minNetProfitSl;
+        await broker.moveToBreakeven(trade.symbol, trade.stop_loss, trade.slAlgoId).catch(() => {});
+      }
+    }
+
+    // 3. TP1 partial close honoring tp1CloseRatio + Post-TP1 Entry Lock (+-0.12%)
     const tp1Hit = isLong ? markPrice >= trade.tp1 : markPrice <= trade.tp1;
     if (!trade.tp1_hit && tp1Hit) {
       const ratio = trade.tp1CloseRatio ?? state.config.tp1CloseRatio ?? 0.5;
@@ -398,29 +464,162 @@ export class SlugExecutionEngine {
         trade.remaining_qty = Number((trade.remaining_qty - closeQty).toFixed(4));
         trade.tp1_hit = 1;
         trade.is_breakeven = 1;
-        const beOffset = trade.entry_price * 0.001;
-        trade.stop_loss = isLong ? trade.entry_price + beOffset : trade.entry_price - beOffset;
-        await broker.moveToBreakeven(trade.symbol, trade.stop_loss, trade.slAlgoId).catch(() => {});
+        const postTp1Sl = Number(
+          (isLong ? trade.entry_price * 1.0012 : trade.entry_price * 0.9988).toFixed(priceDecimals)
+        );
+        const improves = isLong ? postTp1Sl > trade.stop_loss : postTp1Sl < trade.stop_loss;
+        if (improves) {
+          trade.stop_loss = postTp1Sl;
+          await broker.moveToBreakeven(trade.symbol, trade.stop_loss, trade.slAlgoId).catch(() => {});
+        }
         trade.status = 'PARTIALLY_CLOSED';
       }
     }
 
-    // 3. TP2 full close
+    // 4. TP2 full close
     const tp2Hit = isLong ? markPrice >= trade.tp2 : markPrice <= trade.tp2;
     if (tp2Hit && trade.remaining_qty > 0) {
-      await broker.closePosition(trade.symbol, trade.remaining_qty).catch(() => {});
-      const pnl = isLong
-        ? (trade.tp2 - trade.entry_price) * trade.remaining_qty
-        : (trade.entry_price - trade.tp2) * trade.remaining_qty;
-      trade.realized_pnl_usd = (trade.partial_realized_pnl_usd ?? 0) + pnl;
-      trade.remaining_qty = 0;
-      trade.status = 'CLOSED';
-      trade.exit_price = trade.tp2;
-      trade.exit_reason = 'TP2';
-      trade.closed_at = tick.nowMs;
-      state.openTrades.delete(trade.id);
-      this.recordClosedTradeOutcome(state, trade.realized_pnl_usd, trade.fees_usd, tick.nowMs);
-      return { closed: true, exitReason: 'TP2', realizedPnlUsd: trade.realized_pnl_usd };
+      return this.closeManagedTrade(state, trade, trade.tp2, 'TP2', tick.nowMs, broker);
+    }
+
+    // 5. Giveback-Half Trailing Exit (35% pullback from peak once MFE >= max(2.5x ATR, 1.10%))
+    const minTrailActivationMfe = Math.max(2.5 * atr, trade.entry_price * 0.011);
+    if (trade.trailing_stop_active !== 1 && trade.peak_mfe >= minTrailActivationMfe) {
+      trade.trailing_stop_active = 1;
+    }
+    if (trade.trailing_stop_active === 1 && trade.peak_mfe >= minTrailActivationMfe) {
+      const givebackThreshold = 0.35 * trade.peak_mfe;
+      const isGivebackTriggered = isLong
+        ? markPrice <= trade.peak_price - givebackThreshold
+        : markPrice >= trade.peak_price + givebackThreshold;
+      if (isGivebackTriggered) {
+        return this.closeManagedTrade(
+          state,
+          trade,
+          markPrice,
+          'TRAILING_GIVEBACK_HALF',
+          tick.nowMs,
+          broker
+        );
+      }
+    }
+
+    // 6. Dynamic Trailing Stop (1.0x ATR once PARTIALLY_CLOSED or profit >= 2.0x ATR)
+    if (
+      trade.trailing_stop_active !== 1 &&
+      (trade.status === 'PARTIALLY_CLOSED' || profitPerUnit >= 2.0 * atr)
+    ) {
+      const trailDist = 1.0 * atr;
+      const candidateSl = Number(
+        (isLong ? trade.peak_price - trailDist : trade.peak_price + trailDist).toFixed(priceDecimals)
+      );
+      const validImprove = isLong
+        ? candidateSl >= minNetProfitSl &&
+          candidateSl > trade.stop_loss + 0.1 * atr &&
+          candidateSl < markPrice - 0.2 * atr
+        : candidateSl <= minNetProfitSl &&
+          candidateSl < trade.stop_loss - 0.1 * atr &&
+          candidateSl > markPrice + 0.2 * atr;
+      if (validImprove) {
+        trade.stop_loss = candidateSl;
+        trade.is_breakeven = 1;
+        await broker.moveToBreakeven(trade.symbol, trade.stop_loss, trade.slAlgoId).catch(() => {});
+      }
+    }
+
+    // 7. Opposite-Confluence Reversal (480s hold guard, >= 78 opposite score for 60s, 0.15% deadband)
+    const tradeAgeMs = tick.nowMs - (trade.opened_at ?? tick.nowMs);
+    if (tick.oppositeExitEnabled !== false && tick.snapshot && tradeAgeMs >= 480_000) {
+      const snap = tick.snapshot;
+      const oppositeBias = isLong ? 'BEARISH' : 'BULLISH';
+      const isOpposite =
+        snap.consensusMet &&
+        (snap.compositeScore ?? 0) >= 78 &&
+        snap.consensusBias === oppositeBias;
+      const macroFlipped =
+        (isLong && snap.macroRegime === 'MACRO_BEARISH') ||
+        (!isLong && snap.macroRegime === 'MACRO_BULLISH');
+      const smcPillar = snap.pillars?.find((p) => p.id === 'NATIVE_SMC');
+      const smcFlipped = Boolean(smcPillar?.confirmed === true && smcPillar.bias === oppositeBias);
+      const inDeadbandWithoutFlip =
+        Math.abs(profitPerUnit) < trade.entry_price * 0.0015 && !macroFlipped && !smcFlipped;
+
+      if (isOpposite && !inDeadbandWithoutFlip) {
+        trade.oppositeConsensusCount = (trade.oppositeConsensusCount ?? 0) + 1;
+        trade.oppositeFirstSeenAt = trade.oppositeFirstSeenAt ?? tick.nowMs;
+        const persistenceMs = tick.oppositePersistenceMs ?? 60_000;
+        if (
+          trade.oppositeConsensusCount >= 2 &&
+          tick.nowMs - trade.oppositeFirstSeenAt >= persistenceMs
+        ) {
+          return this.closeManagedTrade(
+            state,
+            trade,
+            markPrice,
+            'OPPOSITE_CONFLUENCE_REVERSAL',
+            tick.nowMs,
+            broker
+          );
+        }
+      } else {
+        trade.oppositeConsensusCount = 0;
+        trade.oppositeFirstSeenAt = undefined;
+      }
+    }
+
+    // 8. Stale Recovery (20m+) & Time-Decay Exit (8h+) when TP1 has not hit
+    if (trade.status === 'OPEN' && trade.opened_at > 0) {
+      const refSl =
+        trade.initial_stop_loss && trade.initial_stop_loss > 0
+          ? trade.initial_stop_loss
+          : trade.stop_loss;
+      const slDist = refSl > 0 ? Math.abs(trade.entry_price - refSl) : trade.entry_price * 0.01;
+      const maxAdverseDist = isLong
+        ? Math.max(0, trade.entry_price - trade.worst_price)
+        : Math.max(0, trade.worst_price - trade.entry_price);
+      const staleBePct = state.config.staleRecoveryBePct ?? 0.0012;
+      const feeSafeBePrice = isLong
+        ? trade.entry_price * (1 + staleBePct)
+        : trade.entry_price * (1 - staleBePct);
+      const recoveredToFeeSafeBe = isLong
+        ? markPrice >= feeSafeBePrice
+        : markPrice <= feeSafeBePrice;
+
+      if (
+        state.config.staleRecoveryEnabled !== false &&
+        tradeAgeMs >= 20 * 60_000 &&
+        maxAdverseDist >= Math.max(slDist * 0.5, trade.entry_price * 0.0015) &&
+        recoveredToFeeSafeBe
+      ) {
+        return this.closeManagedTrade(
+          state,
+          trade,
+          markPrice,
+          'STALE_RECOVERY_EXIT',
+          tick.nowMs,
+          broker
+        );
+      }
+
+      const timeDecayMs = state.config.timeDecayMs ?? 8 * 60 * 60_000;
+      if (tradeAgeMs >= timeDecayMs && profitPerUnit >= -trade.entry_price * 0.0025 && tick.snapshot) {
+        const snap = tick.snapshot;
+        const thesisLost =
+          !snap.consensusMet ||
+          (snap.compositeScore ?? 0) < 55 ||
+          (isLong && snap.consensusBias !== 'BULLISH') ||
+          (!isLong && snap.consensusBias !== 'BEARISH');
+        if (thesisLost) {
+          return this.closeManagedTrade(
+            state,
+            trade,
+            markPrice,
+            'TIME_DECAY_EXIT',
+            tick.nowMs,
+            broker
+          );
+        }
+      }
     }
 
     return { closed: false };

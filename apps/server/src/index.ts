@@ -176,8 +176,24 @@ export async function bootstrapServer(): Promise<{
   shadowArenaService.setPropFirmCanTradeProvider(
     () => propFirmRiskGuard.getStatus().canTrade
   );
+  const shouldDeferToHigherPeer = (sym: string, myScore: number): boolean => {
+    const now = Date.now();
+    for (const peer of watchlistSymbols) {
+      if (peer === sym) continue;
+      const pSnap = symbolQuantRegistry.getLatestSnapshot(peer);
+      const pTs = latestSnapshotAtMap.get(peer) ?? 0;
+      if (!pSnap || now - pTs > 2_500) continue;
+      if (!pSnap.consensusMet || pSnap.blockReason) continue;
+      const pScore = pSnap.compositeScore ?? 0;
+      if (pScore > myScore || (pScore === myScore && peer < sym)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const slugsService = new SlugsService(db, {
     getAccountSizeUsd: () => propFirmRiskGuard.getConfig().accountSizeUsd,
+    shouldDeferEntry: shouldDeferToHigherPeer,
   });
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,

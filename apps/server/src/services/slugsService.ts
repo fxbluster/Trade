@@ -49,6 +49,7 @@ export class SlugsService {
   private canliByRegime = new Map<YolRegimeId, string>();
   private getAccountSizeUsdFn: () => number;
   private nowFn: () => number;
+  private shouldDeferEntryFn?: (symbol: string, score: number) => boolean;
   private latestMarkPriceBySymbol = new Map<string, number>();
 
   constructor(
@@ -56,11 +57,13 @@ export class SlugsService {
     opts?: {
       getAccountSizeUsd?: () => number;
       nowMs?: () => number;
+      shouldDeferEntry?: (symbol: string, score: number) => boolean;
     }
   ) {
     this.slugsRepo = new SlugsRepo(db);
     this.getAccountSizeUsdFn = opts?.getAccountSizeUsd ?? (() => 5000);
     this.nowFn = opts?.nowMs ?? (() => Date.now());
+    this.shouldDeferEntryFn = opts?.shouldDeferEntry;
     this.twinBroker = new VirtualBroker({
       initialBalanceUsd: this.getAccountSizeUsdFn(),
       nowMs: this.nowFn,
@@ -336,8 +339,22 @@ export class SlugsService {
     for (const trade of Array.from(st.openTrades.values())) {
       if (trade.symbol !== symbol) continue;
       const prevStatus = trade.status;
-      const res = await this.engine.manageOpenPosition(st, trade, { symbol, markPrice, atr, bbo, nowMs }, vb);
-      if (res.closed || trade.status !== prevStatus) {
+      const prevBe = trade.is_breakeven;
+      const prevTrail = trade.trailing_stop_active;
+      const prevSl = trade.stop_loss;
+      const res = await this.engine.manageOpenPosition(
+        st,
+        trade,
+        { symbol, markPrice, atr, bbo, snapshot, nowMs },
+        vb
+      );
+      if (
+        res.closed ||
+        trade.status !== prevStatus ||
+        trade.is_breakeven !== prevBe ||
+        trade.trailing_stop_active !== prevTrail ||
+        trade.stop_loss !== prevSl
+      ) {
         this.slugsRepo.upsertLiveProjectionTrade(trade, st.config.regimeId, trade.configEpoch);
       }
     }
@@ -364,6 +381,7 @@ export class SlugsService {
     if (!snapshot || st.openTrades.size >= (st.config.maxConcurrentPositions ?? 2)) return;
     if (Array.from(st.openTrades.values()).some((t) => t.symbol === symbol)) return;
     if (!this.engine.canEvaluateEntry(st, snapshot, nowMs)) return;
+    if (this.shouldDeferEntryFn?.(symbol, snapshot.compositeScore ?? 0)) return;
 
     const rawAct = (snapshot as any).action ?? snapshot.recommendedAction ?? snapshot.consensusBias;
     const side: TradeSide | null =
@@ -389,6 +407,7 @@ export class SlugsService {
       leverage: st.config.leverage,
       refPrice: limitPrice,
       stopLossPrice: stopLoss,
+      slotMarginMultiplier: this.engine.getSlotMarginMultiplier(st),
     });
     if (sizing.qty <= 0) return;
 

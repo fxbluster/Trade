@@ -794,8 +794,16 @@ export function evaluateSlugConsensus(
 ): boolean {
   if (!snapshot) return false;
   if (snapshot.eventBlackoutActive || snapshot.counterImpulseVeto) return false;
-  const side = snapshot.action ?? snapshot.consensusBias;
-  if (side !== 'BUY' && side !== 'SELL') return false;
+  const rec = snapshot.recommendedAction ?? snapshot.action;
+  const bias = snapshot.consensusBias;
+  const hasDirection =
+    rec === 'BUY' ||
+    rec === 'STRONG_BUY' ||
+    rec === 'SELL' ||
+    rec === 'STRONG_SELL' ||
+    bias === 'BULLISH' ||
+    bias === 'BEARISH';
+  if (!hasDirection) return false;
   const score = Number(snapshot.compositeScore ?? 0);
   if (score < consensusThreshold) return false;
   if (minDirectionalVotes > 0 && (snapshot.directionalVotes ?? 0) < minDirectionalVotes) {

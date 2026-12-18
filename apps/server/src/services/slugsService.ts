@@ -340,8 +340,14 @@ export class SlugsService {
     if (Array.from(st.openTrades.values()).some((t) => t.symbol === symbol)) return;
     if (!this.engine.canEvaluateEntry(st, snapshot, nowMs)) return;
 
-    const side = ((snapshot as any).action ?? snapshot.consensusBias) as TradeSide;
-    if (side !== 'BUY' && side !== 'SELL') return;
+    const rawAct = (snapshot as any).action ?? snapshot.recommendedAction ?? snapshot.consensusBias;
+    const side: TradeSide | null =
+      rawAct === 'BUY' || rawAct === 'STRONG_BUY' || rawAct === 'BULLISH'
+        ? 'BUY'
+        : rawAct === 'SELL' || rawAct === 'STRONG_SELL' || rawAct === 'BEARISH'
+        ? 'SELL'
+        : null;
+    if (!side) return;
 
     const acct = await vb.getAccount();
     const limitPrice =

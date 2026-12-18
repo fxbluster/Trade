@@ -794,8 +794,8 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     const snap = {
       symbol: 'BTCUSDT',
       compositeScore: 80,
-      consensusBias: 'BUY',
-      action: 'BUY',
+      consensusBias: 'BEARISH',
+      recommendedAction: 'STRONG_SELL',
       consensusMet: true,
       threshold: 70,
       directionalVotes: 3,
@@ -804,13 +804,13 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
       pillars: [],
     } as any;
 
-    // Tick 1 at T=50,000: places passive GTX limit at 49,995 (not immediately filled!)
+    // Tick 1 at T=50,000: places passive GTX limit SELL at 50,001 (not immediately filled!)
     await slugs.onMarketTick('BTCUSDT', 50_000, 250, { bestBid: 49995, bestAsk: 50001 }, null, snap, clock);
     expect(slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' })).toHaveLength(0);
 
-    // Tick 2 at T=50,250 (+250ms >= 200ms latency): bestAsk touches 49,995 -> fills via stepChase
+    // Tick 2 at T=50,250 (+250ms >= 200ms latency): bestBid touches 50,001 -> fills via stepChase
     clock = 50_250;
-    await slugs.onMarketTick('BTCUSDT', 49_995, 250, { bestBid: 49994, bestAsk: 49995 }, null, snap, clock);
+    await slugs.onMarketTick('BTCUSDT', 50_001, 250, { bestBid: 50001, bestAsk: 50005 }, null, snap, clock);
     const virtualTrades = slugs.slugsRepo.listTrades({ executionMode: 'VIRTUAL', status: 'OPEN' });
     const twinTrades = slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' });
     expect(virtualTrades.length).toBeGreaterThan(0);

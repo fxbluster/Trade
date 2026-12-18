@@ -994,13 +994,17 @@ export async function bootstrapServer(): Promise<{
     }
 
     const atr = evalRes.atr;
-    const bboSnap = (ctx as any).orderFlow?.getBestBidAsk?.();
+    const ofEngine = ctx.confluenceEngine.orderFlowEngine as unknown as {
+      getBestBidAsk?: () => { bestBid: number; bestAsk: number } | undefined;
+      getDepthSnapshot?: (s: string) => any;
+    };
+    const bboSnap = ofEngine.getBestBidAsk?.();
     void slugsService.onMarketTick(
       sym,
       event.markPrice,
       atr ?? 0,
       bboSnap ?? { bestBid: event.markPrice, bestAsk: event.markPrice },
-      (ctx as any).orderFlow?.getDepthSnapshot?.(sym) ?? null,
+      ofEngine.getDepthSnapshot?.(sym) ?? null,
       confluenceSnapshot ?? null,
       nowMs
     );

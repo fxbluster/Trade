@@ -65,6 +65,7 @@ import type { SlugsService } from '../services/slugsService.js';
 import type { ParityRadarService } from '../services/parityRadarService.js';
 import {
   isValidYolRegimeId,
+  mapSlugConfigToAutoPilot,
   type RegimeChampionManager,
 } from '../services/regimeChampionService.js';
 import type { GateBlocksRepo } from '../db/sqlite.js';
@@ -1610,6 +1611,122 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     sendJson(res, 200, { ok: true, resetAt });
   });
 
+  // 39b. GET /api/slugs/leaderboard — Unified Slugs leaderboard + Parity Radar status
+  app.get('/api/slugs/leaderboard', (req: Request, res: Response) => {
+    if (!ctx.slugsService) {
+      return sendJson(res, 503, { error: 'SlugsService not initialized' });
+    }
+    const query = (req.query || {}) as { regimeId?: string };
+    const activeYol = ctx.regimeChampionManager?.getStatus().activeYol ?? 'YOL_3_CHOP';
+    const trimmedRegime = query.regimeId?.trim();
+    const regimeId: YolRegimeId =
+      trimmedRegime && isValidYolRegimeId(trimmedRegime) ? trimmedRegime : activeYol;
+    const canliVariantId = ctx.slugsService.getCanliVariantId(regimeId);
+    const parityRadar = ctx.parityRadarService?.getStatus() ?? {
+      clean: true,
+      driftDetected: false,
+      tradeCountDelta: 0,
+      netPnlDeltaUsd: 0,
+      lastResyncAt: Date.now(),
+      lastCheckedAt: Date.now(),
+      frozenSince: null,
+      reason: null,
+    };
+    sendJson(res, 200, {
+      activeYol: regimeId,
+      canliVariantId,
+      parityRadar,
+      slugs: ctx.slugsService.getLeaderboardStats(regimeId),
+    });
+  });
+
+  // 39c. GET /api/slugs/trades — List slug_trades with optional executionMode & configEpoch filters
+  app.get('/api/slugs/trades', (req: Request, res: Response) => {
+    if (!ctx.slugsService) {
+      return sendJson(res, 503, { error: 'SlugsService not initialized' });
+    }
+    const query = (req.query || {}) as {
+      variantId?: string;
+      executionMode?: 'LIVE' | 'VIRTUAL' | 'TWIN';
+      configEpoch?: string;
+      regimeId?: string;
+      limit?: string;
+    };
+    const configEpoch = query.configEpoch !== undefined ? Number(query.configEpoch) : undefined;
+    const limit = query.limit !== undefined ? Number(query.limit) : 200;
+    const trades = ctx.slugsService.slugsRepo.listTrades({
+      variantId: query.variantId?.trim() || undefined,
+      executionMode: query.executionMode,
+      configEpoch: Number.isFinite(configEpoch) ? configEpoch : undefined,
+      regimeId: query.regimeId?.trim() || undefined,
+      limit: Number.isFinite(limit) ? limit : 200,
+    });
+    sendJson(res, 200, { trades });
+  });
+
+  // 39d. POST /api/slugs/toggle — Enable/pause a Slug without bumping configEpoch
+  app.post('/api/slugs/toggle', (req: Request, res: Response) => {
+    if (!ctx.slugsService) {
+      return sendJson(res, 503, { error: 'SlugsService not initialized' });
+    }
+    const body = (req.body || {}) as { variantId?: unknown; enabled?: unknown };
+    if (typeof body.variantId !== 'string' || !body.variantId.trim() || typeof body.enabled !== 'boolean') {
+      return sendJson(res, 400, { error: 'Invalid body: variantId (string) and enabled (boolean) required' });
+    }
+    const ok = ctx.slugsService.toggleSlug(body.variantId.trim(), body.enabled);
+    if (!ok) {
+      return sendJson(res, 404, { error: `Unknown Slug: ${body.variantId}` });
+    }
+    sendJson(res, 200, { ok: true, slug: ctx.slugsService.getSlugConfig(body.variantId.trim()) });
+  });
+
+  // 39e. POST /api/slugs/config — Audit parameter edit (validates bounds, bumps configEpoch, syncs CANLI)
+  app.post('/api/slugs/config', (req: Request, res: Response) => {
+    if (!ctx.slugsService) {
+      return sendJson(res, 503, { error: 'SlugsService not initialized' });
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const validation = validateSlugConfigInput(body);
+    if (!validation.ok) {
+      return sendJson(res, 400, { error: validation.error });
+    }
+    const variantId = String(body.variantId).trim();
+    const updated = ctx.slugsService.updateSlugConfig(variantId, {
+      marginAllocationPct: typeof body.marginAllocationPct === 'number' ? body.marginAllocationPct : undefined,
+      riskPct: typeof body.riskPct === 'number' ? body.riskPct : undefined,
+      maxDailyTrades: typeof body.maxDailyTrades === 'number' ? body.maxDailyTrades : undefined,
+      consensusThreshold: typeof body.consensusThreshold === 'number' ? body.consensusThreshold : undefined,
+      slAtrMult: typeof body.slAtrMult === 'number' ? body.slAtrMult : undefined,
+      tp1AtrMult: typeof body.tp1AtrMult === 'number' ? body.tp1AtrMult : undefined,
+      tp2AtrMult: typeof body.tp2AtrMult === 'number' ? body.tp2AtrMult : undefined,
+      tp1CloseRatio: typeof body.tp1CloseRatio === 'number' ? body.tp1CloseRatio : undefined,
+    });
+    if (!updated) {
+      return sendJson(res, 404, { error: `Unknown Slug: ${variantId}` });
+    }
+
+    const activeYol = ctx.regimeChampionManager?.getStatus().activeYol ?? 'YOL_3_CHOP';
+    let liveSyncDeferred = false;
+    if (variantId === ctx.slugsService.getCanliVariantId(activeYol) && ctx.autoPilotManager) {
+      const syncRes = ctx.autoPilotManager.updateConfigIfFlatOrDefer(mapSlugConfigToAutoPilot(updated));
+      liveSyncDeferred = syncRes.deferred;
+    }
+
+    sendJson(res, 200, { ok: true, slug: updated, liveSyncDeferred });
+  });
+
+  // 39f. POST /api/slugs/parity/resync — Re-anchor TWIN to Live when Live + Bybit are flat
+  app.post('/api/slugs/parity/resync', async (_req: Request, res: Response) => {
+    if (!ctx.parityRadarService) {
+      return sendJson(res, 503, { error: 'ParityRadarService not initialized' });
+    }
+    const result = await ctx.parityRadarService.resync();
+    if (!result.ok) {
+      return sendJson(res, result.statusCode, { error: result.error, parityRadar: result.parityRadar });
+    }
+    sendJson(res, 200, { ok: true, parityRadar: result.parityRadar });
+  });
+
   // 40. POST /api/bybit/demo-balance — Adjust Bybit Demo Trading UTA balance to target USDT
   app.post('/api/bybit/demo-balance', async (req: Request, res: Response) => {
     if (ctx.broker?.mode !== 'BYBIT_TESTNET' || !ctx.bybitClient) {
@@ -1690,3 +1807,28 @@ export function createRouter(ctx: AppContext): PolkaInstance {
 }
 
 export const createRoutes = registerRoutes;
+
+/**
+ * Validates POST /api/slugs/config bounds (returns 400 error if out of HyroTrader-safe range).
+ */
+export function validateSlugConfigInput(body: Record<string, unknown>): { ok: boolean; error?: string } {
+  if (typeof body.variantId !== 'string' || !body.variantId.trim()) {
+    return { ok: false, error: 'variantId (non-empty string) is required' };
+  }
+  if (body.marginAllocationPct !== undefined) {
+    if (typeof body.marginAllocationPct !== 'number' || !Number.isFinite(body.marginAllocationPct) || body.marginAllocationPct < 5 || body.marginAllocationPct > 15) {
+      return { ok: false, error: 'marginAllocationPct must be between 5 and 15' };
+    }
+  }
+  if (body.riskPct !== undefined) {
+    if (typeof body.riskPct !== 'number' || !Number.isFinite(body.riskPct) || body.riskPct < 0.25 || body.riskPct > 0.5) {
+      return { ok: false, error: 'riskPct must be between 0.25 and 0.50' };
+    }
+  }
+  if (body.maxDailyTrades !== undefined) {
+    if (typeof body.maxDailyTrades !== 'number' || !Number.isInteger(body.maxDailyTrades) || body.maxDailyTrades < 10 || body.maxDailyTrades > 30) {
+      return { ok: false, error: 'maxDailyTrades must be an integer between 10 and 30' };
+    }
+  }
+  return { ok: true };
+}

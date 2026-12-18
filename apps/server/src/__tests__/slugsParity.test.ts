@@ -26,6 +26,7 @@ import { ConfluenceEngine } from '../quant/confluenceEngine.js';
 import { ParityRadarService } from '../services/parityRadarService.js';
 import { SlugsService, computeShrinkagePf } from '../services/slugsService.js';
 import { mapSlugConfigToAutoPilot, evaluateSlugAutoPromotionGate } from '../services/regimeChampionService.js';
+import { validateSlugConfigInput } from '../api/routes.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -738,5 +739,28 @@ describe('Shrinkage PF & Fair Auto-Promotion Gate', () => {
         nowMs: now,
       })
     ).toBe(false);
+  });
+});
+
+describe('HTTP /api/slugs/* validation & epoch behavior', () => {
+  it('validates marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30)', () => {
+    expect(validateSlugConfigInput({ variantId: 's1', marginAllocationPct: 20 }).ok).toBe(false);
+    expect(validateSlugConfigInput({ variantId: 's1', riskPct: 0.1 }).ok).toBe(false);
+    expect(validateSlugConfigInput({ variantId: 's1', maxDailyTrades: 35 }).ok).toBe(false);
+    expect(
+      validateSlugConfigInput({ variantId: 's1', marginAllocationPct: 12, riskPct: 0.4, maxDailyTrades: 20 }).ok
+    ).toBe(true);
+  });
+
+  it('toggleSlug does not bump configEpoch whereas updateSlugConfig bumps it', () => {
+    const db = new DatabaseSync(':memory:');
+    ensureSlugsSchema(db);
+    const slugs = new SlugsService(db);
+    expect(slugs.getSlugConfig('v28_sweep_reclaim')?.configEpoch).toBe(1);
+    slugs.toggleSlug('v28_sweep_reclaim', false);
+    expect(slugs.getSlugConfig('v28_sweep_reclaim')?.configEpoch).toBe(1);
+    slugs.updateSlugConfig('v28_sweep_reclaim', { marginAllocationPct: 12 });
+    expect(slugs.getSlugConfig('v28_sweep_reclaim')?.configEpoch).toBe(2);
+    db.close();
   });
 });

@@ -106,6 +106,7 @@ export class SlugsService {
           pillarWeights: preset.pillarWeights ?? { LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 },
           allowedSymbols: preset.allowedSymbols,
           maxConcurrentPositions: preset.maxConcurrentPositions,
+          requireProtectedForSlot2: preset.requireProtectedForSlot2 ?? true,
           slot2MinScore: preset.slot2MinScore,
           minDirectionalVotes: preset.minDirectionalVotes,
           configEpoch: existing?.config_epoch ?? 1,
@@ -155,6 +156,13 @@ export class SlugsService {
         });
         if (openRows.length > 0) {
           vb.rehydrateFromTrades(accountSize, openRows);
+          for (const row of openRows) {
+            state.openTrades.set(row.id, {
+              ...row,
+              configEpoch: row.config_epoch ?? cfg.configEpoch,
+              tp1CloseRatio: cfg.tp1CloseRatio,
+            });
+          }
         }
         this.virtualBrokers.set(cfg.variantId, vb);
       }
@@ -203,10 +211,26 @@ export class SlugsService {
   public syncTwinToCanli(canliVariantId: string): void {
     const src = this.states.get(canliVariantId);
     if (!src) return;
+    const twinOpen = new Map<string, any>();
+    const openRows = this.slugsRepo.listTrades({
+      variantId: canliVariantId,
+      executionMode: 'TWIN',
+      status: 'OPEN',
+    });
+    if (openRows.length > 0) {
+      this.twinBroker.rehydrateFromTrades(this.getAccountSizeUsdFn(), openRows);
+      for (const row of openRows) {
+        twinOpen.set(row.id, {
+          ...row,
+          configEpoch: row.config_epoch ?? src.configEpoch,
+          tp1CloseRatio: src.config.tp1CloseRatio,
+        });
+      }
+    }
     this.twinState = {
       ...src,
       config: { ...src.config },
-      openTrades: new Map(),
+      openTrades: twinOpen,
       pendingChase: null,
     };
   }

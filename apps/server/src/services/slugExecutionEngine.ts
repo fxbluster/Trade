@@ -284,6 +284,13 @@ export class SlugExecutionEngine {
     const activeCount = this.getActivePositionCount(state);
     if (activeCount >= maxConcurrent) return false;
 
+    if (activeCount >= 1 && (state.config.requireProtectedForSlot2 ?? true)) {
+      const hasUnprotected = Array.from(state.openTrades.values()).some(
+        (t) => t.is_breakeven !== 1 && t.tp1_hit !== 1
+      );
+      if (hasUnprotected) return false;
+    }
+
     const threshold =
       activeCount === 1
         ? Math.max(state.config.consensusThreshold + 12, state.config.slot2MinScore ?? 72)

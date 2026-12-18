@@ -186,6 +186,10 @@ export const ShadowArenaPanel: React.FC = () => {
         const mode = targetSlug?.isLive ? 'TWIN' : 'VIRTUAL';
         const slugTr = await apiClient.getSlugsTrades(targetId, 100, mode).catch(() => null);
         if (slugTr) {
+          const openForTarget = slugTr.trades.filter((t) => t.status === 'OPEN' || t.status === 'PARTIALLY_CLOSED');
+          lb.variants = lb.variants.map((v) =>
+            v.variantId === targetId ? { ...v, openPositions: openForTarget } : v
+          );
           setTrades(slugTr.trades);
           setLeaderboard(lb);
           setBlockEvents(blk.events || []);

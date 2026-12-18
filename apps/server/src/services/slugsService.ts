@@ -506,7 +506,7 @@ export class SlugsService {
     for (const st of this.states.values()) {
       if (st.config.regimeId !== regimeId) continue;
       const isLive = st.config.variantId === canliId;
-      const mode = isLive ? 'LIVE' : 'VIRTUAL';
+      const mode = isLive ? 'TWIN' : 'VIRTUAL';
       const rows = this.slugsRepo.listTrades({
         variantId: st.config.variantId,
         executionMode: mode,
@@ -544,16 +544,7 @@ export class SlugsService {
       const pf = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 999 : 0;
       const shrinkagePf = computeShrinkagePf(grossProfit, grossLoss, accountSize, st.config.riskPct);
 
-      const openRows = isLive
-        ? this.slugsRepo.listTrades({
-            variantId: st.config.variantId,
-            executionMode: 'LIVE',
-            configEpoch: st.configEpoch,
-            status: 'OPEN',
-            limit: 20,
-          })
-        : [];
-      const openCount = isLive ? openRows.length : st.openTrades.size;
+      const openCount = isLive ? (this.twinState?.openTrades.size ?? 0) : st.openTrades.size;
 
       out.push({
         variantId: st.config.variantId,

@@ -815,6 +815,9 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     const twinTrades = slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' });
     expect(virtualTrades.length).toBeGreaterThan(0);
     expect(twinTrades.length).toBe(1);
+    const canliRow = slugs.getLeaderboardStats('YOL_3_CHOP').find((s) => s.isLive)!;
+    expect(canliRow.executionModeShown).toBe('TWIN');
+    expect(canliRow.openCount).toBe(1);
     db.close();
   });
 });

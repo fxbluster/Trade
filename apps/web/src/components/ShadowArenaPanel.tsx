@@ -163,34 +163,32 @@ export const ShadowArenaPanel: React.FC = () => {
       ]);
       setSlugsMeta(slg);
       if (slg && lb) {
-        const canliSlug = slg.slugs.find((s) => s.isLive || s.variantId === slg.canliVariantId);
-        if (canliSlug) {
-          lb.variants = lb.variants.map((v) =>
-            v.variantId === canliSlug.variantId
-              ? {
-                  ...v,
-                  trades: canliSlug.trades,
-                  wins: canliSlug.wins,
-                  losses: canliSlug.losses,
-                  winRate: canliSlug.winRate,
-                  profitFactor: canliSlug.profitFactor,
-                  maxDrawdownUsd: canliSlug.maxDrawdownUsd,
-                  netPnlUsd: canliSlug.netPnlUsd,
-                  openCount: canliSlug.openCount,
-                }
-              : v
-          );
-        }
-        if ((selectedVariantId || slg.canliVariantId) === slg.canliVariantId) {
-          const liveTr = await apiClient
-            .getSlugsTrades(slg.canliVariantId, 100, 'LIVE')
-            .catch(() => null);
-          if (liveTr && liveTr.trades.length > 0) {
-            setTrades(liveTr.trades);
-            setLeaderboard(lb);
-            setBlockEvents(blk.events || []);
-            return;
-          }
+        const byId = new Map(slg.slugs.map((s) => [s.variantId, s]));
+        lb.variants = lb.variants.map((v) => {
+          const s = byId.get(v.variantId);
+          return s
+            ? {
+                ...v,
+                trades: s.trades,
+                wins: s.wins,
+                losses: s.losses,
+                winRate: s.winRate,
+                profitFactor: s.profitFactor,
+                maxDrawdownUsd: s.maxDrawdownUsd,
+                netPnlUsd: s.netPnlUsd,
+                openCount: s.openCount,
+              }
+            : v;
+        });
+        const targetId = selectedVariantId || slg.canliVariantId;
+        const targetSlug = byId.get(targetId);
+        const mode = targetSlug?.isLive ? 'TWIN' : 'VIRTUAL';
+        const slugTr = await apiClient.getSlugsTrades(targetId, 100, mode).catch(() => null);
+        if (slugTr) {
+          setTrades(slugTr.trades);
+          setLeaderboard(lb);
+          setBlockEvents(blk.events || []);
+          return;
         }
       }
       setLeaderboard(lb);

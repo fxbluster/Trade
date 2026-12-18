@@ -251,9 +251,11 @@ export class SlugExecutionEngine {
     cfg: Pick<SlugConfig, 'slAtrMult' | 'tp1AtrMult' | 'tp2AtrMult'>
   ): { stopLoss: number; tp1: number; tp2: number } {
     const safeAtr = Math.max(atr, refPrice * 0.002);
-    const slDist = Math.max(safeAtr * (cfg.slAtrMult ?? 2.0), refPrice * 0.01);
-    const tp1Dist = Math.max(safeAtr * (cfg.tp1AtrMult ?? 3.0), slDist * 1.5);
-    const tp2Dist = Math.max(safeAtr * (cfg.tp2AtrMult ?? 5.5), slDist * 2.5);
+    const rawSlDist = Math.max(safeAtr * (cfg.slAtrMult ?? 2.0), refPrice * 0.01);
+    const slDist = Math.min(rawSlDist, refPrice * 0.03);
+    const cappedAtr = Math.min(safeAtr, slDist / Math.max(0.5, cfg.slAtrMult ?? 2.0));
+    const tp1Dist = Math.max(cappedAtr * (cfg.tp1AtrMult ?? 3.0), slDist * 1.5);
+    const tp2Dist = Math.max(cappedAtr * (cfg.tp2AtrMult ?? 5.5), slDist * 2.5);
 
     if (side === 'BUY') {
       return {

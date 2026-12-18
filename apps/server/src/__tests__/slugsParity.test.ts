@@ -17,6 +17,7 @@ import {
 import { VirtualBroker } from '../exchange/virtualBroker.js';
 import { PostOnlyRejectedError } from '../exchange/broker.js';
 import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
+import { computeSlTpLevels } from '../quant/slTpGeometry.js';
 import { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
 import { PROPFIRM_PRESETS } from '@tradeos/shared';
 import { SlugExecutionEngine, createInitialSlugRuntimeState } from '../services/slugExecutionEngine.js';
@@ -762,5 +763,26 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     slugs.updateSlugConfig('v28_sweep_reclaim', { marginAllocationPct: 12 });
     expect(slugs.getSlugConfig('v28_sweep_reclaim')?.configEpoch).toBe(2);
     db.close();
+  });
+
+  it('caps SL distance at 3.0% even when ATR spikes in both slTpGeometry and SlugExecutionEngine', () => {
+    const geom = computeSlTpLevels({
+      anchorPrice: 50,
+      side: 'BUY',
+      atr: 5.0, // 10% ATR spike!
+      leverage: 10,
+      slAtrMult: 2.0,
+      tp1AtrMult: 3.0,
+      tp2AtrMult: 4.5,
+    });
+    expect(geom.stopLoss).toBeGreaterThanOrEqual(48.5); // <= 3.0% below 50
+
+    const engine = new SlugExecutionEngine();
+    const engLevels = engine.computeSlTpLevels(50, 'BUY', 5.0, {
+      slAtrMult: 2.0,
+      tp1AtrMult: 3.0,
+      tp2AtrMult: 5.5,
+    });
+    expect(engLevels.stopLoss).toBeGreaterThanOrEqual(48.5);
   });
 });

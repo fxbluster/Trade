@@ -39,9 +39,13 @@ export function computeSlTpLevels(input: SlTpGeometryInput): SlTpLevels {
   const priceDecimals = anchorPrice < 10 ? 4 : 2;
   // [v2.24] Kronos 30d-WFA Calibrated 1.5:1 R:R Geometry: 2.0x ATR SL (0.8% floor), 3.0x ATR TP1 (1.2% floor), 4.5x ATR TP2
   const minSlPct = 0.008;
+  const maxSlPct = 0.03;
   const estLiq = calculateLiquidationPrice(side, anchorPrice, leverage, 0.005);
-  const effectiveAtr = Math.max(atr, (anchorPrice * minSlPct) / Math.max(0.5, slAtrMult));
-  const minSlDist = Math.max(slAtrMult * effectiveAtr, anchorPrice * minSlPct);
+  const safeSlMult = Math.max(0.5, slAtrMult);
+  const minEffectiveAtr = (anchorPrice * minSlPct) / safeSlMult;
+  const maxEffectiveAtr = (anchorPrice * maxSlPct) / safeSlMult;
+  const effectiveAtr = Math.min(maxEffectiveAtr, Math.max(atr, minEffectiveAtr));
+  const minSlDist = Math.min(anchorPrice * maxSlPct, Math.max(slAtrMult * effectiveAtr, anchorPrice * minSlPct));
   const rawSl = side === 'BUY' ? anchorPrice - minSlDist : anchorPrice + minSlDist;
   const stopLoss = Number(
     (side === 'BUY' ? Math.max(rawSl, estLiq * 1.005) : Math.min(rawSl, estLiq * 0.995)).toFixed(priceDecimals)

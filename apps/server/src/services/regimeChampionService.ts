@@ -513,11 +513,13 @@ export class RegimeChampionManager {
       this.deps.regimeRepo.upsertSnapshots(toYol, toDbSnapshots(toYol, seededSnaps));
     }
 
-    // 3. Apply incoming champion config to AutoPilotManager & sync detector
+    // 3. Apply incoming champion config to AutoPilotManager & sync detector + SlugsService
     this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(incomingChampConfig));
     this.activeYol = toYol;
     this.pendingSwitchYol = null;
     this.deps.regimeDetector.setActiveYol(toYol);
+    this.deps.slugsService?.setActiveRegime(toYol);
+    this.deps.parityRadarService?.onPromotionOrYolSwitch();
 
     this.deps.onStatusChange?.(this.getStatus());
   }
@@ -570,8 +572,6 @@ export class RegimeChampionManager {
       if (!flat) return;
       if (this.pendingSwitchYol && this.pendingSwitchYol !== this.activeYol && !this.pinnedYol) {
         this.switchRegime(this.activeYol, this.pendingSwitchYol);
-        this.deps.slugsService.setActiveRegime(this.activeYol);
-        this.deps.parityRadarService?.onPromotionOrYolSwitch();
       }
       await this.evaluateSlugsAutoPromotion();
       return;

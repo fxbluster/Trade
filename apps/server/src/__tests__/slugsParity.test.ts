@@ -7,12 +7,17 @@ import { clampSlugBounds } from '@tradeos/shared';
 import {
   ensureShadowArenaSchema,
   ensureSlugsSchema,
+  ensurePropFirmSchema,
+  PropFirmRepo,
   SlugsRepo,
   compactDatabaseViaTmp,
   pruneTelemetryTables,
 } from '../db/sqlite.js';
 import { VirtualBroker } from '../exchange/virtualBroker.js';
 import { PostOnlyRejectedError } from '../exchange/broker.js';
+import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
+import { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
+import { PROPFIRM_PRESETS } from '@tradeos/shared';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -292,5 +297,39 @@ describe('VirtualBroker BrokerAdapter', () => {
     vb.onMarketTick('ETHUSDT', 2001, { bestBid: 2000.5, bestAsk: 2001.5 }, null, clock);
     const posAfterBe = await vb.getPosition('ETHUSDT');
     expect(posAfterBe).toBeNull();
+  });
+});
+
+describe('Per-Slug Confluence & PropFirmRiskGuard scaling', () => {
+  it('evaluates per-Slug consensusThreshold without mutating shared snapshot or other Slugs', () => {
+    const mockSnapshot = {
+      symbol: 'SOLUSDT',
+      compositeScore: 74,
+      action: 'BUY',
+      consensusMet: false,
+      threshold: 75,
+      directionalVotes: 3,
+      counterImpulseVeto: false,
+      eventBlackoutActive: false,
+      pillars: [],
+    } as any;
+
+    expect(evaluateSlugConsensus(mockSnapshot, 70)).toBe(true);
+    expect(evaluateSlugConsensus(mockSnapshot, 78)).toBe(false);
+    expect(mockSnapshot.threshold).toBe(75);
+  });
+
+  it('clamps max single-trade risk to $25 (0.5%) under HYROTRADER_2STEP_5K', () => {
+    const db = new DatabaseSync(':memory:');
+    ensurePropFirmSchema(db);
+    const guard = new PropFirmRiskGuard(new PropFirmRepo(db), PROPFIRM_PRESETS.HYROTRADER_2STEP_5K);
+    const res = guard.clampEntryQuantity({
+      desiredQty: 10,
+      entryPrice: 100,
+      stopLossPrice: 95, // $5 SL distance -> $25 / $5 = 5 max qty
+    });
+    expect(res.qty).toBe(5);
+    expect(res.clampedByRisk).toBe(true);
+    db.close();
   });
 });

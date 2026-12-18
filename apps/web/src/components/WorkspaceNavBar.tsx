@@ -172,7 +172,7 @@ export const WorkspaceNavBar: React.FC = () => {
           className={`${getTabButtonClass(activeWorkspaceView === 'SHADOW_ARENA')} flex-1 justify-center lg:flex-initial`}
         >
           <FlaskConical className="w-3.5 h-3.5 text-[#00bcd4] flex-shrink-0" />
-          <span>Kölgə Yarışı</span>
+          <span>Slugs</span>
         </button>
       </div>
 

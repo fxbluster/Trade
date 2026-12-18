@@ -24,7 +24,8 @@ import { AutoPilotManager } from '../services/autoPilotManager.js';
 import { TradeManager } from '../services/tradeManager.js';
 import { ConfluenceEngine } from '../quant/confluenceEngine.js';
 import { ParityRadarService } from '../services/parityRadarService.js';
-import { SlugsService } from '../services/slugsService.js';
+import { SlugsService, computeShrinkagePf } from '../services/slugsService.js';
+import { mapSlugConfigToAutoPilot, evaluateSlugAutoPromotionGate } from '../services/regimeChampionService.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -640,5 +641,102 @@ describe('ParityRadarService & SlugsService', () => {
       expect(s.maxDailyTrades).toBeLessThanOrEqual(30);
     }
     db.close();
+  });
+});
+
+describe('Shrinkage PF & Fair Auto-Promotion Gate', () => {
+  it('computes Shrinkage PF with unconditional priorAvgLoss = accountSize * (riskPct / 100)', () => {
+    // $5,000 account, 0.50% risk -> priorAvgLoss = $25. 6 * $25 = $150 prior.
+    // 11 wins = $220, 1 tiny loss = $0.50 -> must NOT use $0.50 as priorAvgLoss!
+    const pf = computeShrinkagePf(220, 0.5, 5000, 0.5, 6);
+    // (220 + 150) / (0.5 + 150) = 370 / 150.5 = 2.458
+    expect(pf).toBeCloseTo(2.458, 2);
+  });
+
+  it('mapSlugConfigToAutoPilot syncs marginAllocationPct, riskPct, maxDailyTrades', () => {
+    const db = new DatabaseSync(':memory:');
+    ensureSlugsSchema(db);
+    const slugs = new SlugsService(db);
+    const cfg = slugs.getSlugConfig('v28_sweep_reclaim')!;
+    cfg.marginAllocationPct = 14;
+    cfg.riskPct = 0.45;
+    cfg.maxDailyTrades = 22;
+    const mapped = mapSlugConfigToAutoPilot(cfg);
+    expect(mapped.marginAllocationPct).toBe(14);
+    expect(mapped.riskPct).toBe(0.45);
+    expect(mapped.maxDailyTrades).toBe(22);
+    db.close();
+  });
+
+  it('enforces all Shrinkage PF promotion gates (12+ trades, +0.15 delta, 6h cooldown, CANLI edit grace, ParityRadar clean, flat)', () => {
+    const now = 100_000_000;
+    const baseCanli = {
+      variantId: 'canli_1',
+      configEpoch: 1,
+      trades: 15,
+      shrinkagePf: 1.3,
+      maxDrawdownUsd: 50,
+      netPnlUsd: 40,
+      editedAt: null,
+    };
+    const challenger = {
+      variantId: 'chal_2',
+      enabled: true,
+      trades: 12,
+      shrinkagePf: 1.5,
+      maxDrawdownUsd: 60,
+      netPnlUsd: 80,
+    };
+
+    expect(
+      evaluateSlugAutoPromotionGate({
+        canli: baseCanli,
+        challenger,
+        lastPromotionAt: now - 7 * 3600_000,
+        parityClean: true,
+        liveFlat: true,
+        activeAccountSizeUsd: 5000,
+        nowMs: now,
+      })
+    ).toBe(true);
+
+    // Fails if < 12 trades
+    expect(
+      evaluateSlugAutoPromotionGate({
+        canli: baseCanli,
+        challenger: { ...challenger, trades: 11 },
+        lastPromotionAt: now - 7 * 3600_000,
+        parityClean: true,
+        liveFlat: true,
+        activeAccountSizeUsd: 5000,
+        nowMs: now,
+      })
+    ).toBe(false);
+
+    // Fails if ParityRadar is not clean
+    expect(
+      evaluateSlugAutoPromotionGate({
+        canli: baseCanli,
+        challenger,
+        lastPromotionAt: now - 7 * 3600_000,
+        parityClean: false,
+        liveFlat: true,
+        activeAccountSizeUsd: 5000,
+        nowMs: now,
+      })
+    ).toBe(false);
+
+    // Fails if CANLI was edited (v2) and has < 10 trades and < 6h since edit
+    expect(
+      evaluateSlugAutoPromotionGate({
+        canli: { ...baseCanli, configEpoch: 2, trades: 4, editedAt: now - 1 * 3600_000 },
+        challenger,
+        lastPromotionAt: now - 7 * 3600_000,
+        parityClean: true,
+        liveFlat: true,
+        activeAccountSizeUsd: 5000,
+        nowMs: now,
+      })
+    ).toBe(false);
   });
 });

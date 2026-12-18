@@ -61,6 +61,8 @@ import { scanMarket } from '../quant/scanner.js';
 import { promptGeminiMentor } from '../services/geminiClient.js';
 import type { MarketRecorderService } from '../services/marketRecorderService.js';
 import type { ShadowArenaService } from '../services/shadowArenaService.js';
+import type { SlugsService } from '../services/slugsService.js';
+import type { ParityRadarService } from '../services/parityRadarService.js';
 import {
   isValidYolRegimeId,
   type RegimeChampionManager,
@@ -109,6 +111,8 @@ export interface AppContext {
   propFirmRiskGuard?: PropFirmRiskGuard;
   marketRecorder?: MarketRecorderService;
   shadowArenaService?: ShadowArenaService;
+  slugsService?: SlugsService;
+  parityRadarService?: ParityRadarService;
   regimeChampionManager?: RegimeChampionManager;
   gateBlocksRepo?: GateBlocksRepo;
   getPropFirmWalletBalance?: () => number;

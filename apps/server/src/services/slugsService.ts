@@ -49,6 +49,7 @@ export class SlugsService {
   private canliByRegime = new Map<YolRegimeId, string>();
   private getAccountSizeUsdFn: () => number;
   private nowFn: () => number;
+  private latestMarkPriceBySymbol = new Map<string, number>();
 
   constructor(
     db: DatabaseSync,
@@ -496,6 +497,7 @@ export class SlugsService {
     snapshot: ConfluenceSnapshot | null,
     nowMs: number = Date.now()
   ): Promise<void> {
+    this.latestMarkPriceBySymbol.set(symbol.toUpperCase(), markPrice);
     const canliId = this.getCanliVariantId(this.activeRegime);
     for (const st of this.states.values()) {
       if (st.config.regimeId !== this.activeRegime) continue;
@@ -568,7 +570,19 @@ export class SlugsService {
       const pf = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 999 : 0;
       const shrinkagePf = computeShrinkagePf(grossProfit, grossLoss, accountSize, st.config.riskPct);
 
-      const openCount = isLive ? (this.twinState?.openTrades.size ?? 0) : st.openTrades.size;
+      const openTradesList = isLive
+        ? Array.from(this.twinState?.openTrades.values() ?? [])
+        : Array.from(st.openTrades.values());
+      const openCount = openTradesList.length;
+      let unrealizedPnlUsd = 0;
+      for (const tr of openTradesList) {
+        const curMark = this.latestMarkPriceBySymbol.get(tr.symbol.toUpperCase()) ?? tr.entry_price;
+        const rawPnl =
+          tr.side === 'BUY'
+            ? (curMark - tr.entry_price) * tr.remaining_qty
+            : (tr.entry_price - curMark) * tr.remaining_qty;
+        unrealizedPnlUsd += rawPnl - (tr.fees_usd ?? 0);
+      }
 
       out.push({
         variantId: st.config.variantId,
@@ -590,7 +604,7 @@ export class SlugsService {
         maxDrawdownUsd: Number(maxDd.toFixed(2)),
         netPnlUsd: Number(netPnlUsd.toFixed(2)),
         openCount,
-        unrealizedPnlUsd: 0,
+        unrealizedPnlUsd: Number(unrealizedPnlUsd.toFixed(2)),
         editedAt: st.config.editedAt,
       });
     }

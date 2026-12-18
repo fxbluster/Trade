@@ -177,6 +177,7 @@ export const ShadowArenaPanel: React.FC = () => {
                 maxDrawdownUsd: s.maxDrawdownUsd,
                 netPnlUsd: s.netPnlUsd,
                 openCount: s.openCount,
+                unrealizedPnlUsd: s.unrealizedPnlUsd,
               }
             : v;
         });

@@ -11,6 +11,8 @@ import {
   compactDatabaseViaTmp,
   pruneTelemetryTables,
 } from '../db/sqlite.js';
+import { VirtualBroker } from '../exchange/virtualBroker.js';
+import { PostOnlyRejectedError } from '../exchange/broker.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -190,5 +192,105 @@ describe('SQLite Slugs migration, compaction & pruning', () => {
     ]);
     db2.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+});
+
+describe('VirtualBroker BrokerAdapter', () => {
+  it('rejects PostOnly BUY crossing ask and SELL crossing bid', async () => {
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => 1000 });
+    vb.onMarketTick('BTCUSDT', 50000, { bestBid: 49999, bestAsk: 50001 }, null, 1000);
+
+    await expect(
+      vb.openOrder({
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        orderType: 'LIMIT',
+        marginUsd: 500,
+        leverage: 10,
+        quantity: 0.1,
+        limitPrice: 50001,
+        timeInForce: 'GTX',
+      })
+    ).rejects.toBeInstanceOf(PostOnlyRejectedError);
+
+    await expect(
+      vb.openOrder({
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        orderType: 'LIMIT',
+        marginUsd: 500,
+        leverage: 10,
+        quantity: 0.1,
+        limitPrice: 49999,
+        timeInForce: 'GTX',
+      })
+    ).rejects.toBeInstanceOf(PostOnlyRejectedError);
+  });
+
+  it('enforces 200ms ACK latency and resets timer on modifyOrder before filling', async () => {
+    let clock = 1000;
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+    vb.onMarketTick('BTCUSDT', 50000, { bestBid: 49999, bestAsk: 50001 }, null, clock);
+
+    const ord = await vb.openOrder({
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      orderType: 'LIMIT',
+      marginUsd: 500,
+      leverage: 10,
+      quantity: 0.1,
+      limitPrice: 49998,
+      timeInForce: 'GTX',
+    });
+    expect(ord.status).toBe('NEW');
+
+    // At +100ms, price touches 49998, but 200ms latency not elapsed yet -> still NEW
+    clock = 1100;
+    vb.onMarketTick('BTCUSDT', 49997, { bestBid: 49996, bestAsk: 49997 }, null, clock);
+    expect((await vb.getOrder('BTCUSDT', ord.orderId))?.status).toBe('NEW');
+
+    // modifyOrder to passive 49995 (< bestAsk 49997) resets the 200ms timer
+    await vb.modifyOrder('BTCUSDT', ord.orderId, 49995, 0.1, 'BUY');
+    clock = 1250; // only 150ms since modifyOrder
+    vb.onMarketTick('BTCUSDT', 49995, { bestBid: 49994, bestAsk: 49995 }, null, clock);
+    expect((await vb.getOrder('BTCUSDT', ord.orderId))?.status).toBe('NEW');
+
+    // At 1300ms (200ms since modifyOrder), fills at 49995 with maker fee
+    clock = 1300;
+    vb.onMarketTick('BTCUSDT', 49995, { bestBid: 49994, bestAsk: 49995 }, null, clock);
+    const filled = await vb.getOrder('BTCUSDT', ord.orderId);
+    expect(filled?.status).toBe('FILLED');
+    expect(filled?.avgPrice).toBe(49995);
+    const pos = await vb.getPosition('BTCUSDT');
+    expect(pos?.positionAmt).toBe(0.1);
+  });
+
+  it('triggers createAlgoOrder SL/TP and moveToBreakeven deterministically on onMarketTick', async () => {
+    let clock = 2000;
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+    vb.onMarketTick('ETHUSDT', 2000, { bestBid: 1999.5, bestAsk: 2000.5 }, null, clock);
+
+    await vb.openOrder({
+      symbol: 'ETHUSDT',
+      side: 'BUY',
+      orderType: 'MARKET',
+      marginUsd: 200,
+      leverage: 10,
+      quantity: 1,
+    });
+    const sl = await vb.createAlgoOrder({
+      symbol: 'ETHUSDT',
+      side: 'SELL',
+      type: 'STOP_MARKET',
+      triggerPrice: 1980,
+      quantity: 1,
+      reduceOnly: true,
+    });
+    await vb.moveToBreakeven('ETHUSDT', 2001, sl.algoId);
+
+    clock = 2250;
+    vb.onMarketTick('ETHUSDT', 2001, { bestBid: 2000.5, bestAsk: 2001.5 }, null, clock);
+    const posAfterBe = await vb.getPosition('ETHUSDT');
+    expect(posAfterBe).toBeNull();
   });
 });

@@ -19,6 +19,9 @@ import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
 import { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
 import { PROPFIRM_PRESETS } from '@tradeos/shared';
 import { SlugExecutionEngine, createInitialSlugRuntimeState } from '../services/slugExecutionEngine.js';
+import { AutoPilotManager } from '../services/autoPilotManager.js';
+import { TradeManager } from '../services/tradeManager.js';
+import { ConfluenceEngine } from '../quant/confluenceEngine.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -456,5 +459,71 @@ describe('SlugExecutionEngine shared brain', () => {
     engine.bumpRuntimeEpoch(state, { configEpoch: 2, marginAllocationPct: 12, riskPct: 0.4, maxDailyTrades: 15 }, day2);
     expect(state.configEpoch).toBe(2);
     expect(engine.getActivePositionCount(state)).toBe(1);
+  });
+});
+
+describe('AutoPilotManager Slug integration & async flat check', () => {
+  it('returns false from isExchangeAndAutoPilotFlat when LIMIT_CHASING or Bybit has open position', async () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS trades (id TEXT PRIMARY KEY, symbol TEXT, broker_mode TEXT, side TEXT, status TEXT, entry_price REAL, exit_price REAL, quantity REAL, remaining_qty REAL, leverage INTEGER, margin_usd REAL, stop_loss REAL, tp1 REAL, tp2 REAL, be_price REAL, is_breakeven INTEGER, peak_price REAL, peak_mfe REAL, trailing_stop_active INTEGER, client_order_id TEXT, client_sl_id TEXT, client_tp1_id TEXT, client_tp2_id TEXT, entry_order_id TEXT, sl_algo_id TEXT, tp1_algo_id TEXT, tp2_algo_id TEXT, realized_pnl REAL, fees_usd REAL, exit_reason TEXT, opened_at INTEGER, closed_at INTEGER, initial_stop_loss REAL, worst_price REAL, score REAL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at INTEGER);
+      CREATE TABLE IF NOT EXISTS risk_state (id INTEGER PRIMARY KEY, daily_realized_pnl REAL, consecutive_losses INTEGER, cooldown_until INTEGER, updated_at INTEGER);
+    `);
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000 });
+    const tradeManager = new TradeManager({ db: db as any, broker: vb });
+    const ce = new ConfluenceEngine();
+    const ap = new AutoPilotManager({
+      db: db as any,
+      tradeManager,
+      broker: vb,
+      confluenceEngine: ce,
+      getMarkPrice: () => 50000,
+      getAtr: () => 250,
+    });
+
+    expect(await ap.isExchangeAndAutoPilotFlat()).toBe(true);
+
+    // Simulate LIMIT_CHASING while exchange position is null
+    (ap as any).state = 'LIMIT_CHASING';
+    expect(await ap.isExchangeAndAutoPilotFlat()).toBe(false);
+
+    // Reset state to IDLE, but open an untracked exchange position on broker
+    (ap as any).state = 'IDLE';
+    vb.onMarketTick('BTCUSDT', 50000, { bestBid: 49999, bestAsk: 50001 }, null, 1000);
+    await vb.openOrder({ symbol: 'BTCUSDT', side: 'BUY', orderType: 'MARKET', marginUsd: 500, leverage: 10, quantity: 0.1 });
+    expect(await ap.isExchangeAndAutoPilotFlat()).toBe(false);
+    db.close();
+  });
+
+  it('defers updateConfig when Live position is open and clamps marginAllocationPct to 5..15', async () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS trades (id TEXT PRIMARY KEY, symbol TEXT, broker_mode TEXT, side TEXT, status TEXT, entry_price REAL, exit_price REAL, quantity REAL, remaining_qty REAL, leverage INTEGER, margin_usd REAL, stop_loss REAL, tp1 REAL, tp2 REAL, be_price REAL, is_breakeven INTEGER, peak_price REAL, peak_mfe REAL, trailing_stop_active INTEGER, client_order_id TEXT, client_sl_id TEXT, client_tp1_id TEXT, client_tp2_id TEXT, entry_order_id TEXT, sl_algo_id TEXT, tp1_algo_id TEXT, tp2_algo_id TEXT, realized_pnl REAL, fees_usd REAL, exit_reason TEXT, opened_at INTEGER, closed_at INTEGER, initial_stop_loss REAL, worst_price REAL, score REAL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at INTEGER);
+      CREATE TABLE IF NOT EXISTS risk_state (id INTEGER PRIMARY KEY, daily_realized_pnl REAL, consecutive_losses INTEGER, cooldown_until INTEGER, updated_at INTEGER);
+    `);
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000 });
+    const tradeManager = new TradeManager({ db: db as any, broker: vb });
+    const ce = new ConfluenceEngine();
+    const ap = new AutoPilotManager({
+      db: db as any,
+      tradeManager,
+      broker: vb,
+      confluenceEngine: ce,
+      getMarkPrice: () => 50000,
+      getAtr: () => 250,
+    });
+
+    ap.updateConfig({ marginAllocationPct: 20, riskPct: 0.45, consensusThreshold: 72 });
+    expect(ap.getConfig().marginAllocationPct).toBe(15);
+    expect(ap.getConfig().riskPct).toBe(0.45);
+    expect(ce.getConsensusThreshold()).toBe(75); // NOT globally mutated
+
+    // Simulate active position -> deferred update
+    (ap as any).state = 'POSITION_OPEN';
+    ap.updateConfigIfFlatOrDefer({ marginAllocationPct: 8 });
+    expect(ap.getConfig().marginAllocationPct).toBe(15); // still 15 while open
+    db.close();
   });
 });

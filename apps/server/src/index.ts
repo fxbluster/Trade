@@ -82,6 +82,8 @@ import { TradeManager } from './services/tradeManager.js';
 import { AutoPilotManager } from './services/autoPilotManager.js';
 import { MarketRecorderService } from './services/marketRecorderService.js';
 import { ShadowArenaService } from './services/shadowArenaService.js';
+import { SlugsService } from './services/slugsService.js';
+import { ParityRadarService } from './services/parityRadarService.js';
 import { RegimeChampionManager } from './services/regimeChampionService.js';
 import { PnlService } from './services/pnlService.js';
 import { WsHub } from './api/wsHub.js';
@@ -131,6 +133,8 @@ export async function bootstrapServer(): Promise<{
   propFirmRiskGuard: PropFirmRiskGuard;
   marketRecorder: MarketRecorderService;
   shadowArenaService: ShadowArenaService;
+  slugsService: SlugsService;
+  parityRadarService: ParityRadarService;
   regimeChampionManager: RegimeChampionManager;
   close: () => Promise<void>;
 }> {
@@ -172,6 +176,9 @@ export async function bootstrapServer(): Promise<{
   shadowArenaService.setPropFirmCanTradeProvider(
     () => propFirmRiskGuard.getStatus().canTrade
   );
+  const slugsService = new SlugsService(db, {
+    getAccountSizeUsd: () => propFirmRiskGuard.getConfig().accountSizeUsd,
+  });
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,
     executionChaseLogsRepo,
@@ -699,6 +706,60 @@ export async function bootstrapServer(): Promise<{
   });
   autoPilotManagerRef = autoPilotManager;
 
+  const parityRadarService = new ParityRadarService({
+    slugsRepo: slugsService.slugsRepo,
+    settingsRepo,
+    isExchangeAndAutoPilotFlat: () => autoPilotManager.isExchangeAndAutoPilotFlat(),
+    getLiveSizingBasisUsd: () => autoPilotManager.getSizingBasisUsd(),
+    onDiscardTwin: () => slugsService.discardTwin(),
+    onAnchorTwinBalance: (bal) => slugsService.anchorTwinBalance(bal),
+  });
+
+  autoPilotManager.setLiveTradeProjectionCallback((trade) => {
+    const activeYol = regimeChampionManagerRef?.getStatus().activeYol ?? 'YOL_3_CHOP';
+    const canliId = slugsService.getCanliVariantId(activeYol);
+    const canliCfg = slugsService.getSlugConfig(canliId);
+    const entryPrice = trade.entry_price ?? 0;
+    const stopLoss = trade.stop_loss ?? 0;
+    slugsService.slugsRepo.upsertLiveProjectionTrade(
+      {
+        id: `live_${trade.id}`,
+        variant_id: canliId,
+        regime_id: activeYol,
+        symbol: trade.symbol,
+        side: trade.side,
+        status: trade.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+        entry_price: entryPrice,
+        exit_price: trade.exit_price ?? null,
+        initial_stop_loss: trade.initial_stop_loss ?? stopLoss,
+        stop_loss: stopLoss,
+        tp1: trade.tp1 ?? entryPrice,
+        tp2: trade.tp2 ?? entryPrice,
+        qty: trade.quantity,
+        remaining_qty: trade.remaining_qty,
+        atr: 0,
+        tp1_hit: 0,
+        is_breakeven: trade.is_breakeven ?? 0,
+        trailing_stop_active: trade.trailing_stop_active ?? 0,
+        peak_price: trade.peak_price ?? entryPrice,
+        peak_mfe: trade.peak_mfe ?? 0,
+        worst_price: trade.worst_price ?? entryPrice,
+        partial_realized_pnl_usd: 0,
+        realized_pnl_usd: trade.realized_pnl ?? 0,
+        fees_usd: trade.fees_usd ?? 0,
+        exit_reason: trade.exit_reason ?? null,
+        score: trade.score ?? 0,
+        opened_at: trade.opened_at,
+        closed_at: trade.closed_at ?? null,
+      },
+      activeYol,
+      canliCfg?.configEpoch ?? 1
+    );
+    if (trade.status === 'CLOSED') {
+      parityRadarService.evaluate(canliId, canliCfg?.configEpoch ?? 1);
+    }
+  });
+
   const regimeDetector = new RegimeDetectorService(settingsRepo);
   const regimeChampionManager = new RegimeChampionManager({
     db,
@@ -707,6 +768,9 @@ export async function bootstrapServer(): Promise<{
     shadowTradesRepo,
     shadowArenaService,
     autoPilotManager,
+    slugsService,
+    parityRadarService,
+    getAccountSizeUsd: () => propFirmRiskGuard.getConfig().accountSizeUsd,
     settingsRepo,
     onStatusChange: (status) => wsHub?.broadcastRegimeStatus(status),
   });
@@ -1192,6 +1256,8 @@ export async function bootstrapServer(): Promise<{
     autoPilotManager,
     marketRecorder,
     shadowArenaService,
+    slugsService,
+    parityRadarService,
     regimeChampionManager,
     activeSymbol,
     getActiveSymbol: () => activeSymbol,
@@ -1439,6 +1505,8 @@ export async function bootstrapServer(): Promise<{
     propFirmRiskGuard,
     marketRecorder,
     shadowArenaService,
+    slugsService,
+    parityRadarService,
     regimeChampionManager,
     close,
   };

@@ -150,14 +150,17 @@ export class AutoPilotManager {
   private config: AutoPilotConfig = {
     enabled: false,
     consensusThreshold: 70,
-    marginAllocationPct: 10, // Clamped strictly to <= 10%
+    marginAllocationPct: 10, // Bounded 5..15% in Slugs mode
+    riskPct: 0.35, // Bounded 0.25..0.50%
     leverage: 10, // Strict 10x
     oppositeExitEnabled: true,
     circuitBreakerConsecutiveLosses: 2,
     circuitBreakerCooldownMs: 60 * 60 * 1000, // 60 minutes
-    maxDailyTrades: 8, // Default 8
+    maxDailyTrades: 8, // Default 8 until synced by active CANLI Slug (10..30)
     dailyDrawdownLimitPct: 2.0, // Default 2.0%
   };
+  private deferredConfigUpdate: Partial<AutoPilotConfig> | null = null;
+  private liveTradeProjectionCb?: (trade: TradeRecord) => void;
 
   private maxConcurrentPositions = 2;
   private openTradeId: string | null = null;
@@ -307,6 +310,53 @@ export class AutoPilotManager {
     return this.tradesRepo.getAllActivePositions(this.broker.mode).length === 0;
   }
 
+  /**
+   * Async flat verification combining AutoPilot state, SQLite active trades, and live exchange positions.
+   */
+  public async isExchangeAndAutoPilotFlat(): Promise<boolean> {
+    if (!this.isFlatAndIdleForSwitch()) {
+      return false;
+    }
+    try {
+      if (this.broker.getAllPositions) {
+        const positions = await this.broker.getAllPositions();
+        if (positions.some((p) => Math.abs(p.positionAmt) > 1e-8)) {
+          return false;
+        }
+      } else {
+        const syms = this.watchlistSymbols?.length ? this.watchlistSymbols : [this.activeSymbol];
+        for (const sym of syms) {
+          const pos = await this.broker.getPosition(sym);
+          if (pos && Math.abs(pos.positionAmt) > 1e-8) {
+            return false;
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  public setLiveTradeProjectionCallback(cb: (trade: TradeRecord) => void): void {
+    this.liveTradeProjectionCb = cb;
+  }
+
+  public getSizingBasisUsd(): number {
+    const profileSize = this.propFirmRiskGuard?.getProfileConfig()?.accountSizeUsd ?? 5000;
+    const base = this.cachedBalance > 0 ? this.cachedBalance : profileSize;
+    return profileSize < 25_000 ? Math.min(base, profileSize) : base;
+  }
+
+  public updateConfigIfFlatOrDefer(partial: Partial<AutoPilotConfig>): { deferred: boolean } {
+    if (!this.isFlatAndIdleForSwitch() || this.state === 'POSITION_OPEN') {
+      this.deferredConfigUpdate = { ...(this.deferredConfigUpdate ?? {}), ...partial };
+      return { deferred: true };
+    }
+    this.updateConfig(partial);
+    return { deferred: false };
+  }
+
   public getOpenTradeId(): string | null {
     return this.openTradeId;
   }
@@ -344,20 +394,27 @@ export class AutoPilotManager {
   }
 
   public updateConfig(partial: Partial<AutoPilotConfig>): void {
+    const slugsEnabled = process.env.SLUGS_ENGINE_ENABLED !== 'false';
     if (partial.enabled !== undefined) this.config.enabled = partial.enabled;
     if (partial.consensusThreshold !== undefined) {
       this.config.consensusThreshold =
         partial.consensusThreshold >= 20
           ? Math.max(50, Math.min(95, partial.consensusThreshold))
           : Math.max(1, Math.min(7, partial.consensusThreshold));
-      this.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold);
-      this.forEachQuantContextFn?.((ctx) =>
-        ctx.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold)
-      );
+      if (!slugsEnabled) {
+        this.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold);
+        this.forEachQuantContextFn?.((ctx) =>
+          ctx.confluenceEngine.setConsensusThreshold(this.config.consensusThreshold)
+        );
+      }
     }
     if (partial.marginAllocationPct !== undefined) {
-      // Allow testing 1% to 20% margin allocation on the real wallet
-      this.config.marginAllocationPct = Math.min(20.0, Math.max(1.0, partial.marginAllocationPct));
+      this.config.marginAllocationPct = slugsEnabled
+        ? Math.min(15.0, Math.max(5.0, partial.marginAllocationPct))
+        : Math.min(20.0, Math.max(1.0, partial.marginAllocationPct));
+    }
+    if (partial.riskPct !== undefined) {
+      this.config.riskPct = Math.min(0.5, Math.max(0.25, partial.riskPct));
     }
     if (partial.leverage !== undefined) {
       this.config.leverage = Math.max(1, Math.min(10, partial.leverage));
@@ -1355,9 +1412,10 @@ export class AutoPilotManager {
         snapshot
       );
 
-      // v2.5 Risk-based notional cap: 0.35% wallet risk ($17.50 real / $175 Upcomers virtual)
+      // Risk-based notional cap using bounded riskPct (default 0.35%)
       const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.008;
-      const targetRiskUsd = Math.max(10, sizingBasisUsd * 0.0035);
+      const riskPct = this.config.riskPct ?? 0.35;
+      const targetRiskUsd = Math.max(10, sizingBasisUsd * (riskPct / 100));
       const riskCappedNotional = slDistPct > 0 ? targetRiskUsd / slDistPct : marginUsd * leverage;
       let notionalUsd = Math.min(marginUsd * leverage, riskCappedNotional);
       if (notionalUsd < marginUsd * leverage) {
@@ -1880,13 +1938,16 @@ export class AutoPilotManager {
           return;
         }
 
+        const tp1Ratio = this.config.tp1CloseRatio ?? 0.5;
+        const tp1Qty = Number((executedQty * tp1Ratio).toFixed(4));
+        const tp2Qty = Number(Math.max(0, executedQty - tp1Qty).toFixed(4));
         try {
           const tp1Res = await this.broker.createAlgoOrder({
             symbol,
             side: oppositeSide,
             type: 'TAKE_PROFIT_MARKET',
             triggerPrice: anchoredTp1,
-            quantity: Number((executedQty * 0.5).toFixed(4)),
+            quantity: tp1Qty,
             clientAlgoId: `tos_${tradeId}_tp1`,
             reduceOnly: true,
           });
@@ -1900,7 +1961,7 @@ export class AutoPilotManager {
             side: oppositeSide,
             type: 'TAKE_PROFIT_MARKET',
             triggerPrice: anchoredTp2,
-            quantity: Number((executedQty * 0.5).toFixed(4)),
+            quantity: tp2Qty,
             clientAlgoId: `tos_${tradeId}_tp2`,
             reduceOnly: true,
           });
@@ -2564,10 +2625,11 @@ export class AutoPilotManager {
 
     if (trade && trade.status === 'CLOSED') {
       void this.alertNotifier?.notifyTradeClosed(trade);
+      this.liveTradeProjectionCb?.(trade);
     }
 
     this.statusMessage = null;
-    const isLoss = trade ? trade.realized_pnl < 0 : false;
+    const isLoss = trade ? (trade.realized_pnl - (trade.fees_usd ?? 0)) < 0 : false;
 
     if (isLoss) {
       this.consecutiveLosses++;
@@ -2582,6 +2644,11 @@ export class AutoPilotManager {
     } else {
       this.consecutiveLosses = 0;
       this.state = 'IDLE';
+    }
+    if (this.deferredConfigUpdate && this.isFlatAndIdleForSwitch()) {
+      const pending = this.deferredConfigUpdate;
+      this.deferredConfigUpdate = null;
+      this.updateConfig(pending);
     }
 
     const sym = (trade?.symbol ?? this.activeEntryContext?.symbol ?? this.activeSymbol).toUpperCase();

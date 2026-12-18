@@ -777,3 +777,29 @@ export function synthesizeTelemetryEvent(params: {
     collinearFactors,
   };
 }
+
+/**
+ * Pure per-Slug consensus evaluator. Reads compositeScore & veto flags without mutating
+ * the shared ConfluenceEngine threshold.
+ */
+export function evaluateSlugConsensus(
+  snapshot: ConfluenceSnapshot & {
+    action?: string;
+    directionalVotes?: number;
+    counterImpulseVeto?: boolean;
+    eventBlackoutActive?: boolean;
+  },
+  consensusThreshold: number,
+  minDirectionalVotes: number = 0
+): boolean {
+  if (!snapshot) return false;
+  if (snapshot.eventBlackoutActive || snapshot.counterImpulseVeto) return false;
+  const side = snapshot.action ?? snapshot.consensusBias;
+  if (side !== 'BUY' && side !== 'SELL') return false;
+  const score = Number(snapshot.compositeScore ?? 0);
+  if (score < consensusThreshold) return false;
+  if (minDirectionalVotes > 0 && (snapshot.directionalVotes ?? 0) < minDirectionalVotes) {
+    return false;
+  }
+  return true;
+}

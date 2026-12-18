@@ -7,8 +7,10 @@ import type {
   RegimeSummary,
   ShadowTradeRecord,
   ShadowVariantConfig,
+  SlugConfig,
   YolRegimeId,
 } from '@tradeos/shared';
+import { clampSlugBounds } from '@tradeos/shared';
 import {
   runTransaction,
   type RegimeRepo,
@@ -18,6 +20,8 @@ import {
 } from '../db/sqlite.js';
 import type { RegimeDetectorService } from '../quant/regimeDetector.js';
 import type { AutoPilotManager } from './autoPilotManager.js';
+import type { SlugsService } from './slugsService.js';
+import type { ParityRadarService } from './parityRadarService.js';
 import {
   getShadowPresetsForRegime,
   type ShadowArenaService,
@@ -90,6 +94,91 @@ export function mapShadowConfigToAutoPilot(
   };
 
   return mapped;
+}
+
+/**
+ * Maps promoted SlugConfig parameters (including bounded margin, risk, daily cap) to AutoPilotConfig.
+ */
+export function mapSlugConfigToAutoPilot(config: SlugConfig): Partial<AutoPilotConfig> {
+  const bounds = clampSlugBounds({
+    marginAllocationPct: config.marginAllocationPct,
+    riskPct: config.riskPct,
+    maxDailyTrades: config.maxDailyTrades,
+    leverage: config.leverage,
+  });
+  return {
+    consensusThreshold: config.consensusThreshold,
+    leverage: bounds.leverage,
+    marginAllocationPct: bounds.marginAllocationPct,
+    riskPct: bounds.riskPct,
+    maxDailyTrades: bounds.maxDailyTrades,
+    counterImpulseGuardPct: config.counterImpulseGuardPct,
+    maxConcurrentPositions: config.maxConcurrentPositions,
+    slAtrMult: config.slAtrMult,
+    tp1AtrMult: config.tp1AtrMult,
+    tp2AtrMult: config.tp2AtrMult,
+    beTriggerAtrMult: config.beTriggerAtrMult,
+    beMinPct: config.beMinPct,
+    timeDecayMs: config.timeDecayMs,
+    counterMomentumSellMinScore: config.counterMomentumSellMinScore,
+    requireProtectedForSlot2: config.requireProtectedForSlot2,
+    slot2MinScore: config.slot2MinScore,
+    symbolMinScores: config.symbolMinScores ? { ...config.symbolMinScores } : undefined,
+    allowedSymbols: config.allowedSymbols ? [...config.allowedSymbols] : undefined,
+    minDirectionalVotes: config.minDirectionalVotes,
+    tp1CloseRatio: config.tp1CloseRatio,
+    pillarWeights: config.pillarWeights ? { ...config.pillarWeights } : undefined,
+    staleRecoveryEnabled: config.staleRecoveryEnabled,
+    staleRecoveryBePct: config.staleRecoveryBePct,
+  };
+}
+
+export interface SlugPromotionGateInput {
+  canli: {
+    variantId: string;
+    configEpoch: number;
+    trades: number;
+    shrinkagePf: number;
+    maxDrawdownUsd: number;
+    netPnlUsd: number;
+    editedAt: number | null;
+  };
+  challenger: {
+    variantId: string;
+    enabled: boolean;
+    trades: number;
+    shrinkagePf: number;
+    maxDrawdownUsd: number;
+    netPnlUsd: number;
+  };
+  lastPromotionAt: number;
+  parityClean: boolean;
+  liveFlat: boolean;
+  activeAccountSizeUsd: number;
+  nowMs?: number;
+}
+
+export function evaluateSlugAutoPromotionGate(input: SlugPromotionGateInput): boolean {
+  const now = input.nowMs ?? Date.now();
+  const COOLDOWN_MS = 6 * 3600_000;
+  if (!input.parityClean || !input.liveFlat) return false;
+  if (!input.challenger.enabled || input.challenger.variantId === input.canli.variantId) return false;
+  if (now - input.lastPromotionAt < COOLDOWN_MS) return false;
+
+  if (input.canli.configEpoch > 1) {
+    const editedAt = input.canli.editedAt ?? 0;
+    const graceMet = input.canli.trades >= 10 || (editedAt > 0 && now - editedAt >= COOLDOWN_MS);
+    if (!graceMet) return false;
+  }
+
+  if (input.challenger.trades < 12) return false;
+  if (input.challenger.shrinkagePf < 1.25 || input.challenger.netPnlUsd <= 0) return false;
+  if (input.challenger.shrinkagePf < input.canli.shrinkagePf + 0.15) return false;
+
+  const maxDdAllowed = Math.max(input.canli.maxDrawdownUsd * 1.25, input.activeAccountSizeUsd * 0.03);
+  if (input.challenger.maxDrawdownUsd > maxDdAllowed) return false;
+
+  return true;
 }
 
 function computeClosedTradeStats(trades: ShadowTradeRecord[]): {
@@ -203,7 +292,12 @@ export interface RegimeChampionManagerDeps {
   regimeRepo: RegimeRepo;
   shadowTradesRepo: ShadowTradesRepo;
   shadowArenaService: ShadowArenaService;
-  autoPilotManager: Pick<AutoPilotManager, 'isFlatAndIdleForSwitch' | 'updateConfig' | 'getConfig'>;
+  autoPilotManager: Pick<AutoPilotManager, 'isFlatAndIdleForSwitch' | 'updateConfig' | 'getConfig'> & {
+    isExchangeAndAutoPilotFlat?: () => Promise<boolean>;
+  };
+  slugsService?: SlugsService;
+  parityRadarService?: ParityRadarService;
+  getAccountSizeUsd?: () => number;
   settingsRepo: Pick<SettingsRepo, 'get' | 'set'>;
   onStatusChange?: (status: RegimeStatusResponse) => void;
 }
@@ -467,7 +561,22 @@ export class RegimeChampionManager {
   /**
    * Called when AutoPilot transitions to a flat state (IDLE / COOLDOWN_ACTIVE / BLOCKED_SESSION_TRADE_CAP).
    */
-  public onAutoPilotFlat(): void {
+  public async onAutoPilotFlat(): Promise<void> {
+    const slugsEnabled = process.env.SLUGS_ENGINE_ENABLED !== 'false';
+    if (slugsEnabled && this.deps.slugsService) {
+      const flat = this.deps.autoPilotManager.isExchangeAndAutoPilotFlat
+        ? await this.deps.autoPilotManager.isExchangeAndAutoPilotFlat()
+        : this.deps.autoPilotManager.isFlatAndIdleForSwitch();
+      if (!flat) return;
+      if (this.pendingSwitchYol && this.pendingSwitchYol !== this.activeYol && !this.pinnedYol) {
+        this.switchRegime(this.activeYol, this.pendingSwitchYol);
+        this.deps.slugsService.setActiveRegime(this.activeYol);
+        this.deps.parityRadarService?.onPromotionOrYolSwitch();
+      }
+      await this.evaluateSlugsAutoPromotion();
+      return;
+    }
+
     if (!this.deps.autoPilotManager.isFlatAndIdleForSwitch()) return;
 
     if (this.pendingSwitchYol && this.pendingSwitchYol !== this.activeYol && !this.pinnedYol) {
@@ -478,6 +587,94 @@ export class RegimeChampionManager {
     if (!demoted) {
       this.evaluateAutoPromotion();
     }
+  }
+
+  public async evaluateSlugsAutoPromotion(nowMs: number = Date.now()): Promise<PromotionResult | null> {
+    if (!this.deps.slugsService) return null;
+    const liveFlat = this.deps.autoPilotManager.isExchangeAndAutoPilotFlat
+      ? await this.deps.autoPilotManager.isExchangeAndAutoPilotFlat()
+      : this.deps.autoPilotManager.isFlatAndIdleForSwitch();
+    const parityClean = this.deps.parityRadarService?.getStatus().clean ?? true;
+    if (!liveFlat || !parityClean) return null;
+
+    const regimeId = this.activeYol;
+    const canliId = this.deps.slugsService.getCanliVariantId(regimeId);
+    const stats = this.deps.slugsService.getLeaderboardStats(regimeId);
+    const canliRow = stats.find((s) => s.variantId === canliId);
+    if (!canliRow) return null;
+
+    const recentPromos = this.deps.regimeRepo.listPromotions(regimeId, 1);
+    const lastPromotionAt = recentPromos[0]?.promoted_at ?? 0;
+    const activeAccountSizeUsd = this.deps.getAccountSizeUsd?.() ?? 5000;
+
+    const eligible = stats.filter((challenger) =>
+      evaluateSlugAutoPromotionGate({
+        canli: {
+          variantId: canliRow.variantId,
+          configEpoch: canliRow.configEpoch,
+          trades: canliRow.trades,
+          shrinkagePf: canliRow.shrinkagePf,
+          maxDrawdownUsd: canliRow.maxDrawdownUsd,
+          netPnlUsd: canliRow.netPnlUsd,
+          editedAt: canliRow.editedAt ?? null,
+        },
+        challenger: {
+          variantId: challenger.variantId,
+          enabled: challenger.enabled ?? true,
+          trades: challenger.trades,
+          shrinkagePf: challenger.shrinkagePf,
+          maxDrawdownUsd: challenger.maxDrawdownUsd,
+          netPnlUsd: challenger.netPnlUsd,
+        },
+        lastPromotionAt,
+        parityClean,
+        liveFlat,
+        activeAccountSizeUsd,
+        nowMs,
+      })
+    );
+
+    if (eligible.length === 0) return null;
+    const winner = eligible[0]!;
+    const winnerCfg = this.deps.slugsService.getSlugConfig(winner.variantId);
+    if (!winnerCfg) return null;
+
+    runTransaction(this.deps.db, () => {
+      this.deps.autoPilotManager.updateConfig(mapSlugConfigToAutoPilot(winnerCfg));
+      this.deps.slugsService!.setCanliVariantId(regimeId, winner.variantId);
+      this.deps.regimeRepo.upsertChampion({
+        regime_id: regimeId,
+        champion_variant_id: winner.variantId,
+        champion_name: winner.name,
+        config_json: JSON.stringify(winnerCfg),
+        initialized: 1,
+        updated_at: nowMs,
+      });
+      this.deps.regimeRepo.insertPromotion({
+        regime_id: regimeId,
+        from_variant_id: canliId,
+        to_variant_id: winner.variantId,
+        candidate_pf: winner.shrinkagePf,
+        baseline_pf: canliRow.shrinkagePf,
+        candidate_mdd: winner.maxDrawdownUsd,
+        trades_count: winner.trades,
+        promoted_at: nowMs,
+        transition_type: 'NORMAL_PROMOTION',
+      });
+    });
+
+    this.deps.parityRadarService?.onPromotionOrYolSwitch();
+    this.deps.onStatusChange?.(this.getStatus());
+
+    return {
+      regimeId,
+      fromVariantId: canliId,
+      toVariantId: winner.variantId,
+      candidatePf: winner.shrinkagePf,
+      baselinePf: canliRow.shrinkagePf,
+      candidateMdd: winner.maxDrawdownUsd,
+      tradesCount: winner.trades,
+    };
   }
 
   private getLiveChampionStats(sinceMs: number): {

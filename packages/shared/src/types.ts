@@ -278,3 +278,117 @@ export interface RegimeOverrideRequest {
   regimeId: YolRegimeId | null;
   pin?: boolean;
 }
+
+export type SlugExecutionMode = 'LIVE' | 'VIRTUAL' | 'TWIN';
+
+export interface SlugConfig {
+  variantId: string;
+  regimeId: YolRegimeId;
+  name: string;
+  description: string;
+  enabled: boolean;
+  consensusThreshold: number;
+  leverage: number; // fixed 10x
+  marginAllocationPct: number; // clamped 5.0 .. 15.0
+  riskPct: number; // clamped 0.25 .. 0.50
+  maxDailyTrades: number; // clamped 10 .. 30
+  slAtrMult: number;
+  tp1AtrMult: number;
+  tp2AtrMult: number;
+  tp1CloseRatio: number;
+  pillarWeights: Partial<Record<ConfluencePillarId, number>>;
+  allowedSymbols?: string[];
+  counterImpulseGuardPct?: number;
+  staleRecoveryEnabled?: boolean;
+  staleRecoveryBePct?: number;
+  timeDecayMs?: number;
+  beTriggerAtrMult?: number;
+  beMinPct?: number;
+  symbolMinScores?: Record<string, number>;
+  minDirectionalVotes?: number;
+  counterMomentumSellMinScore?: number;
+  macroCounterTrendMinScore?: number;
+  maxConcurrentPositions?: number;
+  requireProtectedForSlot2?: boolean;
+  slot2MinScore?: number;
+  feeBps?: number;
+  takerFeeBps?: number;
+  stopLossSlippageBps?: number;
+  useSymbolRules?: boolean;
+  fundingEnabled?: boolean;
+  configEpoch: number; // >= 1, bumped on parameter edits
+  editedAt: number | null;
+  /** @deprecated Retained for migration compatibility only; superseded by riskPct */
+  accountRiskUsd?: number;
+}
+
+export interface ParityRadarStatus {
+  clean: boolean;
+  driftDetected: boolean;
+  tradeCountDelta: number;
+  netPnlDeltaUsd: number;
+  lastResyncAt: number;
+  lastCheckedAt: number;
+  frozenSince: number | null;
+  reason: string | null;
+}
+
+export interface SlugStats {
+  variantId: string;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  configEpoch: number;
+  marginAllocationPct: number;
+  riskPct: number;
+  maxDailyTrades: number;
+  isLive: boolean;
+  executionModeShown: SlugExecutionMode;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitFactor: number;
+  shrinkagePf: number;
+  maxDrawdownUsd: number;
+  netPnlUsd: number;
+  openCount: number;
+  unrealizedPnlUsd: number;
+  cooldownActive?: boolean;
+  cooldownUntil?: number;
+  startedAt?: number;
+  editedAt?: number | null;
+}
+
+export interface SlugsLeaderboardResponse {
+  activeYol: YolRegimeId;
+  canliVariantId: string;
+  parityRadar: ParityRadarStatus;
+  slugs: SlugStats[];
+}
+
+export interface BoundedSlugExecutionParams {
+  marginAllocationPct: number;
+  riskPct: number;
+  maxDailyTrades: number;
+  leverage: number;
+}
+
+/** Clamp Slug execution parameters to HyroTrader-safe bounds (5..15% margin, 0.25..0.50% risk, 10..30 daily trades, 10x leverage). */
+export function clampSlugBounds(input: {
+  marginAllocationPct?: number;
+  riskPct?: number;
+  maxDailyTrades?: number;
+  leverage?: number;
+}): BoundedSlugExecutionParams {
+  const marginRaw = Number.isFinite(input.marginAllocationPct) ? Number(input.marginAllocationPct) : 10;
+  const riskRaw = Number.isFinite(input.riskPct) ? Number(input.riskPct) : 0.35;
+  const dailyRaw = Number.isFinite(input.maxDailyTrades) ? Math.round(Number(input.maxDailyTrades)) : 20;
+
+  return {
+    marginAllocationPct: Math.min(15, Math.max(5, Number(marginRaw.toFixed(2)))),
+    riskPct: Math.min(0.5, Math.max(0.25, Number(riskRaw.toFixed(4)))),
+    maxDailyTrades: Math.min(30, Math.max(10, dailyRaw)),
+    leverage: 10,
+  };
+}

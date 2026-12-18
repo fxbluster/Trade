@@ -23,6 +23,9 @@ import type {
   ShadowLeaderboardResponse,
   ShadowTradeRecord,
   ShadowVariantStats,
+  SlugsLeaderboardResponse,
+  ParityRadarStatus,
+  SlugConfig,
   YolRegimeId,
   RegimeStatusResponse,
   RegimeOverrideRequest,
@@ -472,6 +475,42 @@ export const apiClient = {
 
   async resetShadowArena(): Promise<{ ok: boolean; resetAt: number }> {
     return request<{ ok: boolean; resetAt: number }>('/api/shadow/reset', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async getSlugsLeaderboard(regimeId?: YolRegimeId): Promise<SlugsLeaderboardResponse> {
+    const query = regimeId ? `?regimeId=${encodeURIComponent(regimeId)}` : '';
+    return request<SlugsLeaderboardResponse>(`/api/slugs/leaderboard${query}`);
+  },
+
+  async getSlugsTrades(variantId?: string, limit: number = 50): Promise<{ trades: ShadowTradeRecord[] }> {
+    const params = new URLSearchParams();
+    if (variantId) params.set('variantId', variantId);
+    params.set('limit', String(limit));
+    return request<{ trades: ShadowTradeRecord[] }>(`/api/slugs/trades?${params.toString()}`);
+  },
+
+  async toggleSlug(variantId: string, enabled: boolean): Promise<{ ok: boolean; slug: SlugConfig }> {
+    return request<{ ok: boolean; slug: SlugConfig }>('/api/slugs/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ variantId, enabled }),
+    });
+  },
+
+  async updateSlugConfig(
+    variantId: string,
+    patch: Partial<Pick<SlugConfig, 'marginAllocationPct' | 'riskPct' | 'maxDailyTrades' | 'consensusThreshold'>>
+  ): Promise<{ ok: boolean; slug: SlugConfig; liveSyncDeferred: boolean }> {
+    return request<{ ok: boolean; slug: SlugConfig; liveSyncDeferred: boolean }>('/api/slugs/config', {
+      method: 'POST',
+      body: JSON.stringify({ variantId, ...patch }),
+    });
+  },
+
+  async resyncSlugParity(): Promise<{ ok: boolean; parityRadar: ParityRadarStatus }> {
+    return request<{ ok: boolean; parityRadar: ParityRadarStatus }>('/api/slugs/parity/resync', {
       method: 'POST',
       body: JSON.stringify({}),
     });

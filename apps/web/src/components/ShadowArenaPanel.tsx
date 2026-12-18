@@ -25,6 +25,7 @@ import {
   type RegimeSummary,
   type ShadowLeaderboardResponse,
   type ShadowTradeRecord,
+  type SlugsLeaderboardResponse,
   type TradeRecord,
   type YolRegimeId,
 } from '@tradeos/shared';
@@ -119,9 +120,10 @@ type ShadowSortColumn =
 
 export const ShadowArenaPanel: React.FC = () => {
   const [leaderboard, setLeaderboard] = useState<ShadowLeaderboardResponse | null>(null);
+  const [slugsMeta, setSlugsMeta] = useState<SlugsLeaderboardResponse | null>(null);
   const [trades, setTrades] = useState<ShadowTradeRecord[]>([]);
   const [blockEvents, setBlockEvents] = useState<GateBlockEvent[]>([]);
-  const [selectedVariantId, setSelectedVariantId] = useState<string>('v27_2slot_anti_imp');
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [selectedRegimeId, setSelectedRegimeId] = useState<YolRegimeId | null>(null);
   const [selectedOpenTradeId, setSelectedOpenTradeId] = useState<string | null>(null);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(true);
@@ -142,7 +144,7 @@ export const ShadowArenaPanel: React.FC = () => {
 
   const viewedRegimeId = selectedRegimeId ?? regimeStatus?.activeYol;
 
-  const activePreset = propFirmStatus?.profileId ? PROPFIRM_PRESETS[propFirmStatus.profileId] : PROPFIRM_PRESETS.UPCOMERS_50K;
+  const activePreset = propFirmStatus?.profileId ? PROPFIRM_PRESETS[propFirmStatus.profileId] : PROPFIRM_PRESETS.HYROTRADER_2STEP_5K;
   const challengeAccountSizeUsd = propFirmStatus?.cycle?.startingBalanceUsd ?? activePreset.accountSizeUsd;
   const challengeTargetUsd = propFirmStatus?.cycle?.profitTargetUsd ?? (challengeAccountSizeUsd * activePreset.profitTargetPct) / 100;
   const challengeDailyLimitUsd = (challengeAccountSizeUsd * activePreset.dailyLossPct) / 100;
@@ -153,11 +155,13 @@ export const ShadowArenaPanel: React.FC = () => {
   const loadData = useCallback(async () => {
     try {
       setError(null);
-      const [lb, tr, blk] = await Promise.all([
+      const [lb, tr, blk, slg] = await Promise.all([
         apiClient.getShadowLeaderboard(viewedRegimeId),
         apiClient.getShadowTrades(selectedVariantId || undefined, 100),
         apiClient.getAuditBlocks(selectedVariantId || undefined, 100).catch(() => ({ events: [] })),
+        apiClient.getSlugsLeaderboard(viewedRegimeId).catch(() => null),
       ]);
+      setSlugsMeta(slg);
       setLeaderboard(lb);
       setTrades(tr.trades);
       setBlockEvents(blk.events || []);
@@ -229,8 +233,8 @@ export const ShadowArenaPanel: React.FC = () => {
         regimeId: id,
         label: YOL_LABELS[id],
         initialized: false,
-        championVariantId: 'v27_control',
-        championName: 'v2.7 Baseline',
+        championVariantId: 'v28_sweep_reclaim',
+        championName: 'Yol 3.1: Sweep & Reclaim',
         trades: 0,
         profitFactor: 0,
         maxDrawdownUsd: 0,
@@ -390,7 +394,32 @@ export const ShadowArenaPanel: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
             <FlaskConical className="w-4 h-4 text-[#00bcd4] flex-shrink-0" />
-            <span className="font-bold text-[#e6edf3]">Kölgə Yarışı</span>
+            <span className="font-bold text-[#e6edf3]">Slugs</span>
+            {slugsMeta?.parityRadar && (
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                    slugsMeta.parityRadar.clean
+                      ? 'bg-[#0ecb81]/10 text-[#0ecb81] border-[#0ecb81]/30'
+                      : 'bg-[#f6465d]/15 text-[#f6465d] border-[#f6465d]/40'
+                  }`}
+                  title={slugsMeta.parityRadar.reason ?? 'LIVE vs TWIN parity clean'}
+                >
+                  {slugsMeta.parityRadar.clean ? 'PARITY OK' : `DRIFT (${slugsMeta.parityRadar.tradeCountDelta}tr / $${slugsMeta.parityRadar.netPnlDeltaUsd.toFixed(0)})`}
+                </span>
+                {!slugsMeta.parityRadar.clean && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void apiClient.resyncSlugParity().then(() => loadData()).catch((err: Error) => setError(err.message));
+                    }}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#f6465d]/20 hover:bg-[#f6465d]/30 text-[#f6465d] border border-[#f6465d]/40"
+                  >
+                    Re-Sync Parity
+                  </button>
+                )}
+              </div>
+            )}
 
             <select
               value={selectedVariant?.variantId ?? selectedVariantId}

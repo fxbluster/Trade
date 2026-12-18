@@ -112,12 +112,13 @@ export interface ConfluenceSnapshot {
 export interface AutoPilotConfig {
   enabled: boolean;
   consensusThreshold: number; // default 4
-  marginAllocationPct: number; // 2.5, 5, 10 (strictly capped at 10% in auto-pilot)
+  marginAllocationPct: number; // bounded 5..15 in Slugs mode
+  riskPct?: number; // bounded 0.25..0.50 (default 0.35)
   leverage: number; // strict 10
   oppositeExitEnabled: boolean; // true
   circuitBreakerConsecutiveLosses: number; // 2
   circuitBreakerCooldownMs: number; // 3,600,000 (1 hour)
-  maxDailyTrades?: number; // default 5 (configurable: 2, 3, 5, 10)
+  maxDailyTrades?: number; // bounded 10..30 (default 20)
   dailyDrawdownLimitPct?: number; // default 2.0 (2% daily equity drawdown ceiling)
   slAtrMult?: number;
   tp1AtrMult?: number;

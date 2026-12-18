@@ -63,4 +63,11 @@ export type {
   RegimeSummary,
   RegimeStatusResponse,
   RegimeOverrideRequest,
+  SlugExecutionMode,
+  SlugConfig,
+  ParityRadarStatus,
+  SlugStats,
+  SlugsLeaderboardResponse,
+  BoundedSlugExecutionParams,
 } from './types.js';
+export { clampSlugBounds } from './types.js';

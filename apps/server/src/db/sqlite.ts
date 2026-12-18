@@ -3344,6 +3344,10 @@ export class SlugsRepo {
     return Number(res.changes ?? 0) > 0;
   }
 
+  public clearAllTrades(): void {
+    this.db.exec('DELETE FROM slug_trades;');
+  }
+
   public bumpSlugEpoch(
     variantId: string,
     patch: {

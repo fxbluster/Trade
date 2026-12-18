@@ -218,6 +218,24 @@ export class SlugsService {
     }
   }
 
+  public resetAll(): number {
+    const now = this.nowFn();
+    const accountSize = this.getAccountSizeUsdFn();
+    this.slugsRepo.clearAllTrades();
+    for (const st of this.states.values()) {
+      st.openTrades.clear();
+      st.pendingChase = null;
+      st.dailyTradeCount = 0;
+      st.consecutiveLosses = 0;
+      st.cooldownUntil = 0;
+      this.virtualBrokers.get(st.config.variantId)?.forceDiscardAll();
+      this.virtualBrokers.get(st.config.variantId)?.setBalance(accountSize);
+    }
+    this.discardTwin();
+    this.twinBroker.setBalance(accountSize);
+    return now;
+  }
+
   public anchorTwinBalance(balanceUsd: number): void {
     this.twinBroker.setBalance(balanceUsd);
   }

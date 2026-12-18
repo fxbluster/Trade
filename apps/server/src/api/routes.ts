@@ -1332,6 +1332,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         'gate_block_events',
         'propfirm_daily_snapshots',
         'propfirm_challenge_cycles',
+        'slug_trades',
       ];
       for (const tbl of tables) {
         try {
@@ -1602,12 +1603,13 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     sendJson(res, 200, { ok: true, variant });
   });
 
-  // 39. POST /api/shadow/reset — Global reset across all shadow variants
+  // 39. POST /api/shadow/reset — Global reset across all shadow variants & Slugs
   app.post('/api/shadow/reset', (_req: Request, res: Response) => {
     if (!ctx.shadowArenaService) {
       return sendJson(res, 503, { error: 'ShadowArenaService not initialized' });
     }
     const resetAt = ctx.shadowArenaService.resetAll();
+    ctx.slugsService?.resetAll();
     sendJson(res, 200, { ok: true, resetAt });
   });
 

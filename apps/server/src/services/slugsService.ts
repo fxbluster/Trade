@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   ConfluenceSnapshot,
   SlugConfig,
+  SlugExecutionMode,
   SlugStats,
+  TradeSide,
   YolRegimeId,
 } from '@tradeos/shared';
 import { clampSlugBounds } from '@tradeos/shared';
@@ -45,6 +48,7 @@ export class SlugsService {
   private activeRegime: YolRegimeId = 'YOL_3_CHOP';
   private canliByRegime = new Map<YolRegimeId, string>();
   private getAccountSizeUsdFn: () => number;
+  private nowFn: () => number;
 
   constructor(
     db: DatabaseSync,
@@ -55,13 +59,13 @@ export class SlugsService {
   ) {
     this.slugsRepo = new SlugsRepo(db);
     this.getAccountSizeUsdFn = opts?.getAccountSizeUsd ?? (() => 5000);
-    const nowFn = opts?.nowMs ?? (() => Date.now());
+    this.nowFn = opts?.nowMs ?? (() => Date.now());
     this.twinBroker = new VirtualBroker({
       initialBalanceUsd: this.getAccountSizeUsdFn(),
-      nowMs: nowFn,
+      nowMs: this.nowFn,
     });
 
-    this.initializeAllSlugs(nowFn());
+    this.initializeAllSlugs(this.nowFn());
   }
 
   private initializeAllSlugs(nowMs: number): void {
@@ -142,7 +146,7 @@ export class SlugsService {
         state.config = cfg;
         this.states.set(cfg.variantId, state);
 
-        const vb = new VirtualBroker({ initialBalanceUsd: accountSize });
+        const vb = new VirtualBroker({ initialBalanceUsd: accountSize, nowMs: this.nowFn });
         const openRows = this.slugsRepo.listTrades({
           variantId: cfg.variantId,
           executionMode: 'VIRTUAL',
@@ -272,13 +276,200 @@ export class SlugsService {
     return { ...nextCfg };
   }
 
+  private async tickSlugInstance(
+    st: SlugRuntimeState,
+    vb: VirtualBroker,
+    mode: SlugExecutionMode,
+    symbol: string,
+    markPrice: number,
+    atr: number,
+    bbo: VirtualBbo,
+    depth: PaperDepthSnapshot | null,
+    snapshot: ConfluenceSnapshot | null,
+    nowMs: number
+  ): Promise<void> {
+    vb.onMarketTick(symbol, markPrice, bbo, depth, nowMs);
+
+    for (const trade of Array.from(st.openTrades.values())) {
+      if (trade.symbol !== symbol) continue;
+      const prevStatus = trade.status;
+      const res = await this.engine.manageOpenPosition(st, trade, { symbol, markPrice, atr, bbo, nowMs }, vb);
+      if (res.closed || trade.status !== prevStatus) {
+        this.slugsRepo.upsertLiveProjectionTrade(trade, st.config.regimeId, trade.configEpoch);
+      }
+    }
+
+    if (st.pendingChase?.symbol === symbol) {
+      const prevChase = st.pendingChase;
+      const chaseRes = await this.engine.stepChase(st, nowMs, bbo, vb);
+      if (chaseRes.status === 'FILLED' && chaseRes.fillPrice && chaseRes.qty) {
+        await this.recordFilledVirtualEntry(st, vb, mode, {
+          symbol: prevChase.symbol,
+          side: prevChase.side,
+          fillPrice: chaseRes.fillPrice,
+          qty: chaseRes.qty,
+          atr: prevChase.atr,
+          score: prevChase.score,
+          isMaker: true,
+          nowMs,
+        });
+      }
+      return;
+    }
+
+    if (st.pendingChase) return;
+    if (!snapshot || st.openTrades.size >= (st.config.maxConcurrentPositions ?? 2)) return;
+    if (Array.from(st.openTrades.values()).some((t) => t.symbol === symbol)) return;
+    if (!this.engine.canEvaluateEntry(st, snapshot, nowMs)) return;
+
+    const side = ((snapshot as any).action ?? snapshot.consensusBias) as TradeSide;
+    if (side !== 'BUY' && side !== 'SELL') return;
+
+    const acct = await vb.getAccount();
+    const limitPrice =
+      side === 'BUY'
+        ? Math.min(bbo.bestBid, bbo.bestAsk - Math.max(0.0001, bbo.bestAsk * 0.0001))
+        : Math.max(bbo.bestAsk, bbo.bestBid + Math.max(0.0001, bbo.bestBid * 0.0001));
+
+    const { stopLoss } = this.engine.computeSlTpLevels(limitPrice, side, atr, st.config);
+    const sizing = this.engine.computeSizing({
+      sizingBasisUsd: acct.equity > 0 ? acct.equity : this.getAccountSizeUsdFn(),
+      availableBalanceUsd: acct.availableBalance,
+      marginAllocationPct: st.config.marginAllocationPct,
+      riskPct: st.config.riskPct,
+      leverage: st.config.leverage,
+      refPrice: limitPrice,
+      stopLossPrice: stopLoss,
+    });
+    if (sizing.qty <= 0) return;
+
+    try {
+      const ord = await vb.openOrder({
+        symbol,
+        side,
+        orderType: 'LIMIT',
+        timeInForce: 'GTX',
+        limitPrice,
+        marginUsd: sizing.marginUsd,
+        leverage: st.config.leverage,
+        quantity: sizing.qty,
+      });
+
+      if (ord.status === 'FILLED' && ord.executedQty > 0) {
+        await this.recordFilledVirtualEntry(st, vb, mode, {
+          symbol,
+          side,
+          fillPrice: ord.avgPrice,
+          qty: ord.executedQty,
+          atr,
+          score: snapshot.compositeScore ?? 0,
+          isMaker: true,
+          nowMs,
+        });
+      } else if (ord.status === 'NEW') {
+        st.pendingChase = {
+          symbol,
+          side,
+          orderId: ord.orderId,
+          qty: sizing.qty,
+          limitPrice,
+          placedAt: nowMs,
+          repriceCount: 0,
+          maxReprices: 3,
+          timeoutMs: 12_000,
+          score: snapshot.compositeScore ?? 0,
+          atr,
+          slAtrMult: st.config.slAtrMult,
+          tp1AtrMult: st.config.tp1AtrMult,
+          tp2AtrMult: st.config.tp2AtrMult,
+          tp1CloseRatio: st.config.tp1CloseRatio,
+        };
+      }
+    } catch {
+      // PostOnlyRejectedError if BBO crossed mid-tick; skip entry cleanly just like Bybit GTX
+    }
+  }
+
+  private async recordFilledVirtualEntry(
+    st: SlugRuntimeState,
+    vb: VirtualBroker,
+    mode: SlugExecutionMode,
+    fill: {
+      symbol: string;
+      side: TradeSide;
+      fillPrice: number;
+      qty: number;
+      atr: number;
+      score: number;
+      isMaker: boolean;
+      nowMs: number;
+    }
+  ): Promise<void> {
+    const { stopLoss, tp1, tp2 } = this.engine.computeSlTpLevels(
+      fill.fillPrice,
+      fill.side,
+      fill.atr,
+      st.config
+    );
+    const oppositeSide: TradeSide = fill.side === 'BUY' ? 'SELL' : 'BUY';
+    const slAlgo = await vb.createAlgoOrder({
+      symbol: fill.symbol,
+      side: oppositeSide,
+      type: 'STOP_MARKET',
+      triggerPrice: stopLoss,
+      quantity: fill.qty,
+      reduceOnly: true,
+    });
+
+    const tradeId = `${mode.toLowerCase()}_${st.config.variantId}_${randomUUID().slice(0, 8)}`;
+    const feeRate = fill.isMaker ? 0.0002 : 0.00055;
+    const feeUsd = Number((fill.qty * fill.fillPrice * feeRate).toFixed(4));
+    const runtimeTrade = {
+      id: tradeId,
+      variant_id: st.config.variantId,
+      regime_id: st.config.regimeId,
+      symbol: fill.symbol,
+      side: fill.side,
+      status: 'OPEN' as const,
+      entry_price: fill.fillPrice,
+      exit_price: null,
+      initial_stop_loss: stopLoss,
+      stop_loss: stopLoss,
+      tp1,
+      tp2,
+      qty: fill.qty,
+      remaining_qty: fill.qty,
+      atr: fill.atr,
+      tp1_hit: 0,
+      is_breakeven: 0,
+      trailing_stop_active: 0,
+      peak_price: fill.fillPrice,
+      peak_mfe: 0,
+      worst_price: fill.fillPrice,
+      partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 0,
+      fees_usd: feeUsd,
+      exit_reason: null,
+      score: fill.score,
+      opened_at: fill.nowMs,
+      closed_at: null,
+      configEpoch: st.configEpoch,
+      tp1CloseRatio: st.config.tp1CloseRatio,
+      slAlgoId: slAlgo.algoId,
+    };
+
+    st.openTrades.set(tradeId, runtimeTrade);
+    st.dailyTradeCount += 1;
+    this.slugsRepo.insertTrade(runtimeTrade, st.config.regimeId, mode, st.configEpoch);
+  }
+
   public async onMarketTick(
     symbol: string,
     markPrice: number,
     atr: number,
     bbo: VirtualBbo,
     depth: PaperDepthSnapshot | null,
-    _snapshot: ConfluenceSnapshot | null,
+    snapshot: ConfluenceSnapshot | null,
     nowMs: number = Date.now()
   ): Promise<void> {
     const canliId = this.getCanliVariantId(this.activeRegime);
@@ -288,27 +479,22 @@ export class SlugsService {
 
       const vb = this.virtualBrokers.get(st.config.variantId);
       if (!vb) continue;
-      vb.onMarketTick(symbol, markPrice, bbo, depth, nowMs);
-      for (const trade of st.openTrades.values()) {
-        if (trade.symbol === symbol) {
-          await this.engine.manageOpenPosition(st, trade, { symbol, markPrice, atr, bbo, nowMs }, vb);
-        }
-      }
-      if (st.pendingChase?.symbol === symbol) {
-        await this.engine.stepChase(st, nowMs, bbo, vb);
-      }
+      await this.tickSlugInstance(st, vb, 'VIRTUAL', symbol, markPrice, atr, bbo, depth, snapshot, nowMs);
     }
 
     if (this.twinState) {
-      this.twinBroker.onMarketTick(symbol, markPrice, bbo, depth, nowMs);
-      for (const trade of this.twinState.openTrades.values()) {
-        if (trade.symbol === symbol) {
-          await this.engine.manageOpenPosition(this.twinState, trade, { symbol, markPrice, atr, bbo, nowMs }, this.twinBroker);
-        }
-      }
-      if (this.twinState.pendingChase?.symbol === symbol) {
-        await this.engine.stepChase(this.twinState, nowMs, bbo, this.twinBroker);
-      }
+      await this.tickSlugInstance(
+        this.twinState,
+        this.twinBroker,
+        'TWIN',
+        symbol,
+        markPrice,
+        atr,
+        bbo,
+        depth,
+        snapshot,
+        nowMs
+      );
     }
   }
 

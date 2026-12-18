@@ -36,7 +36,9 @@ import type {
   PropFirmCycleStatus,
   PropFirmDailySnapshot,
   YolRegimeId,
+  SlugExecutionMode,
 } from '@tradeos/shared';
+import { clampSlugBounds } from '@tradeos/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -155,7 +157,7 @@ export function initializeDatabase(dbPath: string): DatabaseSync {
  * Rebuilds an overgrown SQLite database in os.tmpdir() keeping all trades, propfirm cycles,
  * settings, and recent telemetry, then atomically replaces the bloated volume file.
  */
-function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
+export function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
   const tmpPath = path.join(os.tmpdir(), `tradeos_compact_${Date.now()}.db`);
   const cleanDb = new DatabaseSync(tmpPath);
   try {
@@ -168,6 +170,7 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
     ensureNextGenTelemetrySchema(cleanDb);
     ensurePropFirmSchema(cleanDb);
     ensureShadowArenaSchema(cleanDb);
+    ensureSlugsSchema(cleanDb);
     ensureRegimeSchema(cleanDb);
 
     const escaped = dbPath.replace(/'/g, "''");
@@ -187,6 +190,8 @@ function compactDatabaseViaTmp(dbPath: string, schemaSql: string): void {
       'propfirm_daily_snapshots',
       'shadow_variants',
       'shadow_trades',
+      'slugs',
+      'slug_trades',
       'regime_champions',
       'regime_shadow_snapshots',
       'regime_promotions',
@@ -417,6 +422,158 @@ export function ensureShadowArenaSchema(db: DatabaseSync): void {
   );
 }
 
+const SLUGS_SCHEMA_DDL = `
+  CREATE TABLE IF NOT EXISTS slugs (
+    id TEXT PRIMARY KEY,
+    regime_id TEXT NOT NULL DEFAULT 'YOL_3_CHOP',
+    name TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    margin_allocation_pct REAL NOT NULL DEFAULT 10.0,
+    risk_pct REAL NOT NULL DEFAULT 0.35,
+    max_daily_trades INTEGER NOT NULL DEFAULT 20,
+    config_epoch INTEGER NOT NULL DEFAULT 1,
+    edited_at INTEGER,
+    started_at INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL,
+    consecutive_losses INTEGER NOT NULL DEFAULT 0,
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    last_close_at INTEGER NOT NULL DEFAULT 0,
+    last_sl_close_by_sym_json TEXT NOT NULL DEFAULT '{}'
+  );
+
+  CREATE TABLE IF NOT EXISTS slug_trades (
+    id TEXT PRIMARY KEY,
+    variant_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    status TEXT NOT NULL,
+    entry_price REAL NOT NULL,
+    exit_price REAL,
+    initial_stop_loss REAL NOT NULL,
+    stop_loss REAL NOT NULL,
+    tp1 REAL NOT NULL,
+    tp2 REAL NOT NULL,
+    qty REAL NOT NULL,
+    remaining_qty REAL NOT NULL,
+    atr REAL NOT NULL,
+    tp1_hit INTEGER NOT NULL DEFAULT 0,
+    is_breakeven INTEGER NOT NULL DEFAULT 0,
+    trailing_stop_active INTEGER NOT NULL DEFAULT 0,
+    peak_price REAL NOT NULL,
+    peak_mfe REAL NOT NULL DEFAULT 0,
+    worst_price REAL NOT NULL,
+    partial_realized_pnl_usd REAL NOT NULL DEFAULT 0,
+    realized_pnl_usd REAL NOT NULL DEFAULT 0,
+    fees_usd REAL NOT NULL DEFAULT 0,
+    exit_reason TEXT,
+    score REAL NOT NULL DEFAULT 0,
+    pillars_json TEXT,
+    factor_telemetry_json TEXT,
+    sizing_breakdown_json TEXT,
+    regime_id TEXT NOT NULL DEFAULT 'YOL_3_CHOP',
+    execution_mode TEXT NOT NULL DEFAULT 'VIRTUAL',
+    config_epoch INTEGER NOT NULL DEFAULT 1,
+    opened_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_slug_trades_variant_epoch_closed ON slug_trades(variant_id, config_epoch, closed_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_slug_trades_mode_status ON slug_trades(execution_mode, status);
+  CREATE INDEX IF NOT EXISTS idx_slug_trades_regime_status ON slug_trades(regime_id, status);
+`;
+
+/**
+ * Idempotently creates Slugs tables and migrates legacy shadow_variants / shadow_trades rows if present.
+ */
+export function ensureSlugsSchema(db: DatabaseSync): void {
+  db.exec(SLUGS_SCHEMA_DDL);
+
+  const slugsCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM slugs').get() as { cnt: number };
+  const hasShadowVariants = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_variants'")
+    .get() as { name: string } | undefined;
+
+  if (Number(slugsCountRow.cnt) === 0 && hasShadowVariants) {
+    const legacyVariants = db.prepare('SELECT * FROM shadow_variants').all() as Array<{
+      id: string;
+      name: string;
+      config_json: string;
+      enabled: number;
+      started_at: number;
+      reset_at: number;
+      consecutive_losses: number;
+      cooldown_until: number;
+      last_close_at: number;
+      last_sl_close_by_sym_json: string;
+    }>;
+
+    const insertSlug = db.prepare(`
+      INSERT OR IGNORE INTO slugs (
+        id, regime_id, name, config_json, enabled, margin_allocation_pct, risk_pct,
+        max_daily_trades, config_epoch, edited_at, started_at, reset_at,
+        consecutive_losses, cooldown_until, last_close_at, last_sl_close_by_sym_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const v of legacyVariants) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(v.config_json) as Record<string, unknown>;
+      } catch {}
+      const accountRisk = typeof parsed.accountRiskUsd === 'number' ? parsed.accountRiskUsd : 175;
+      const bounds = clampSlugBounds({
+        marginAllocationPct: typeof parsed.marginAllocationPct === 'number' ? parsed.marginAllocationPct : 10,
+        riskPct: typeof parsed.riskPct === 'number' ? parsed.riskPct : accountRisk / 500,
+        maxDailyTrades: typeof parsed.maxDailyTrades === 'number' ? parsed.maxDailyTrades : 20,
+      });
+      const regimeId = typeof parsed.regimeId === 'string' ? parsed.regimeId : 'YOL_3_CHOP';
+      insertSlug.run(
+        v.id,
+        regimeId,
+        v.name,
+        v.config_json,
+        v.enabled,
+        bounds.marginAllocationPct,
+        bounds.riskPct,
+        bounds.maxDailyTrades,
+        v.started_at,
+        v.reset_at,
+        v.consecutive_losses,
+        v.cooldown_until,
+        v.last_close_at,
+        v.last_sl_close_by_sym_json
+      );
+    }
+  }
+
+  const slugTradesCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM slug_trades').get() as { cnt: number };
+  const hasShadowTrades = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_trades'")
+    .get() as { name: string } | undefined;
+
+  if (Number(slugTradesCountRow.cnt) === 0 && hasShadowTrades) {
+    db.exec(`
+      INSERT OR IGNORE INTO slug_trades (
+        id, variant_id, symbol, side, status, entry_price, exit_price,
+        initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+        tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
+        partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+        pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id,
+        execution_mode, config_epoch, opened_at, closed_at
+      )
+      SELECT
+        id, variant_id, symbol, side, status, entry_price, exit_price,
+        initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+        tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
+        partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+        pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id,
+        'VIRTUAL', 1, opened_at, closed_at
+      FROM shadow_trades;
+    `);
+  }
+}
+
 const REGIME_SCHEMA_DDL = `
   CREATE TABLE IF NOT EXISTS regime_champions (
     regime_id TEXT PRIMARY KEY,
@@ -469,6 +626,21 @@ export function ensureRegimeSchema(db: DatabaseSync): void {
   if (!snapCols.has('rejection_counts_json')) {
     db.exec("ALTER TABLE regime_shadow_snapshots ADD COLUMN rejection_counts_json TEXT NOT NULL DEFAULT '{}'");
   }
+  if (!snapCols.has('margin_allocation_pct')) {
+    db.exec('ALTER TABLE regime_shadow_snapshots ADD COLUMN margin_allocation_pct REAL NOT NULL DEFAULT 10.0');
+  }
+  if (!snapCols.has('risk_pct')) {
+    db.exec('ALTER TABLE regime_shadow_snapshots ADD COLUMN risk_pct REAL NOT NULL DEFAULT 0.35');
+  }
+  if (!snapCols.has('max_daily_trades')) {
+    db.exec('ALTER TABLE regime_shadow_snapshots ADD COLUMN max_daily_trades INTEGER NOT NULL DEFAULT 20');
+  }
+  if (!snapCols.has('config_epoch')) {
+    db.exec('ALTER TABLE regime_shadow_snapshots ADD COLUMN config_epoch INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!snapCols.has('edited_at')) {
+    db.exec('ALTER TABLE regime_shadow_snapshots ADD COLUMN edited_at INTEGER');
+  }
   const promoCols = new Set(
     (db.prepare('PRAGMA table_info(regime_promotions)').all() as Array<{ name: string }>).map(
       (c) => c.name
@@ -506,6 +678,15 @@ export function pruneTelemetryTables(db: DatabaseSync, nowMs: number = Date.now(
     { sql: 'DELETE FROM execution_chase_logs WHERE created_at < ?', args: [cutoff30d] },
     { sql: 'DELETE FROM audit_log WHERE created_at < ?', args: [cutoff30d] },
     { sql: "DELETE FROM shadow_trades WHERE status = 'CLOSED' AND closed_at IS NOT NULL AND closed_at < ?", args: [cutoff30d] },
+    {
+      sql: `DELETE FROM slug_trades
+            WHERE status = 'CLOSED'
+              AND closed_at IS NOT NULL
+              AND closed_at < ?
+              AND execution_mode != 'LIVE'
+              AND config_epoch >= COALESCE((SELECT config_epoch FROM slugs WHERE slugs.id = slug_trades.variant_id), 1)`,
+      args: [cutoff30d],
+    },
   ];
 
   for (const job of customDeletes) {
@@ -3061,6 +3242,302 @@ export class RegimeRepo {
     return this.db
       .prepare('SELECT * FROM regime_promotions ORDER BY promoted_at DESC, id DESC LIMIT ?')
       .all(safeLimit) as unknown as RegimePromotionRow[];
+  }
+}
+
+export interface SlugDbRow {
+  id: string;
+  regime_id: string;
+  name: string;
+  config_json: string;
+  enabled: number;
+  margin_allocation_pct: number;
+  risk_pct: number;
+  max_daily_trades: number;
+  config_epoch: number;
+  edited_at: number | null;
+  started_at: number;
+  reset_at: number;
+  consecutive_losses: number;
+  cooldown_until: number;
+  last_close_at: number;
+  last_sl_close_by_sym_json: string;
+}
+
+export interface SlugTradeDbRow extends ShadowTradeRecord {
+  execution_mode: SlugExecutionMode;
+  config_epoch: number;
+}
+
+export class SlugsRepo {
+  constructor(private db: DatabaseSync) {
+    ensureSlugsSchema(db);
+  }
+
+  public upsertSlug(row: {
+    id: string;
+    regime_id?: string;
+    name: string;
+    config_json: string;
+    enabled: number;
+    margin_allocation_pct: number;
+    risk_pct: number;
+    max_daily_trades: number;
+    config_epoch?: number;
+    edited_at?: number | null;
+    started_at: number;
+    reset_at: number;
+  }): void {
+    const bounds = clampSlugBounds({
+      marginAllocationPct: row.margin_allocation_pct,
+      riskPct: row.risk_pct,
+      maxDailyTrades: row.max_daily_trades,
+    });
+    this.db
+      .prepare(`
+        INSERT INTO slugs (
+          id, regime_id, name, config_json, enabled, margin_allocation_pct,
+          risk_pct, max_daily_trades, config_epoch, edited_at, started_at, reset_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          regime_id = excluded.regime_id,
+          name = excluded.name,
+          config_json = excluded.config_json,
+          margin_allocation_pct = excluded.margin_allocation_pct,
+          risk_pct = excluded.risk_pct,
+          max_daily_trades = excluded.max_daily_trades
+      `)
+      .run(
+        row.id,
+        row.regime_id ?? 'YOL_3_CHOP',
+        row.name,
+        row.config_json,
+        row.enabled,
+        bounds.marginAllocationPct,
+        bounds.riskPct,
+        bounds.maxDailyTrades,
+        row.config_epoch ?? 1,
+        row.edited_at ?? null,
+        row.started_at,
+        row.reset_at
+      );
+  }
+
+  public getSlug(variantId: string): SlugDbRow | null {
+    const row = this.db.prepare('SELECT * FROM slugs WHERE id = ?').get(variantId) as unknown as SlugDbRow | undefined;
+    return row ?? null;
+  }
+
+  public listSlugs(regimeId?: string): SlugDbRow[] {
+    if (regimeId) {
+      return this.db
+        .prepare('SELECT * FROM slugs WHERE regime_id = ? ORDER BY started_at ASC, id ASC')
+        .all(regimeId) as unknown as SlugDbRow[];
+    }
+    return this.db.prepare('SELECT * FROM slugs ORDER BY started_at ASC, id ASC').all() as unknown as SlugDbRow[];
+  }
+
+  public setSlugEnabled(variantId: string, enabled: boolean): boolean {
+    const res = this.db
+      .prepare('UPDATE slugs SET enabled = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, variantId) as { changes?: number | bigint };
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  public bumpSlugEpoch(
+    variantId: string,
+    patch: {
+      config_json: string;
+      margin_allocation_pct: number;
+      risk_pct: number;
+      max_daily_trades: number;
+      edited_at: number;
+    }
+  ): number {
+    const bounds = clampSlugBounds({
+      marginAllocationPct: patch.margin_allocation_pct,
+      riskPct: patch.risk_pct,
+      maxDailyTrades: patch.max_daily_trades,
+    });
+    this.db
+      .prepare(`
+        UPDATE slugs
+        SET config_json = ?,
+            margin_allocation_pct = ?,
+            risk_pct = ?,
+            max_daily_trades = ?,
+            config_epoch = config_epoch + 1,
+            edited_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        patch.config_json,
+        bounds.marginAllocationPct,
+        bounds.riskPct,
+        bounds.maxDailyTrades,
+        patch.edited_at,
+        variantId
+      );
+    const updated = this.getSlug(variantId);
+    return updated?.config_epoch ?? 1;
+  }
+
+  public insertTrade(
+    trade: ShadowTradeRecord,
+    regimeId: string = 'YOL_3_CHOP',
+    executionMode: SlugExecutionMode = 'VIRTUAL',
+    configEpoch: number = 1
+  ): void {
+    this.db
+      .prepare(`
+        INSERT INTO slug_trades (
+          id, variant_id, symbol, side, status, entry_price, exit_price,
+          initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+          tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
+          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+          pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id,
+          execution_mode, config_epoch, opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        trade.id,
+        trade.variant_id,
+        trade.symbol,
+        trade.side,
+        trade.status,
+        trade.entry_price,
+        trade.exit_price ?? null,
+        trade.initial_stop_loss,
+        trade.stop_loss,
+        trade.tp1,
+        trade.tp2,
+        trade.qty,
+        trade.remaining_qty,
+        trade.atr,
+        trade.tp1_hit ?? 0,
+        trade.is_breakeven ?? 0,
+        trade.trailing_stop_active ?? 0,
+        trade.peak_price,
+        trade.peak_mfe ?? 0,
+        trade.worst_price,
+        trade.partial_realized_pnl_usd ?? 0,
+        trade.realized_pnl_usd ?? 0,
+        trade.fees_usd ?? 0,
+        trade.exit_reason ?? null,
+        trade.score ?? 0,
+        trade.pillars_json ?? null,
+        trade.factor_telemetry_json ?? null,
+        trade.sizing_breakdown_json ?? null,
+        regimeId,
+        executionMode,
+        configEpoch,
+        trade.opened_at,
+        trade.closed_at ?? null
+      );
+  }
+
+  public upsertLiveProjectionTrade(
+    trade: ShadowTradeRecord,
+    regimeId: string,
+    configEpoch: number
+  ): void {
+    this.db
+      .prepare(`
+        INSERT INTO slug_trades (
+          id, variant_id, symbol, side, status, entry_price, exit_price,
+          initial_stop_loss, stop_loss, tp1, tp2, qty, remaining_qty, atr,
+          tp1_hit, is_breakeven, trailing_stop_active, peak_price, peak_mfe, worst_price,
+          partial_realized_pnl_usd, realized_pnl_usd, fees_usd, exit_reason, score,
+          pillars_json, factor_telemetry_json, sizing_breakdown_json, regime_id,
+          execution_mode, config_epoch, opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE', ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          exit_price = excluded.exit_price,
+          stop_loss = excluded.stop_loss,
+          remaining_qty = excluded.remaining_qty,
+          tp1_hit = excluded.tp1_hit,
+          is_breakeven = excluded.is_breakeven,
+          peak_price = excluded.peak_price,
+          peak_mfe = excluded.peak_mfe,
+          worst_price = excluded.worst_price,
+          partial_realized_pnl_usd = excluded.partial_realized_pnl_usd,
+          realized_pnl_usd = excluded.realized_pnl_usd,
+          fees_usd = excluded.fees_usd,
+          exit_reason = excluded.exit_reason,
+          closed_at = excluded.closed_at
+      `)
+      .run(
+        trade.id,
+        trade.variant_id,
+        trade.symbol,
+        trade.side,
+        trade.status,
+        trade.entry_price,
+        trade.exit_price ?? null,
+        trade.initial_stop_loss,
+        trade.stop_loss,
+        trade.tp1,
+        trade.tp2,
+        trade.qty,
+        trade.remaining_qty,
+        trade.atr,
+        trade.tp1_hit ?? 0,
+        trade.is_breakeven ?? 0,
+        trade.trailing_stop_active ?? 0,
+        trade.peak_price,
+        trade.peak_mfe ?? 0,
+        trade.worst_price,
+        trade.partial_realized_pnl_usd ?? 0,
+        trade.realized_pnl_usd ?? 0,
+        trade.fees_usd ?? 0,
+        trade.exit_reason ?? null,
+        trade.score ?? 0,
+        trade.pillars_json ?? null,
+        trade.factor_telemetry_json ?? null,
+        trade.sizing_breakdown_json ?? null,
+        regimeId,
+        configEpoch,
+        trade.opened_at,
+        trade.closed_at ?? null
+      );
+  }
+
+  public listTrades(filters?: {
+    variantId?: string;
+    executionMode?: SlugExecutionMode;
+    configEpoch?: number;
+    regimeId?: string;
+    status?: 'OPEN' | 'PARTIALLY_CLOSED' | 'CLOSED';
+    limit?: number;
+  }): SlugTradeDbRow[] {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filters?.variantId) {
+      clauses.push('variant_id = ?');
+      args.push(filters.variantId);
+    }
+    if (filters?.executionMode) {
+      clauses.push('execution_mode = ?');
+      args.push(filters.executionMode);
+    }
+    if (filters?.configEpoch !== undefined) {
+      clauses.push('config_epoch = ?');
+      args.push(filters.configEpoch);
+    }
+    if (filters?.regimeId) {
+      clauses.push('regime_id = ?');
+      args.push(filters.regimeId);
+    }
+    if (filters?.status) {
+      clauses.push('status = ?');
+      args.push(filters.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(2000, filters?.limit ?? 500));
+    return this.db
+      .prepare(`SELECT * FROM slug_trades ${where} ORDER BY opened_at DESC LIMIT ?`)
+      .all(...args, limit) as unknown as SlugTradeDbRow[];
   }
 }
 

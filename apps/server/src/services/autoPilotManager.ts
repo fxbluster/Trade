@@ -156,7 +156,7 @@ export class AutoPilotManager {
     oppositeExitEnabled: true,
     circuitBreakerConsecutiveLosses: 2,
     circuitBreakerCooldownMs: 60 * 60 * 1000, // 60 minutes
-    maxDailyTrades: 20, // Bounded 10..30
+    maxDailyTrades: 8, // Default 8 until synced by active CANLI Slug (10..30)
     dailyDrawdownLimitPct: 2.0, // Default 2.0%
   };
   private deferredConfigUpdate: Partial<AutoPilotConfig> | null = null;
@@ -417,7 +417,7 @@ export class AutoPilotManager {
       this.config.riskPct = Math.min(0.5, Math.max(0.25, partial.riskPct));
     }
     if (partial.leverage !== undefined) {
-      this.config.leverage = slugsEnabled ? 10 : Math.max(1, Math.min(10, partial.leverage));
+      this.config.leverage = Math.max(1, Math.min(10, partial.leverage));
     }
     if (partial.oppositeExitEnabled !== undefined) {
       this.config.oppositeExitEnabled = partial.oppositeExitEnabled;

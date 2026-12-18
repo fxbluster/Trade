@@ -485,9 +485,14 @@ export const apiClient = {
     return request<SlugsLeaderboardResponse>(`/api/slugs/leaderboard${query}`);
   },
 
-  async getSlugsTrades(variantId?: string, limit: number = 50): Promise<{ trades: ShadowTradeRecord[] }> {
+  async getSlugsTrades(
+    variantId?: string,
+    limit: number = 50,
+    executionMode?: 'LIVE' | 'VIRTUAL' | 'TWIN'
+  ): Promise<{ trades: ShadowTradeRecord[] }> {
     const params = new URLSearchParams();
     if (variantId) params.set('variantId', variantId);
+    if (executionMode) params.set('executionMode', executionMode);
     params.set('limit', String(limit));
     return request<{ trades: ShadowTradeRecord[] }>(`/api/slugs/trades?${params.toString()}`);
   },

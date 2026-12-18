@@ -1976,6 +1976,7 @@ export class AutoPilotManager {
 
         const persistedTrade = this.tradesRepo.getById(tradeId) ?? tradeRecord;
         void this.alertNotifier?.notifyTradeOpened(persistedTrade);
+        this.liveTradeProjectionCb?.(persistedTrade);
 
         const postFillSizingTelemetry = this.buildSizingTelemetry(
           this.adaptiveSizingEngine ? this.latestSizingBreakdown : null,

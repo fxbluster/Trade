@@ -84,7 +84,7 @@ import { MarketRecorderService } from './services/marketRecorderService.js';
 import { ShadowArenaService } from './services/shadowArenaService.js';
 import { SlugsService } from './services/slugsService.js';
 import { ParityRadarService } from './services/parityRadarService.js';
-import { RegimeChampionManager } from './services/regimeChampionService.js';
+import { RegimeChampionManager, mapSlugConfigToAutoPilot } from './services/regimeChampionService.js';
 import { PnlService } from './services/pnlService.js';
 import { WsHub } from './api/wsHub.js';
 import { registerRoutes } from './api/routes.js';
@@ -775,6 +775,16 @@ export async function bootstrapServer(): Promise<{
     onStatusChange: (status) => wsHub?.broadcastRegimeStatus(status),
   });
   regimeChampionManagerRef = regimeChampionManager;
+  const bootYol = regimeChampionManager.getStatus().activeYol;
+  const bootChampId =
+    regimeChampionManager.getStatus().regimes.find((r) => r.regimeId === bootYol)?.championVariantId ??
+    slugsService.getCanliVariantId(bootYol);
+  slugsService.setActiveRegime(bootYol);
+  slugsService.setCanliVariantId(bootYol, bootChampId);
+  const bootSlugCfg = slugsService.getSlugConfig(bootChampId);
+  if (bootSlugCfg && process.env.SLUGS_ENGINE_ENABLED !== 'false') {
+    autoPilotManager.updateConfig(mapSlugConfigToAutoPilot(bootSlugCfg));
+  }
 
   const regimePromoTimer = setInterval(() => {
     try {
@@ -984,6 +994,16 @@ export async function bootstrapServer(): Promise<{
     }
 
     const atr = evalRes.atr;
+    const bboSnap = (ctx as any).orderFlow?.getBestBidAsk?.();
+    void slugsService.onMarketTick(
+      sym,
+      event.markPrice,
+      atr ?? 0,
+      bboSnap ?? { bestBid: event.markPrice, bestAsk: event.markPrice },
+      (ctx as any).orderFlow?.getDepthSnapshot?.(sym) ?? null,
+      confluenceSnapshot ?? null,
+      nowMs
+    );
     if (nowMs - lastTelemetryPruneAt >= 6 * 3600_000) {
       lastTelemetryPruneAt = nowMs;
       try { pruneTelemetryTables(db, lastTelemetryPruneAt); } catch {}

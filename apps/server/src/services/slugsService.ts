@@ -358,6 +358,17 @@ export class SlugsService {
       const pf = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 999 : 0;
       const shrinkagePf = computeShrinkagePf(grossProfit, grossLoss, accountSize, st.config.riskPct);
 
+      const openRows = isLive
+        ? this.slugsRepo.listTrades({
+            variantId: st.config.variantId,
+            executionMode: 'LIVE',
+            configEpoch: st.configEpoch,
+            status: 'OPEN',
+            limit: 20,
+          })
+        : [];
+      const openCount = isLive ? openRows.length : st.openTrades.size;
+
       out.push({
         variantId: st.config.variantId,
         name: st.config.name,
@@ -377,7 +388,7 @@ export class SlugsService {
         shrinkagePf,
         maxDrawdownUsd: Number(maxDd.toFixed(2)),
         netPnlUsd: Number(netPnlUsd.toFixed(2)),
-        openCount: st.openTrades.size,
+        openCount,
         unrealizedPnlUsd: 0,
         editedAt: st.config.editedAt,
       });

@@ -162,6 +162,37 @@ export const ShadowArenaPanel: React.FC = () => {
         apiClient.getSlugsLeaderboard(viewedRegimeId).catch(() => null),
       ]);
       setSlugsMeta(slg);
+      if (slg && lb) {
+        const canliSlug = slg.slugs.find((s) => s.isLive || s.variantId === slg.canliVariantId);
+        if (canliSlug) {
+          lb.variants = lb.variants.map((v) =>
+            v.variantId === canliSlug.variantId
+              ? {
+                  ...v,
+                  trades: canliSlug.trades,
+                  wins: canliSlug.wins,
+                  losses: canliSlug.losses,
+                  winRate: canliSlug.winRate,
+                  profitFactor: canliSlug.profitFactor,
+                  maxDrawdownUsd: canliSlug.maxDrawdownUsd,
+                  netPnlUsd: canliSlug.netPnlUsd,
+                  openCount: canliSlug.openCount,
+                }
+              : v
+          );
+        }
+        if ((selectedVariantId || slg.canliVariantId) === slg.canliVariantId) {
+          const liveTr = await apiClient
+            .getSlugsTrades(slg.canliVariantId, 100, 'LIVE')
+            .catch(() => null);
+          if (liveTr && liveTr.trades.length > 0) {
+            setTrades(liveTr.trades);
+            setLeaderboard(lb);
+            setBlockEvents(blk.events || []);
+            return;
+          }
+        }
+      }
       setLeaderboard(lb);
       setTrades(tr.trades);
       setBlockEvents(blk.events || []);

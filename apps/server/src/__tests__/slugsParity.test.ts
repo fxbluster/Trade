@@ -18,6 +18,7 @@ import { PostOnlyRejectedError } from '../exchange/broker.js';
 import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
 import { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
 import { PROPFIRM_PRESETS } from '@tradeos/shared';
+import { SlugExecutionEngine, createInitialSlugRuntimeState } from '../services/slugExecutionEngine.js';
 
 describe('SlugConfig bounds', () => {
   it('clamps marginAllocationPct (5..15), riskPct (0.25..0.50), maxDailyTrades (10..30), leverage=10', () => {
@@ -331,5 +332,129 @@ describe('Per-Slug Confluence & PropFirmRiskGuard scaling', () => {
     expect(res.qty).toBe(5);
     expect(res.clampedByRisk).toBe(true);
     db.close();
+  });
+});
+
+describe('SlugExecutionEngine shared brain', () => {
+  it('enforces min(margin*10, riskPct/slDistPct) and 20% wallet reserve', () => {
+    const engine = new SlugExecutionEngine();
+    const sizing = engine.computeSizing({
+      sizingBasisUsd: 5000,
+      availableBalanceUsd: 4800,
+      marginAllocationPct: 10, // $500 margin -> $5,000 notional
+      riskPct: 0.35, // $17.50 risk
+      leverage: 10,
+      refPrice: 100,
+      stopLossPrice: 99, // 1% SL -> $1,750 risk-capped notional (< $5,000)
+    });
+    expect(sizing.notionalUsd).toBeCloseTo(1750, 2);
+    expect(sizing.qty).toBeCloseTo(17.5, 4);
+
+    // Low available balance below 20% reserve ($1,000) -> blocked (qty=0)
+    const blocked = engine.computeSizing({
+      sizingBasisUsd: 5000,
+      availableBalanceUsd: 900,
+      marginAllocationPct: 10,
+      riskPct: 0.35,
+      leverage: 10,
+      refPrice: 100,
+      stopLossPrice: 99,
+    });
+    expect(blocked.qty).toBe(0);
+    expect(blocked.blockedReason).toBe('AIRBAG_RESERVE');
+  });
+
+  it('honors tp1CloseRatio and tracks consecutive losses via net PnL (realized - fees < 0)', async () => {
+    let clock = 10_000;
+    const engine = new SlugExecutionEngine();
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+    vb.onMarketTick('SOLUSDT', 100, { bestBid: 99.9, bestAsk: 100.1 }, null, clock);
+
+    const state = createInitialSlugRuntimeState({
+      variantId: 'slug_3_1',
+      regimeId: 'YOL_3_CHOP',
+      configEpoch: 1,
+      marginAllocationPct: 10,
+      riskPct: 0.5,
+      maxDailyTrades: 20,
+      tp1CloseRatio: 0.4,
+      nowMs: clock,
+    });
+
+    await vb.openOrder({
+      symbol: 'SOLUSDT',
+      side: 'BUY',
+      orderType: 'MARKET',
+      marginUsd: 100,
+      leverage: 10,
+      quantity: 10,
+    });
+    state.openTrades.set('t1', {
+      id: 't1',
+      variant_id: 'slug_3_1',
+      symbol: 'SOLUSDT',
+      side: 'BUY',
+      status: 'OPEN',
+      entry_price: 100,
+      exit_price: null,
+      initial_stop_loss: 98,
+      stop_loss: 98,
+      tp1: 102,
+      tp2: 105,
+      qty: 10,
+      remaining_qty: 10,
+      atr: 1,
+      tp1_hit: 0,
+      is_breakeven: 0,
+      trailing_stop_active: 0,
+      peak_price: 100,
+      peak_mfe: 0,
+      worst_price: 100,
+      partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 0,
+      fees_usd: 1.0,
+      exit_reason: null,
+      score: 75,
+      opened_at: clock,
+      closed_at: null,
+      configEpoch: 1,
+    });
+
+    clock += 1000;
+    vb.onMarketTick('SOLUSDT', 102.5, { bestBid: 102.4, bestAsk: 102.6 }, null, clock);
+    await engine.manageOpenPosition(state, state.openTrades.get('t1')!, { symbol: 'SOLUSDT', markPrice: 102.5, atr: 1, nowMs: clock }, vb);
+
+    const t1 = state.openTrades.get('t1')!;
+    expect(t1.tp1_hit).toBe(1);
+    expect(t1.remaining_qty).toBeCloseTo(6, 4); // 40% closed, 60% remaining
+
+    // Net PnL loss tracking: gross +$0.20 minus $0.50 fees = -$0.30 -> consecutiveLosses increments
+    engine.recordClosedTradeOutcome(state, 0.2, 0.5, clock);
+    expect(state.consecutiveLosses).toBe(1);
+  });
+
+  it('resets dailyTradeCount at 00:00 UTC and counts draining v1 positions against concurrency', () => {
+    const engine = new SlugExecutionEngine();
+    const day1 = Date.UTC(2026, 11, 18, 23, 50, 0);
+    const day2 = Date.UTC(2026, 11, 19, 0, 5, 0);
+    const state = createInitialSlugRuntimeState({
+      variantId: 'slug_3_2',
+      regimeId: 'YOL_3_CHOP',
+      configEpoch: 1,
+      marginAllocationPct: 10,
+      riskPct: 0.35,
+      maxDailyTrades: 10,
+      nowMs: day1,
+    });
+    state.dailyTradeCount = 10;
+    expect(engine.canOpenForDailyLimit(state, day1)).toBe(false);
+    expect(engine.canOpenForDailyLimit(state, day2)).toBe(true);
+    expect(state.dailyTradeCount).toBe(0);
+
+    // Bump epoch v1 -> v2 while 1 open trade exists -> counts toward concurrency
+    state.openTrades.set('t_v1', { id: 't_v1', symbol: 'BTCUSDT', configEpoch: 1 } as any);
+    engine.bumpRuntimeEpoch(state, { configEpoch: 2, marginAllocationPct: 12, riskPct: 0.4, maxDailyTrades: 15 }, day2);
+    expect(state.configEpoch).toBe(2);
+    expect(engine.getActivePositionCount(state)).toBe(1);
   });
 });

@@ -960,14 +960,16 @@ export class AutoPilotManager {
     // - 300s per-symbol lockout after STOP_LOSS / WATCHDOG_STOP_LOSS (prevents 2.3s whipsaw flips)
     // - 180s normal re-entry lockout (global when 0 open, per-symbol when other positions are open)
     const nowMs = Date.now();
+    const slLockoutMs = (this.config as { slLockoutMs?: number }).slLockoutMs ?? 300_000;
     try {
       const recentClosed = this.tradesRepo.listClosed(this.broker.mode, 1, 0, sym)[0];
       if (
+        slLockoutMs > 0 &&
         recentClosed &&
         recentClosed.closed_at &&
         (recentClosed.exit_reason === 'STOP_LOSS' ||
           recentClosed.exit_reason === 'WATCHDOG_STOP_LOSS') &&
-        nowMs - recentClosed.closed_at < 300_000
+        nowMs - recentClosed.closed_at < slLockoutMs
       ) {
         this.tryRecordGateBlock(sym, markPrice, 'SL_LOCKOUT');
         return;
@@ -975,16 +977,19 @@ export class AutoPilotManager {
     } catch {
       // Tolerate if repo query unavailable in minimal mocks
     }
-    if (activeTrades.length === 0) {
-      if (nowMs - this.lastExitTime < 180_000) {
-        this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
-        return;
-      }
-    } else {
-      const symLastExit = this.lastExitTimeBySymbol.get(sym) ?? 0;
-      if (nowMs - symLastExit < 180_000) {
-        this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
-        return;
+    const reentryMs = (this.config as { reentryCooldownMs?: number }).reentryCooldownMs ?? 180_000;
+    if (reentryMs > 0) {
+      if (activeTrades.length === 0) {
+        if (nowMs - this.lastExitTime < reentryMs) {
+          this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
+          return;
+        }
+      } else {
+        const symLastExit = this.lastExitTimeBySymbol.get(sym) ?? 0;
+        if (nowMs - symLastExit < reentryMs) {
+          this.tryRecordGateBlock(sym, markPrice, 'REENTRY_LOCKOUT');
+          return;
+        }
       }
     }
 
@@ -2382,9 +2387,11 @@ export class AutoPilotManager {
       trade.trailing_stop_active = trailingActive ? 1 : 0;
     }
 
-    // Giveback Trigger: Pullback >= 35% MFE once activated above 2.5x ATR / 0.60% floor
-    if (trailingActive && peakMfe >= minTrailActivationMfe) {
-      const givebackThreshold = 0.35 * peakMfe;
+    // Giveback Trigger: Pullback >= givebackPct (default 35%) MFE once activated above 2.5x ATR / 1.10% floor
+    const givebackEnabled = (this.config as { trailingGivebackEnabled?: boolean }).trailingGivebackEnabled !== false;
+    const givebackPct = (this.config as { trailingGivebackPct?: number }).trailingGivebackPct ?? 0.35;
+    if (givebackEnabled && trailingActive && peakMfe >= minTrailActivationMfe) {
+      const givebackThreshold = givebackPct * peakMfe;
       const isGivebackTriggered =
         trade.side === 'BUY'
           ? markPrice <= peakPrice - givebackThreshold

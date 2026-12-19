@@ -91,6 +91,11 @@ export function mapShadowConfigToAutoPilot(
     pillarWeights: config.pillarWeights ? { ...config.pillarWeights } : undefined,
     staleRecoveryEnabled: config.staleRecoveryEnabled,
     staleRecoveryBePct: config.staleRecoveryBePct,
+    reentryCooldownMs: config.reentryCooldownMs,
+    slLockoutMs: config.slLockoutMs,
+    oppositeExitEnabled: config.oppositeExitEnabled,
+    trailingGivebackEnabled: config.trailingGivebackEnabled,
+    trailingGivebackPct: config.trailingGivebackPct,
   };
 
   return mapped;
@@ -130,6 +135,11 @@ export function mapSlugConfigToAutoPilot(config: SlugConfig): Partial<AutoPilotC
     pillarWeights: config.pillarWeights ? { ...config.pillarWeights } : undefined,
     staleRecoveryEnabled: config.staleRecoveryEnabled,
     staleRecoveryBePct: config.staleRecoveryBePct,
+    reentryCooldownMs: config.reentryCooldownMs,
+    slLockoutMs: config.slLockoutMs,
+    oppositeExitEnabled: config.oppositeExitEnabled,
+    trailingGivebackEnabled: config.trailingGivebackEnabled,
+    trailingGivebackPct: config.trailingGivebackPct,
   };
 }
 

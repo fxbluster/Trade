@@ -49,6 +49,8 @@ export interface SlugRuntimeState {
   consecutiveLosses: number;
   cooldownUntil: number;
   lastCloseAt: number;
+  lastCloseAtBySymbol?: Map<string, number>;
+  lastSlAtBySymbol?: Map<string, number>;
 }
 
 export interface SlugSizingParams {
@@ -122,6 +124,11 @@ export function createInitialSlugRuntimeState(opts: {
       tp2AtrMult: opts.tp2AtrMult ?? 5.5,
       tp1CloseRatio: opts.tp1CloseRatio ?? 0.5,
       pillarWeights: { LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 },
+      reentryCooldownMs: 180_000,
+      slLockoutMs: 300_000,
+      oppositeExitEnabled: true,
+      trailingGivebackEnabled: true,
+      trailingGivebackPct: 0.35,
       configEpoch: opts.configEpoch ?? 1,
       editedAt: null,
     },
@@ -133,6 +140,8 @@ export function createInitialSlugRuntimeState(opts: {
     consecutiveLosses: 0,
     cooldownUntil: 0,
     lastCloseAt: 0,
+    lastCloseAtBySymbol: new Map(),
+    lastSlAtBySymbol: new Map(),
   };
 }
 
@@ -306,11 +315,41 @@ export class SlugExecutionEngine {
         : baseThreshold;
 
     const symUpper = snapshot.symbol.toUpperCase();
+    const slLockoutMs = state.config.slLockoutMs ?? 300_000;
+    const lastSlAt = state.lastSlAtBySymbol?.get(symUpper) ?? 0;
+    if (slLockoutMs > 0 && lastSlAt > 0 && nowMs - lastSlAt < slLockoutMs) {
+      return false;
+    }
+
+    const reentryMs = state.config.reentryCooldownMs ?? 180_000;
+    if (reentryMs > 0) {
+      if (activeCount === 0) {
+        if (state.lastCloseAt > 0 && nowMs - state.lastCloseAt < reentryMs) return false;
+      } else {
+        const symLastClose = state.lastCloseAtBySymbol?.get(symUpper) ?? 0;
+        if (symLastClose > 0 && nowMs - symLastClose < reentryMs) return false;
+      }
+    }
+
     if (state.config.allowedSymbols && state.config.allowedSymbols.length > 0) {
       if (!state.config.allowedSymbols.includes(symUpper)) return false;
     }
 
-    const score = snapshot.compositeScore ?? 0;
+    let score = snapshot.compositeScore ?? 0;
+    if (state.config.pillarWeights && snapshot.pillars?.length > 0) {
+      let wSum = 0;
+      let totalW = 0;
+      for (const p of snapshot.pillars) {
+        const w = state.config.pillarWeights[p.id] ?? 0;
+        if (w > 0) {
+          wSum += p.score * w;
+          totalW += w;
+        }
+      }
+      if (totalW > 0) {
+        score = Number((wSum / totalW).toFixed(1));
+      }
+    }
     const symMinScore = state.config.symbolMinScores?.[symUpper];
     if (symMinScore !== undefined && score < symMinScore) {
       return false;
@@ -329,7 +368,11 @@ export class SlugExecutionEngine {
       }
     }
 
-    return evaluateSlugConsensus(snapshot, threshold, state.config.minDirectionalVotes ?? 0);
+    const effectiveSnap =
+      score !== (snapshot.compositeScore ?? 0)
+        ? { ...snapshot, compositeScore: score }
+        : snapshot;
+    return evaluateSlugConsensus(effectiveSnap, threshold, state.config.minDirectionalVotes ?? 0);
   }
 
   /**
@@ -396,6 +439,13 @@ export class SlugExecutionEngine {
     trade.exit_reason = exitReason;
     trade.closed_at = nowMs;
     state.openTrades.delete(trade.id);
+    const symUpper = trade.symbol.toUpperCase();
+    if (!state.lastCloseAtBySymbol) state.lastCloseAtBySymbol = new Map();
+    state.lastCloseAtBySymbol.set(symUpper, nowMs);
+    if (exitReason === 'STOP_LOSS' || exitReason === 'WATCHDOG_STOP_LOSS') {
+      if (!state.lastSlAtBySymbol) state.lastSlAtBySymbol = new Map();
+      state.lastSlAtBySymbol.set(symUpper, nowMs);
+    }
     this.recordClosedTradeOutcome(state, trade.realized_pnl_usd, trade.fees_usd, nowMs);
     return { closed: true, exitReason, realizedPnlUsd: trade.realized_pnl_usd };
   }
@@ -482,13 +532,15 @@ export class SlugExecutionEngine {
       return this.closeManagedTrade(state, trade, trade.tp2, 'TP2', tick.nowMs, broker);
     }
 
-    // 5. Giveback-Half Trailing Exit (35% pullback from peak once MFE >= max(2.5x ATR, 1.10%))
+    // 5. Giveback-Half Trailing Exit (default 35% pullback from peak once MFE >= max(2.5x ATR, 1.10%))
+    const givebackEnabled = state.config.trailingGivebackEnabled !== false;
+    const givebackPct = state.config.trailingGivebackPct ?? 0.35;
     const minTrailActivationMfe = Math.max(2.5 * atr, trade.entry_price * 0.011);
-    if (trade.trailing_stop_active !== 1 && trade.peak_mfe >= minTrailActivationMfe) {
+    if (givebackEnabled && trade.trailing_stop_active !== 1 && trade.peak_mfe >= minTrailActivationMfe) {
       trade.trailing_stop_active = 1;
     }
-    if (trade.trailing_stop_active === 1 && trade.peak_mfe >= minTrailActivationMfe) {
-      const givebackThreshold = 0.35 * trade.peak_mfe;
+    if (givebackEnabled && trade.trailing_stop_active === 1 && trade.peak_mfe >= minTrailActivationMfe) {
+      const givebackThreshold = givebackPct * trade.peak_mfe;
       const isGivebackTriggered = isLong
         ? markPrice <= trade.peak_price - givebackThreshold
         : markPrice >= trade.peak_price + givebackThreshold;
@@ -529,7 +581,9 @@ export class SlugExecutionEngine {
 
     // 7. Opposite-Confluence Reversal (480s hold guard, >= 78 opposite score for 60s, 0.15% deadband)
     const tradeAgeMs = tick.nowMs - (trade.opened_at ?? tick.nowMs);
-    if (tick.oppositeExitEnabled !== false && tick.snapshot && tradeAgeMs >= 480_000) {
+    const oppositeEnabled =
+      tick.oppositeExitEnabled ?? state.config.oppositeExitEnabled ?? true;
+    if (oppositeEnabled && tick.snapshot && tradeAgeMs >= 480_000) {
       const snap = tick.snapshot;
       const oppositeBias = isLong ? 'BEARISH' : 'BULLISH';
       const isOpposite =

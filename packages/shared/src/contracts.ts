@@ -139,6 +139,10 @@ export interface AutoPilotConfig {
   pillarWeights?: Partial<Record<ConfluencePillarId, number>>;
   staleRecoveryEnabled?: boolean;
   staleRecoveryBePct?: number;
+  reentryCooldownMs?: number;
+  slLockoutMs?: number;
+  trailingGivebackEnabled?: boolean;
+  trailingGivebackPct?: number;
 }
 
 export interface WebhookAlertPayload {

@@ -151,6 +151,11 @@ export interface ShadowVariantConfig {
   stopLossSlippageBps?: number;
   useSymbolRules?: boolean;
   fundingEnabled?: boolean;
+  reentryCooldownMs?: number;
+  slLockoutMs?: number;
+  oppositeExitEnabled?: boolean;
+  trailingGivebackEnabled?: boolean;
+  trailingGivebackPct?: number;
 }
 
 export interface ShadowTradeRecord {
@@ -311,6 +316,11 @@ export interface SlugConfig {
   maxConcurrentPositions?: number;
   requireProtectedForSlot2?: boolean;
   slot2MinScore?: number;
+  reentryCooldownMs?: number;
+  slLockoutMs?: number;
+  oppositeExitEnabled?: boolean;
+  trailingGivebackEnabled?: boolean;
+  trailingGivebackPct?: number;
   feeBps?: number;
   takerFeeBps?: number;
   stopLossSlippageBps?: number;

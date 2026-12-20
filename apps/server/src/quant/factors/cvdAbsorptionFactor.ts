@@ -194,6 +194,28 @@ export class CvdAbsorptionFactor implements IAlphaFactor {
     this.lastPrice = candle.close;
   }
 
+  exportState(): { deltaHistory: number[]; lastPrice: number } {
+    return {
+      deltaHistory: this.deltaHistory.filter((n) => Number.isFinite(n)).slice(-HISTORY_WINDOW),
+      lastPrice: Number.isFinite(this.lastPrice) && this.lastPrice > 0 ? this.lastPrice : 0,
+    };
+  }
+
+  restoreState(state: unknown): void {
+    if (!state || typeof state !== 'object') return;
+    const s = state as { deltaHistory?: unknown; lastPrice?: unknown };
+    if (Array.isArray(s.deltaHistory)) {
+      this.deltaHistory = s.deltaHistory
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        .slice(-HISTORY_WINDOW);
+    }
+    if (typeof s.lastPrice === 'number' && Number.isFinite(s.lastPrice) && s.lastPrice > 0) {
+      this.lastPrice = s.lastPrice;
+    } else {
+      this.lastPrice = 0;
+    }
+  }
+
   async teardown(): Promise<void> {
     this.deltaHistory = [];
   }

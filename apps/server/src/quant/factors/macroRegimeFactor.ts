@@ -183,6 +183,41 @@ export class MacroRegimeFactor implements IAlphaFactor {
     }
   }
 
+  exportState(): {
+    yzRingBuffer: number[];
+    yzHead: number;
+    volatilityRegime: 'LOW_VOL_RANGE' | 'HIGH_VOL_TREND';
+  } {
+    const yzRingBuffer = this.yzRingBuffer.filter((n) => Number.isFinite(n)).slice(-168);
+    const yzHead =
+      yzRingBuffer.length > 0
+        ? Math.max(0, Math.min(this.yzHead, yzRingBuffer.length - 1))
+        : 0;
+    return {
+      yzRingBuffer,
+      yzHead,
+      volatilityRegime: this.volatilityRegime,
+    };
+  }
+
+  restoreState(state: unknown): void {
+    if (!state || typeof state !== 'object') return;
+    const s = state as { yzRingBuffer?: unknown; yzHead?: unknown; volatilityRegime?: unknown };
+    if (Array.isArray(s.yzRingBuffer)) {
+      this.yzRingBuffer = s.yzRingBuffer
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        .slice(-168);
+    }
+    if (typeof s.yzHead === 'number' && Number.isFinite(s.yzHead) && this.yzRingBuffer.length > 0) {
+      this.yzHead = Math.max(0, Math.min(Math.floor(s.yzHead), this.yzRingBuffer.length - 1));
+    } else {
+      this.yzHead = 0;
+    }
+    if (s.volatilityRegime === 'LOW_VOL_RANGE' || s.volatilityRegime === 'HIGH_VOL_TREND') {
+      this.volatilityRegime = s.volatilityRegime;
+    }
+  }
+
   async teardown(): Promise<void> {
     this.candles = [];
     this.yzRingBuffer = [];

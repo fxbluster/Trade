@@ -5,6 +5,9 @@ import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MarketRecorderService, type RecordedMarketSliceLine } from '../marketRecorderService.js';
 import { loadRecorded1sArchive } from '../../quant/robustness/recorder1sReplay.js';
+import { AlphaRegistry } from '../../quant/alphaRegistry.js';
+import { CvdAbsorptionFactor } from '../../quant/factors/cvdAbsorptionFactor.js';
+import { MacroRegimeFactor } from '../../quant/factors/macroRegimeFactor.js';
 
 const tempDirs: string[] = [];
 
@@ -134,5 +137,108 @@ describe('MarketRecorderService', () => {
     expect(archive.slices[0]!.eb).toBe(true);
     expect(archive.slices[0]!.sent).toBe(74);
     expect(archive.slices[0]!.sb).toBe('B');
+  });
+});
+
+describe('AlphaRegistry & factor passive checkpointing', () => {
+  it('round-trips windowStates, calibratedWeights, empiricalMetrics, and factor rolling buffers without serializing MacroRegimeFactor.candles', () => {
+    const reg1 = new AlphaRegistry();
+    const cvd1 = new CvdAbsorptionFactor();
+    const macro1 = new MacroRegimeFactor();
+    reg1.registerFactor(cvd1);
+    reg1.registerFactor(macro1);
+
+    // Populate factor buffers via warmup + synthetic state
+    const candles = Array.from({ length: 30 }, (_, i) => ({
+      time: 1700000000 + i * 3600,
+      open: 100 + i * 0.1,
+      high: 101 + i * 0.1,
+      low: 99 + i * 0.1,
+      close: 100.5 + i * 0.1,
+      volume: 1000 + i * 10,
+    }));
+    cvd1.warmup(candles);
+    macro1.warmup(candles);
+    macro1.computeFactor({
+      symbol: 'SOLUSDT',
+      currentPrice: 103.5,
+      candles,
+      timestamp: 1700000000,
+    } as any);
+
+    reg1.setCalibratedWeight('CVD_ABSORPTION', 0.31);
+    reg1.setEmpiricalMetrics({
+      CVD_ABSORPTION: { informationCoefficient: 0.18, informationRatio: 1.4, sampleSize: 25 },
+    });
+    const exp1 = (reg1 as any).exportState();
+
+    expect(exp1.calibratedWeights.CVD_ABSORPTION).toBe(0.31);
+    expect(exp1.empiricalMetrics.CVD_ABSORPTION.sampleSize).toBe(25);
+    expect(exp1.factorStates.CVD_ABSORPTION.deltaHistory.length).toBe(30);
+    expect(exp1.factorStates.MACRO_REGIME).toBeDefined();
+    expect('candles' in exp1.factorStates.MACRO_REGIME).toBe(false);
+
+    const reg2 = new AlphaRegistry();
+    const cvd2 = new CvdAbsorptionFactor();
+    const macro2 = new MacroRegimeFactor();
+    reg2.registerFactor(cvd2);
+    reg2.registerFactor(macro2);
+    (reg2 as any).restoreState(exp1);
+
+    const exp2 = (reg2 as any).exportState();
+    expect(exp2).toEqual(exp1);
+  });
+
+  it('sanitizes corrupted, NaN/Infinity, oversized, and unknown-factor restoreState payloads', () => {
+    const reg = new AlphaRegistry();
+    const cvd = new CvdAbsorptionFactor();
+    const macro = new MacroRegimeFactor();
+    reg.registerFactor(cvd);
+    reg.registerFactor(macro);
+
+    const badPayload = {
+      windowStates: {
+        CVD_ABSORPTION: [...Array.from({ length: 75 }, (_, i) => i * 0.01), NaN, Infinity],
+        UNKNOWN_FACTOR: [0.5, 0.6],
+      },
+      calibratedWeights: {
+        UNKNOWN_FACTOR: 0.9,
+        CVD_ABSORPTION: 0.001,
+      },
+      empiricalMetrics: {
+        UNKNOWN_FACTOR: { informationCoefficient: 0.5, sampleSize: 10 },
+        CVD_ABSORPTION: { informationCoefficient: NaN, informationRatio: 1.2, sampleSize: 12 },
+      },
+      factorStates: {
+        UNKNOWN_FACTOR: { foo: 'bar' },
+        CVD_ABSORPTION: {
+          deltaHistory: [...Array.from({ length: 80 }, (_, i) => i), NaN, -Infinity],
+          lastPrice: -5,
+        },
+        MACRO_REGIME: {
+          yzRingBuffer: [...Array.from({ length: 200 }, (_, i) => i * 0.001), NaN],
+          yzHead: 999,
+          volatilityRegime: 'INVALID_MODE',
+        },
+      },
+    };
+
+    (reg as any).restoreState(badPayload);
+    const out = (reg as any).exportState();
+
+    expect(out.windowStates.UNKNOWN_FACTOR).toBeUndefined();
+    expect(out.windowStates.CVD_ABSORPTION.length).toBeLessThanOrEqual(60);
+    expect(out.windowStates.CVD_ABSORPTION.every((n: number) => Number.isFinite(n))).toBe(true);
+
+    expect(out.calibratedWeights.UNKNOWN_FACTOR).toBeUndefined();
+    expect(out.calibratedWeights.CVD_ABSORPTION).toBeGreaterThanOrEqual(0.05);
+
+    expect(out.factorStates.CVD_ABSORPTION.deltaHistory.length).toBe(60);
+    expect(out.factorStates.CVD_ABSORPTION.deltaHistory.every((n: number) => Number.isFinite(n))).toBe(true);
+    expect(out.factorStates.CVD_ABSORPTION.lastPrice).toBe(0);
+
+    expect(out.factorStates.MACRO_REGIME.yzRingBuffer.length).toBe(168);
+    expect(out.factorStates.MACRO_REGIME.yzHead).toBe(167);
+    expect(['LOW_VOL_RANGE', 'HIGH_VOL_TREND']).toContain(out.factorStates.MACRO_REGIME.volatilityRegime);
   });
 });

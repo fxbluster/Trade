@@ -32,6 +32,15 @@ export interface IAlphaFactor {
   computeFactor(context: FactorEvaluationContext): FactorOutput;
   onCandleClosed(candle: KlineCandle, interval: string): void;
   teardown(): Promise<void>;
+  exportState?(): unknown;
+  restoreState?(state: unknown): void;
+}
+
+export interface AlphaRegistrySerializedState {
+  windowStates: Record<string, number[]>;
+  calibratedWeights: Record<string, number>;
+  empiricalMetrics: Record<string, FactorEmpiricalMetric>;
+  factorStates: Record<string, unknown>;
 }
 
 export interface CompositeFactorEvaluation {
@@ -165,6 +174,93 @@ export class AlphaRegistry {
    */
   public getEmpiricalMetric(factorId: string): FactorEmpiricalMetric | undefined {
     return this.empiricalMetrics.get(factorId);
+  }
+
+  /**
+   * Export passive snapshot of sliding windows, calibrated weights, empirical metrics,
+   * and per-factor rolling buffers without mutating evaluation behavior.
+   */
+  public exportState(): AlphaRegistrySerializedState {
+    const windowStates: Record<string, number[]> = {};
+    const calibratedWeights: Record<string, number> = {};
+    const empiricalMetrics: Record<string, FactorEmpiricalMetric> = {};
+    const factorStates: Record<string, unknown> = {};
+
+    for (const factor of this.factors) {
+      const ws = this.windowStates.get(factor.id);
+      if (ws) {
+        windowStates[factor.id] = ws.alphaHistory.filter((n) => Number.isFinite(n)).slice(-MGS_WINDOW);
+      }
+      const w = this.calibratedWeights.get(factor.id);
+      if (w !== undefined && Number.isFinite(w)) {
+        calibratedWeights[factor.id] = w;
+      }
+      const em = this.empiricalMetrics.get(factor.id);
+      if (em) {
+        empiricalMetrics[factor.id] = { ...em };
+      }
+      if (typeof factor.exportState === 'function') {
+        const fsPayload = factor.exportState();
+        if (fsPayload !== undefined) {
+          factorStates[factor.id] = fsPayload;
+        }
+      }
+    }
+
+    return { windowStates, calibratedWeights, empiricalMetrics, factorStates };
+  }
+
+  /**
+   * Restore passive snapshot defensively: ignores unknown factor IDs, filters non-finite
+   * numbers, clamps rolling windows to MGS_WINDOW, and clamps weights via setCalibratedWeight.
+   */
+  public restoreState(state: AlphaRegistrySerializedState): void {
+    if (!state || typeof state !== 'object') return;
+    const knownFactors = new Map(this.factors.map((f) => [f.id, f]));
+
+    if (state.windowStates && typeof state.windowStates === 'object') {
+      for (const [factorId, arr] of Object.entries(state.windowStates)) {
+        if (!knownFactors.has(factorId) || !Array.isArray(arr)) continue;
+        const clean = arr.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(-MGS_WINDOW);
+        this.windowStates.set(factorId, { alphaHistory: clean });
+      }
+    }
+
+    if (state.calibratedWeights && typeof state.calibratedWeights === 'object') {
+      for (const [factorId, weight] of Object.entries(state.calibratedWeights)) {
+        if (!knownFactors.has(factorId)) continue;
+        if (typeof weight === 'number' && Number.isFinite(weight)) {
+          this.setCalibratedWeight(factorId, weight);
+        }
+      }
+    }
+
+    if (state.empiricalMetrics && typeof state.empiricalMetrics === 'object') {
+      const sanitized: Record<string, FactorEmpiricalMetric> = {};
+      for (const [factorId, metric] of Object.entries(state.empiricalMetrics)) {
+        if (!knownFactors.has(factorId) || !metric || typeof metric !== 'object') continue;
+        const entry: FactorEmpiricalMetric = {};
+        if (typeof metric.informationCoefficient === 'number' && Number.isFinite(metric.informationCoefficient)) {
+          entry.informationCoefficient = metric.informationCoefficient;
+        }
+        if (typeof metric.informationRatio === 'number' && Number.isFinite(metric.informationRatio)) {
+          entry.informationRatio = metric.informationRatio;
+        }
+        if (typeof metric.sampleSize === 'number' && Number.isFinite(metric.sampleSize) && metric.sampleSize >= 0) {
+          entry.sampleSize = Math.floor(metric.sampleSize);
+        }
+        sanitized[factorId] = entry;
+      }
+      this.setEmpiricalMetrics(sanitized);
+    }
+
+    if (state.factorStates && typeof state.factorStates === 'object') {
+      for (const [factorId, payload] of Object.entries(state.factorStates)) {
+        const factor = knownFactors.get(factorId);
+        if (!factor || typeof factor.restoreState !== 'function') continue;
+        factor.restoreState(payload);
+      }
+    }
   }
 
   /**

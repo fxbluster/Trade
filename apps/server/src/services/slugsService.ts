@@ -13,11 +13,21 @@ import { SlugsRepo } from '../db/sqlite.js';
 import { VirtualBroker, type VirtualBbo } from '../exchange/virtualBroker.js';
 import type { PaperDepthSnapshot } from '../exchange/localPaperAdapter.js';
 import { REGIME_SHADOW_VARIANTS } from './shadowArenaService.js';
+import { DEFAULT_SYMBOL_RULES } from '../exchange/binanceClient.js';
+import { computeMakerChasePrice } from './chasingExecutionEngine.js';
 import {
   SlugExecutionEngine,
   createInitialSlugRuntimeState,
+  resetSlugRuntimeCounters,
   type SlugRuntimeState,
 } from './slugExecutionEngine.js';
+
+export interface SlugsTickExtra {
+  hasRealL2?: boolean;
+  openPrice15m?: number;
+  clusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
+  eventBlackoutDecision?: 'HOLD' | 'MOVE_TO_BREAKEVEN' | 'UNWIND' | null;
+}
 
 const ALL_REGIMES: YolRegimeId[] = ['YOL_1_BULL', 'YOL_2_BEAR', 'YOL_3_CHOP', 'YOL_4_PANIC'];
 
@@ -50,7 +60,9 @@ export class SlugsService {
   private getAccountSizeUsdFn: () => number;
   private nowFn: () => number;
   private shouldDeferEntryFn?: (symbol: string, score: number) => boolean;
+  private canOpenPropFirmTradeFn: () => boolean;
   private latestMarkPriceBySymbol = new Map<string, number>();
+  private readonly tickChains = new Map<string, Promise<void>>();
 
   constructor(
     db: DatabaseSync,
@@ -58,12 +70,14 @@ export class SlugsService {
       getAccountSizeUsd?: () => number;
       nowMs?: () => number;
       shouldDeferEntry?: (symbol: string, score: number) => boolean;
+      canOpenPropFirmTrade?: () => boolean;
     }
   ) {
     this.slugsRepo = new SlugsRepo(db);
     this.getAccountSizeUsdFn = opts?.getAccountSizeUsd ?? (() => 5000);
     this.nowFn = opts?.nowMs ?? (() => Date.now());
     this.shouldDeferEntryFn = opts?.shouldDeferEntry;
+    this.canOpenPropFirmTradeFn = opts?.canOpenPropFirmTrade ?? (() => true);
     this.twinBroker = new VirtualBroker({
       initialBalanceUsd: this.getAccountSizeUsdFn(),
       nowMs: this.nowFn,
@@ -91,33 +105,61 @@ export class SlugsService {
           maxDailyTrades: existing?.max_daily_trades ?? mappedDaily,
         });
 
+        let persistedCfg: Partial<SlugConfig> | null = null;
+        if (existing && existing.edited_at !== null && existing.config_json) {
+          try {
+            persistedCfg = JSON.parse(existing.config_json) as Partial<SlugConfig>;
+          } catch {
+            persistedCfg = null;
+          }
+        }
+
         const cfg: SlugConfig = {
           variantId: preset.id,
           regimeId,
           name: preset.name,
           description: preset.description,
           enabled: existing ? existing.enabled === 1 : preset.enabled,
-          consensusThreshold: preset.consensusThreshold,
+          consensusThreshold: persistedCfg?.consensusThreshold ?? preset.consensusThreshold,
           leverage: bounds.leverage,
           marginAllocationPct: bounds.marginAllocationPct,
           riskPct: bounds.riskPct,
           maxDailyTrades: bounds.maxDailyTrades,
-          slAtrMult: preset.slAtrMult ?? 2.0,
-          tp1AtrMult: preset.tp1AtrMult ?? 3.0,
-          tp2AtrMult: preset.tp2AtrMult ?? 5.5,
-          tp1CloseRatio: preset.tp1CloseRatio ?? 0.5,
-          pillarWeights: preset.pillarWeights ?? { LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 },
-          allowedSymbols: preset.allowedSymbols,
+          slAtrMult: persistedCfg?.slAtrMult ?? preset.slAtrMult ?? 2.0,
+          tp1AtrMult: persistedCfg?.tp1AtrMult ?? preset.tp1AtrMult ?? 3.0,
+          tp2AtrMult: persistedCfg?.tp2AtrMult ?? preset.tp2AtrMult ?? 5.5,
+          tp1CloseRatio: persistedCfg?.tp1CloseRatio ?? preset.tp1CloseRatio ?? 0.5,
+          pillarWeights:
+            persistedCfg?.pillarWeights !== undefined
+              ? { ...persistedCfg.pillarWeights }
+              : preset.pillarWeights
+              ? { ...preset.pillarWeights }
+              : undefined,
+          allowedSymbols: preset.allowedSymbols ? [...preset.allowedSymbols] : undefined,
+          counterImpulseGuardPct: preset.counterImpulseGuardPct,
+          staleRecoveryEnabled: preset.staleRecoveryEnabled,
+          staleRecoveryBePct: preset.staleRecoveryBePct,
+          timeDecayMs: preset.timeDecayMs,
+          beTriggerAtrMult: preset.beTriggerAtrMult,
+          beMinPct: preset.beMinPct,
+          symbolMinScores: preset.symbolMinScores ? { ...preset.symbolMinScores } : undefined,
+          minDirectionalVotes: preset.minDirectionalVotes,
+          counterMomentumSellMinScore: preset.counterMomentumSellMinScore,
+          macroCounterTrendMinScore: preset.macroCounterTrendMinScore,
           maxConcurrentPositions: preset.maxConcurrentPositions,
           requireProtectedForSlot2: preset.requireProtectedForSlot2 ?? true,
           slot2MinScore: preset.slot2MinScore,
-          minDirectionalVotes: preset.minDirectionalVotes,
+          reentryCooldownMs: preset.reentryCooldownMs ?? 180_000,
+          slLockoutMs: preset.slLockoutMs ?? 300_000,
+          oppositeExitEnabled: preset.oppositeExitEnabled ?? true,
+          trailingGivebackEnabled: preset.trailingGivebackEnabled ?? true,
+          trailingGivebackPct: preset.trailingGivebackPct ?? 0.35,
           configEpoch: existing?.config_epoch ?? 1,
           editedAt: existing?.edited_at ?? null,
           accountRiskUsd: preset.accountRiskUsd,
         };
 
-        if (!existing) {
+        if (!existing || existing.edited_at === null) {
           this.slugsRepo.upsertSlug({
             id: preset.id,
             regime_id: regimeId,
@@ -129,8 +171,8 @@ export class SlugsService {
             max_daily_trades: cfg.maxDailyTrades,
             config_epoch: cfg.configEpoch,
             edited_at: cfg.editedAt,
-            started_at: nowMs,
-            reset_at: nowMs,
+            started_at: existing?.started_at ?? nowMs,
+            reset_at: existing?.reset_at ?? nowMs,
           });
         }
 
@@ -230,19 +272,30 @@ export class SlugsService {
         });
       }
     }
-    this.twinState = {
-      ...src,
-      config: { ...src.config },
-      openTrades: twinOpen,
-      pendingChase: null,
-    };
+    const now = this.nowFn();
+    const freshTwin = createInitialSlugRuntimeState({
+      variantId: src.config.variantId,
+      regimeId: src.config.regimeId,
+      configEpoch: src.configEpoch,
+      marginAllocationPct: src.config.marginAllocationPct,
+      riskPct: src.config.riskPct,
+      maxDailyTrades: src.config.maxDailyTrades,
+      tp1CloseRatio: src.config.tp1CloseRatio,
+      consensusThreshold: src.config.consensusThreshold,
+      slAtrMult: src.config.slAtrMult,
+      tp1AtrMult: src.config.tp1AtrMult,
+      tp2AtrMult: src.config.tp2AtrMult,
+      nowMs: now,
+    });
+    freshTwin.config = { ...src.config };
+    freshTwin.openTrades = twinOpen;
+    this.twinState = freshTwin;
   }
 
   public discardTwin(): void {
     this.twinBroker.forceDiscardAll();
     if (this.twinState) {
-      this.twinState.openTrades.clear();
-      this.twinState.pendingChase = null;
+      resetSlugRuntimeCounters(this.twinState, this.nowFn());
     }
   }
 
@@ -251,11 +304,7 @@ export class SlugsService {
     const accountSize = this.getAccountSizeUsdFn();
     this.slugsRepo.clearAllTrades();
     for (const st of this.states.values()) {
-      st.openTrades.clear();
-      st.pendingChase = null;
-      st.dailyTradeCount = 0;
-      st.consecutiveLosses = 0;
-      st.cooldownUntil = 0;
+      resetSlugRuntimeCounters(st, now);
       this.virtualBrokers.get(st.config.variantId)?.forceDiscardAll();
       this.virtualBrokers.get(st.config.variantId)?.setBalance(accountSize);
     }
@@ -332,7 +381,8 @@ export class SlugsService {
     bbo: VirtualBbo,
     depth: PaperDepthSnapshot | null,
     snapshot: ConfluenceSnapshot | null,
-    nowMs: number
+    nowMs: number,
+    extra?: SlugsTickExtra
   ): Promise<void> {
     vb.onMarketTick(symbol, markPrice, bbo, depth, nowMs);
 
@@ -345,7 +395,17 @@ export class SlugsService {
       const res = await this.engine.manageOpenPosition(
         st,
         trade,
-        { symbol, markPrice, atr, bbo, snapshot, nowMs },
+        {
+          symbol,
+          markPrice,
+          atr,
+          bbo,
+          hasRealL2: extra?.hasRealL2,
+          openPrice15m: extra?.openPrice15m,
+          eventBlackoutDecision: extra?.eventBlackoutDecision,
+          snapshot,
+          nowMs,
+        },
         vb
       );
       if (
@@ -361,7 +421,7 @@ export class SlugsService {
 
     if (st.pendingChase?.symbol === symbol) {
       const prevChase = st.pendingChase;
-      const chaseRes = await this.engine.stepChase(st, nowMs, bbo, vb);
+      const chaseRes = await this.engine.stepChase(st, nowMs, markPrice, bbo, vb);
       if (chaseRes.status === 'FILLED' && chaseRes.fillPrice && chaseRes.qty) {
         await this.recordFilledVirtualEntry(st, vb, mode, {
           symbol: prevChase.symbol,
@@ -370,7 +430,9 @@ export class SlugsService {
           qty: chaseRes.qty,
           atr: prevChase.atr,
           score: prevChase.score,
-          isMaker: true,
+          isMaker: chaseRes.isMaker ?? true,
+          clusters: prevChase.clusters ?? extra?.clusters,
+          useClusterTp1: Boolean(snapshot?.macroRegime),
           nowMs,
         });
       }
@@ -380,34 +442,43 @@ export class SlugsService {
     if (st.pendingChase) return;
     if (!snapshot || st.openTrades.size >= (st.config.maxConcurrentPositions ?? 2)) return;
     if (Array.from(st.openTrades.values()).some((t) => t.symbol === symbol)) return;
-    if (!this.engine.canEvaluateEntry(st, snapshot, nowMs)) return;
-    if (this.shouldDeferEntryFn?.(symbol, snapshot.compositeScore ?? 0)) return;
 
-    const rawAct = (snapshot as any).action ?? snapshot.recommendedAction ?? snapshot.consensusBias;
-    const side: TradeSide | null =
-      rawAct === 'BUY' || rawAct === 'STRONG_BUY' || rawAct === 'BULLISH'
-        ? 'BUY'
-        : rawAct === 'SELL' || rawAct === 'STRONG_SELL' || rawAct === 'BEARISH'
-        ? 'SELL'
-        : null;
-    if (!side) return;
+    const gate = this.engine.evaluateEntryGate(st, snapshot, nowMs, {
+      markPrice,
+      openPrice15m: extra?.openPrice15m,
+      propFirmAllowed: mode === 'TWIN' ? this.canOpenPropFirmTradeFn() : true,
+    });
+    if (!gate.allowed || !gate.side) return;
+    if (this.shouldDeferEntryFn?.(symbol, gate.weightedScore)) return;
+    if (this.engine.isL2BookStale(markPrice, bbo, extra?.hasRealL2)) return;
+
+    const side = gate.side;
+    const symUpper = symbol.toUpperCase();
+    const tickSize = DEFAULT_SYMBOL_RULES[symUpper]?.tickSize ?? 0.01;
+    const stepSize = DEFAULT_SYMBOL_RULES[symUpper]?.stepSize ?? 0.001;
 
     const acct = await vb.getAccount();
-    const limitPrice =
-      side === 'BUY'
-        ? Math.min(bbo.bestBid, bbo.bestAsk - Math.max(0.0001, bbo.bestAsk * 0.0001))
-        : Math.max(bbo.bestAsk, bbo.bestBid + Math.max(0.0001, bbo.bestBid * 0.0001));
-
-    const { stopLoss } = this.engine.computeSlTpLevels(limitPrice, side, atr, st.config);
+    const limitPrice = computeMakerChasePrice(side, bbo, tickSize);
+    const useClusterTp1 = Boolean(snapshot.macroRegime);
+    const { stopLoss } = this.engine.computeSlTpLevels(markPrice, side, atr, st.config, {
+      clusters: extra?.clusters,
+      useClusterTp1,
+    });
+    const accountSizeUsd = this.getAccountSizeUsdFn();
+    const walletBal = acct.walletBalance > 0 ? acct.walletBalance : accountSizeUsd;
+    const sizingBasisUsd =
+      accountSizeUsd < 25_000 ? Math.min(walletBal, accountSizeUsd) : walletBal;
     const sizing = this.engine.computeSizing({
-      sizingBasisUsd: acct.equity > 0 ? acct.equity : this.getAccountSizeUsdFn(),
+      sizingBasisUsd,
+      accountSizeUsd,
       availableBalanceUsd: acct.availableBalance,
       marginAllocationPct: st.config.marginAllocationPct,
       riskPct: st.config.riskPct,
       leverage: st.config.leverage,
-      refPrice: limitPrice,
+      refPrice: markPrice,
       stopLossPrice: stopLoss,
-      slotMarginMultiplier: this.engine.getSlotMarginMultiplier(st),
+      slotMarginMultiplier: gate.slotMarginMultiplier,
+      stepSize,
     });
     if (sizing.qty <= 0) return;
 
@@ -430,8 +501,10 @@ export class SlugsService {
           fillPrice: ord.avgPrice,
           qty: ord.executedQty,
           atr,
-          score: snapshot.compositeScore ?? 0,
+          score: gate.weightedScore,
           isMaker: true,
+          clusters: extra?.clusters,
+          useClusterTp1,
           nowMs,
         });
       } else if (ord.status === 'NEW') {
@@ -441,11 +514,15 @@ export class SlugsService {
           orderId: ord.orderId,
           qty: sizing.qty,
           limitPrice,
+          anchorPrice: markPrice,
+          leverage: st.config.leverage,
+          tickSize,
+          clusters: extra?.clusters,
           placedAt: nowMs,
           repriceCount: 0,
-          maxReprices: 3,
+          maxReprices: 15,
           timeoutMs: 12_000,
-          score: snapshot.compositeScore ?? 0,
+          score: gate.weightedScore,
           atr,
           slAtrMult: st.config.slAtrMult,
           tp1AtrMult: st.config.tp1AtrMult,
@@ -470,6 +547,8 @@ export class SlugsService {
       atr: number;
       score: number;
       isMaker: boolean;
+      clusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
+      useClusterTp1?: boolean;
       nowMs: number;
     }
   ): Promise<void> {
@@ -477,7 +556,8 @@ export class SlugsService {
       fill.fillPrice,
       fill.side,
       fill.atr,
-      st.config
+      st.config,
+      { clusters: fill.clusters, useClusterTp1: fill.useClusterTp1 }
     );
     const oppositeSide: TradeSide = fill.side === 'BUY' ? 'SELL' : 'BUY';
     const slAlgo = await vb.createAlgoOrder({
@@ -531,6 +611,13 @@ export class SlugsService {
     this.slugsRepo.insertTrade(runtimeTrade, st.config.regimeId, mode, st.configEpoch);
   }
 
+  private enqueueInstanceTick(key: string, fn: () => Promise<void>): Promise<void> {
+    const prev = this.tickChains.get(key) ?? Promise.resolve();
+    const next = prev.then(fn).catch(() => {});
+    this.tickChains.set(key, next);
+    return next;
+  }
+
   public async onMarketTick(
     symbol: string,
     markPrice: number,
@@ -538,33 +625,38 @@ export class SlugsService {
     bbo: VirtualBbo,
     depth: PaperDepthSnapshot | null,
     snapshot: ConfluenceSnapshot | null,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    extra?: SlugsTickExtra
   ): Promise<void> {
     this.latestMarkPriceBySymbol.set(symbol.toUpperCase(), markPrice);
     const canliId = this.getCanliVariantId(this.activeRegime);
+    const tasks: Promise<void>[] = [];
+
     for (const st of this.states.values()) {
       if (st.config.regimeId !== this.activeRegime) continue;
       if (st.config.variantId === canliId) continue;
 
       const vb = this.virtualBrokers.get(st.config.variantId);
       if (!vb) continue;
-      await this.tickSlugInstance(st, vb, 'VIRTUAL', symbol, markPrice, atr, bbo, depth, snapshot, nowMs);
+      const key = `VIRTUAL:${st.config.variantId}`;
+      tasks.push(
+        this.enqueueInstanceTick(key, () =>
+          this.tickSlugInstance(st, vb, 'VIRTUAL', symbol, markPrice, atr, bbo, depth, snapshot, nowMs, extra)
+        )
+      );
     }
 
     if (this.twinState) {
-      await this.tickSlugInstance(
-        this.twinState,
-        this.twinBroker,
-        'TWIN',
-        symbol,
-        markPrice,
-        atr,
-        bbo,
-        depth,
-        snapshot,
-        nowMs
+      const twin = this.twinState;
+      const key = `TWIN:${twin.config.variantId}`;
+      tasks.push(
+        this.enqueueInstanceTick(key, () =>
+          this.tickSlugInstance(twin, this.twinBroker, 'TWIN', symbol, markPrice, atr, bbo, depth, snapshot, nowMs, extra)
+        )
       );
     }
+
+    await Promise.all(tasks);
   }
 
   public getLeaderboardStats(regimeId: YolRegimeId = this.activeRegime): SlugStats[] {

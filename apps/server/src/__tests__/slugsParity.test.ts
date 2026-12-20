@@ -1048,4 +1048,67 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     expect(state.consecutiveLosses).toBe(0);
     expect(state.cooldownUntil).toBe(0);
   });
+
+  it('Task 3: SlugsService hydrates full preset fields (preserving undefined 7-pillar weights), serializes concurrent multi-symbol ticks via FIFO, and resets twinState counters', async () => {
+    const db = new DatabaseSync(':memory:');
+    ensureSlugsSchema(db);
+    let clock = 100_000;
+    const slugs = new SlugsService(db, { nowMs: () => clock });
+
+    // 1. Full preset hydration: Yol 3.1 has counterImpulseGuardPct = 0.012; Yol 3.2 preserves undefined pillarWeights + XRPUSDT min score
+    const y31 = slugs.getSlugConfig('v28_sweep_reclaim')!;
+    expect(y31.counterImpulseGuardPct).toBe(0.012);
+    const y32 = slugs.getSlugConfig('v28_fast_be_xrp')!;
+    expect(y32.pillarWeights).toBeUndefined();
+    expect(y32.symbolMinScores?.XRPUSDT).toBe(76);
+
+    // 2. Concurrent multi-symbol ticks (BTCUSDT WAIT + SOLUSDT STRONG_SELL) do not drop SOLUSDT
+    const btcSnap = {
+      symbol: 'BTCUSDT',
+      compositeScore: 50,
+      consensusBias: 'NEUTRAL',
+      recommendedAction: 'WAIT',
+      consensusMet: false,
+      threshold: 75,
+      blockReason: null,
+      eventBlackoutActive: false,
+      pillars: [],
+    } as any;
+    const solSnap = {
+      symbol: 'SOLUSDT',
+      compositeScore: 80,
+      consensusBias: 'BEARISH',
+      recommendedAction: 'STRONG_SELL',
+      consensusMet: true,
+      threshold: 75,
+      blockReason: null,
+      eventBlackoutActive: false,
+      pillars: [
+        { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+        { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+        { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+      ],
+    } as any;
+
+    await Promise.all([
+      slugs.onMarketTick('BTCUSDT', 50000, 200, { bestBid: 49995, bestAsk: 50005 }, null, btcSnap, clock),
+      slugs.onMarketTick('SOLUSDT', 60.0, 0.2, { bestBid: 59.98, bestAsk: 60.02 }, null, solSnap, clock),
+    ]);
+    clock += 250;
+    await slugs.onMarketTick('SOLUSDT', 60.03, 0.2, { bestBid: 60.02, bestAsk: 60.04 }, null, solSnap, clock);
+    expect(slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' })).toHaveLength(1);
+
+    // 3. resetAll() clears twinState runtime lock counters
+    const twinSt = (slugs as any).twinState;
+    twinSt.lastCloseAt = clock;
+    twinSt.lastSlAtBySymbol = new Map([['SOLUSDT', clock]]);
+    twinSt.consecutiveLosses = 2;
+    twinSt.cooldownUntil = clock + 3_600_000;
+    slugs.resetAll();
+    expect(twinSt.lastCloseAt).toBe(0);
+    expect(twinSt.lastSlAtBySymbol?.size ?? 0).toBe(0);
+    expect(twinSt.consecutiveLosses).toBe(0);
+    expect(twinSt.cooldownUntil).toBe(0);
+    db.close();
+  });
 });

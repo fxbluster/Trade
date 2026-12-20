@@ -318,29 +318,115 @@ export class VirtualBroker implements BrokerAdapter {
     const tif = req.timeInForce ?? (req.orderType === 'LIMIT' ? 'GTX' : 'IOC');
 
     if (req.orderType === 'MARKET' || tif === 'IOC') {
-      const fillPrice = computeDepthWalkedFillPrice({
-        side: req.side,
-        qty,
-        refPrice: markPrice,
-        depth: mkt?.depth,
-        nowMs: now,
-      });
+      const hasLimitBound =
+        req.orderType === 'LIMIT' &&
+        tif === 'IOC' &&
+        typeof req.limitPrice === 'number' &&
+        Number.isFinite(req.limitPrice) &&
+        req.limitPrice > 0;
+
+      let fillPrice = 0;
+      let fillQty = qty;
+
+      if (hasLimitBound) {
+        const limitPx = req.limitPrice!;
+        const depth = mkt?.depth;
+        const depthFresh =
+          depth &&
+          typeof depth.updatedAt === 'number' &&
+          now - depth.updatedAt <= 5_000;
+        const rawLevels = depthFresh
+          ? req.side === 'BUY'
+            ? depth.asks
+            : depth.bids
+          : [];
+
+        if (rawLevels && rawLevels.length > 0) {
+          let remaining = qty;
+          let notionalSum = 0;
+          let filledSum = 0;
+          for (const lvl of rawLevels) {
+            const px = Number(lvl.price);
+            const sz = Number(lvl.qty);
+            if (!(px > 0) || !(sz > 0)) continue;
+            const withinLimit = req.side === 'BUY' ? px <= limitPx : px >= limitPx;
+            if (!withinLimit) break;
+            const take = Math.min(remaining, sz);
+            notionalSum += take * px;
+            filledSum += take;
+            remaining -= take;
+            if (remaining <= 1e-8) break;
+          }
+          if (filledSum <= 1e-8) {
+            const canceledOrd: VirtualOrder = {
+              orderId,
+              clientOrderId,
+              symbol: sym,
+              side: req.side,
+              qty,
+              executedQty: 0,
+              avgPrice: 0,
+              limitPrice: limitPx,
+              timeInForce: tif,
+              status: 'CANCELED',
+              placedAt: now,
+            };
+            this.orders.set(orderId, canceledOrd);
+            return { orderId, clientOrderId, status: 'CANCELED', executedQty: 0, avgPrice: 0 };
+          }
+          fillQty = Number(filledSum.toFixed(6));
+          fillPrice = notionalSum / filledSum;
+        } else {
+          const refFill =
+            req.side === 'BUY'
+              ? (mkt?.bbo?.bestAsk ?? markPrice)
+              : (mkt?.bbo?.bestBid ?? markPrice);
+          const crossesLimit = req.side === 'BUY' ? refFill > limitPx : refFill < limitPx;
+          if (crossesLimit) {
+            const canceledOrd: VirtualOrder = {
+              orderId,
+              clientOrderId,
+              symbol: sym,
+              side: req.side,
+              qty,
+              executedQty: 0,
+              avgPrice: 0,
+              limitPrice: limitPx,
+              timeInForce: tif,
+              status: 'CANCELED',
+              placedAt: now,
+            };
+            this.orders.set(orderId, canceledOrd);
+            return { orderId, clientOrderId, status: 'CANCELED', executedQty: 0, avgPrice: 0 };
+          }
+          fillPrice = refFill;
+        }
+      } else {
+        fillPrice = computeDepthWalkedFillPrice({
+          side: req.side,
+          qty,
+          refPrice: markPrice,
+          depth: mkt?.depth,
+          nowMs: now,
+        });
+      }
+
       const ord: VirtualOrder = {
         orderId,
         clientOrderId,
         symbol: sym,
         side: req.side,
         qty,
-        executedQty: qty,
+        executedQty: fillQty,
         avgPrice: fillPrice,
-        limitPrice: fillPrice,
+        limitPrice: req.limitPrice ?? fillPrice,
         timeInForce: tif,
         status: 'FILLED',
         placedAt: now,
       };
       this.orders.set(orderId, ord);
-      this.applyPositionFill(sym, req.side, qty, fillPrice, false);
-      return { orderId, clientOrderId, status: 'FILLED', executedQty: qty, avgPrice: fillPrice };
+      this.applyPositionFill(sym, req.side, fillQty, fillPrice, false);
+      return { orderId, clientOrderId, status: 'FILLED', executedQty: fillQty, avgPrice: fillPrice };
     }
 
     const limitPrice = req.limitPrice ?? markPrice;

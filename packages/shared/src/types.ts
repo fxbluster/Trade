@@ -301,7 +301,7 @@ export interface SlugConfig {
   tp1AtrMult: number;
   tp2AtrMult: number;
   tp1CloseRatio: number;
-  pillarWeights: Partial<Record<ConfluencePillarId, number>>;
+  pillarWeights?: Partial<Record<ConfluencePillarId, number>>;
   allowedSymbols?: string[];
   counterImpulseGuardPct?: number;
   staleRecoveryEnabled?: boolean;

@@ -793,21 +793,35 @@ export function evaluateSlugConsensus(
   minDirectionalVotes: number = 0
 ): boolean {
   if (!snapshot) return false;
-  if (snapshot.eventBlackoutActive || snapshot.counterImpulseVeto) return false;
+  if (snapshot.eventBlackoutActive) return false;
+  if (snapshot.blockReason && snapshot.blockReason !== 'COUNTER_IMPULSE_GUARD') {
+    return false;
+  }
+
   const rec = snapshot.recommendedAction ?? snapshot.action;
-  const bias = snapshot.consensusBias;
-  const hasDirection =
-    rec === 'BUY' ||
-    rec === 'STRONG_BUY' ||
-    rec === 'SELL' ||
-    rec === 'STRONG_SELL' ||
-    bias === 'BULLISH' ||
-    bias === 'BEARISH';
-  if (!hasDirection) return false;
+  let targetBias: 'BULLISH' | 'BEARISH' | null = null;
+  if (rec === 'BUY' || rec === 'STRONG_BUY') {
+    targetBias = 'BULLISH';
+  } else if (rec === 'SELL' || rec === 'STRONG_SELL') {
+    targetBias = 'BEARISH';
+  } else if (snapshot.blockReason === 'COUNTER_IMPULSE_GUARD') {
+    if (snapshot.consensusBias === 'BULLISH') targetBias = 'BULLISH';
+    else if (snapshot.consensusBias === 'BEARISH') targetBias = 'BEARISH';
+  }
+  if (!targetBias) return false;
+
   const score = Number(snapshot.compositeScore ?? 0);
   if (score < consensusThreshold) return false;
-  if (minDirectionalVotes > 0 && (snapshot.directionalVotes ?? 0) < minDirectionalVotes) {
-    return false;
+
+  if (minDirectionalVotes > 0) {
+    const pillars = snapshot.pillars ?? [];
+    const votes =
+      pillars.length > 0
+        ? pillars.filter((p) => p.bias === targetBias && p.score >= 60).length
+        : (snapshot.directionalVotes ?? 0);
+    if (votes < minDirectionalVotes) {
+      return false;
+    }
   }
   return true;
 }

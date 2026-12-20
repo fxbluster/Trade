@@ -820,4 +820,77 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     expect(canliRow.openCount).toBe(1);
     db.close();
   });
+
+  it('Task 1: evaluateSlugConsensus rejects neutral WAIT, non-impulse blockReason, and checks pillar votes >= 60', () => {
+    const base = {
+      symbol: 'BTCUSDT',
+      compositeScore: 78,
+      consensusBias: 'BEARISH',
+      recommendedAction: 'WAIT',
+      consensusMet: false,
+      threshold: 75,
+      blockReason: null,
+      eventBlackoutActive: false,
+      pillars: [
+        { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+        { id: 'NATIVE_SMC', bias: 'BEARISH', score: 70 },
+        { id: 'CVD_ABSORPTION', bias: 'BULLISH', score: 50 },
+      ],
+    } as any;
+
+    // Neutral WAIT with BEARISH bias must be rejected
+    expect(evaluateSlugConsensus(base, 70, 0)).toBe(false);
+    // Non-impulse blockReason must be rejected even with STRONG_SELL
+    expect(
+      evaluateSlugConsensus({ ...base, recommendedAction: 'STRONG_SELL', blockReason: 'MACRO_VETO' }, 70, 0)
+    ).toBe(false);
+    // COUNTER_IMPULSE_GUARD with WAIT + BEARISH bias is allowed here so per-Slug counterImpulseGuardPct decides
+    expect(
+      evaluateSlugConsensus(
+        { ...base, recommendedAction: 'WAIT', blockReason: 'COUNTER_IMPULSE_GUARD' },
+        70,
+        2
+      )
+    ).toBe(true);
+    // Requiring 3 directional votes >= 60 fails when only 2 BEARISH pillars >= 60
+    expect(
+      evaluateSlugConsensus({ ...base, recommendedAction: 'STRONG_SELL', blockReason: null }, 70, 3)
+    ).toBe(false);
+  });
+
+  it('Task 1: VirtualBroker enforces req.limitPrice on LIMIT IOC orders', async () => {
+    let clock = 10_000;
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+    vb.onMarketTick('SOLUSDT', 59.92, { bestBid: 59.90, bestAsk: 59.95 }, null, clock);
+
+    // SELL LIMIT IOC at 60.00 when bestBid is 59.90 (< 60.00) must cancel with 0 filled
+    const canceled = await vb.openOrder({
+      symbol: 'SOLUSDT',
+      side: 'SELL',
+      orderType: 'LIMIT',
+      timeInForce: 'IOC',
+      limitPrice: 60.0,
+      marginUsd: 60,
+      leverage: 10,
+      quantity: 10,
+    });
+    expect(canceled.status).toBe('CANCELED');
+    expect(canceled.executedQty).toBe(0);
+
+    // When bestBid is 60.05 (>= 60.00), SELL LIMIT IOC fills at 60.05
+    vb.onMarketTick('SOLUSDT', 60.06, { bestBid: 60.05, bestAsk: 60.08 }, null, clock + 100);
+    const filled = await vb.openOrder({
+      symbol: 'SOLUSDT',
+      side: 'SELL',
+      orderType: 'LIMIT',
+      timeInForce: 'IOC',
+      limitPrice: 60.0,
+      marginUsd: 60,
+      leverage: 10,
+      quantity: 10,
+    });
+    expect(filled.status).toBe('FILLED');
+    expect(filled.executedQty).toBe(10);
+    expect(filled.avgPrice).toBe(60.05);
+  });
 });

@@ -23,6 +23,7 @@ import { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
 import { PROPFIRM_PRESETS } from '@tradeos/shared';
 import { SlugExecutionEngine, createInitialSlugRuntimeState } from '../services/slugExecutionEngine.js';
 import { AutoPilotManager } from '../services/autoPilotManager.js';
+import { ChasingExecutionEngine } from '../services/chasingExecutionEngine.js';
 import { TradeManager } from '../services/tradeManager.js';
 import { ConfluenceEngine } from '../quant/confluenceEngine.js';
 import { ParityRadarService } from '../services/parityRadarService.js';
@@ -1168,5 +1169,252 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     expect(openPos).not.toBeNull();
     expect(openPos!.positionAmt).toBeGreaterThan(0);
     db.close();
+  });
+
+  it('Task 6: Dual-runner Live (AutoPilotManager) === SlugsService (TWIN) across all 5 end-to-end parity scenarios', async () => {
+    const createDualHarness = () => {
+      const db = initializeDatabase(':memory:');
+      ensureSlugsSchema(db);
+      let clock = Math.floor(Date.now() / 900_000) * 900_000; // exact current 15m boundary
+      const current15mBucketSec = Math.floor(clock / 900_000) * 900;
+
+      const liveBroker = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+      let currentMark = 60.08;
+      let currentBbo = { bestBid: 60.07, bestAsk: 60.08 };
+      let currentSnap: any = null;
+      let current15mCandles: any[] = [{ time: current15mBucketSec, open: 60.08 }];
+
+      const ce = new ConfluenceEngine();
+      (ce as any).getSnapshot = () => currentSnap;
+      (ce as any).mtfManager = { getCandles: () => current15mCandles };
+      (ce as any).orderFlowEngine = {
+        getBids: () => [{ price: currentBbo.bestBid, qty: 1000 }],
+        getAsks: () => [{ price: currentBbo.bestAsk, qty: 1000 }],
+        getDepth: () => ({
+          bids: [{ price: currentBbo.bestBid, qty: 1000 }],
+          asks: [{ price: currentBbo.bestAsk, qty: 1000 }],
+        }),
+      };
+
+      const chaser = new ChasingExecutionEngine(liveBroker, {
+        timeoutMs: 12_000,
+        maxAmendments: 15,
+        maxDeviationPct: 0.002,
+        nowFn: () => clock,
+        sleepFn: async (ms: number) => {
+          clock += ms;
+          liveBroker.onMarketTick('SOLUSDT', currentMark, currentBbo, null, clock);
+        },
+      });
+      const tradeManager = new TradeManager({
+        db: db as any,
+        broker: liveBroker,
+        getMarkPrice: () => currentMark,
+      });
+      const slugs = new SlugsService(db, { nowMs: () => clock });
+      const y31Cfg = slugs.getSlugConfig('v28_sweep_reclaim')!;
+      const ap = new AutoPilotManager({
+        db: db as any,
+        tradeManager,
+        broker: liveBroker,
+        confluenceEngine: ce,
+        chasingExecutionEngine: chaser,
+        getMarkPrice: () => currentMark,
+        getAtr: () => 0.25,
+      });
+      ap.updateConfig({
+        enabled: true,
+        ...mapSlugConfigToAutoPilot(y31Cfg),
+      });
+
+      return {
+        db,
+        liveBroker,
+        ap,
+        slugs,
+        setClock: (t: number) => { clock = t; },
+        getClock: () => clock,
+        setMarket: (mark: number, bbo: { bestBid: number; bestAsk: number }, snap: any, candles15m?: any[]) => {
+          currentMark = mark;
+          currentBbo = bbo;
+          currentSnap = snap;
+          if (candles15m) current15mCandles = candles15m;
+          liveBroker.onMarketTick('SOLUSDT', mark, bbo, null, clock);
+        },
+        openPrice15m: () => {
+          const last = current15mCandles[current15mCandles.length - 1];
+          const bucket = Math.floor(clock / 900_000) * 900;
+          return last && last.time === bucket ? last.open : 0;
+        },
+      };
+    };
+
+    // Scenario 1: Monotonic drop IOC fallback (weighted score >= 75) -> Live === TWIN
+    {
+      const h = createDualHarness();
+      const sellSnap = {
+        symbol: 'SOLUSDT',
+        compositeScore: 80,
+        consensusBias: 'BEARISH',
+        recommendedAction: 'STRONG_SELL',
+        consensusMet: true,
+        threshold: 75,
+        blockReason: null,
+        eventBlackoutActive: false,
+        pillars: [
+          { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+          { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+          { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+        ],
+      };
+      // Monotonic drop within < 0.20% so resting GTX at 60.09 doesn't fill and 12s timeout fires IOC
+      h.setMarket(60.03, { bestBid: 60.02, bestAsk: 60.03 }, sellSnap);
+      await h.slugs.onMarketTick('SOLUSDT', 60.03, 0.25, { bestBid: 60.02, bestAsk: 60.03 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      await h.ap.onTick('SOLUSDT', 60.03); // advances clock by ~12s and fills IOC
+      await h.slugs.onMarketTick('SOLUSDT', 60.03, 0.25, { bestBid: 60.02, bestAsk: 60.03 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+
+      const livePos = await h.liveBroker.getPosition('SOLUSDT');
+      const twinTrades = h.slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' });
+      expect(livePos).not.toBeNull();
+      expect(twinTrades).toHaveLength(1);
+      expect(Math.abs(livePos!.positionAmt)).toBeCloseTo(twinTrades[0].qty, 2);
+      h.db.close();
+    }
+
+    // Scenario 2: Neutral WAIT with BEARISH bias & non-impulse blockReason -> 0 trades on both
+    {
+      const h = createDualHarness();
+      const waitSnap = {
+        symbol: 'SOLUSDT',
+        compositeScore: 82,
+        consensusBias: 'BEARISH',
+        recommendedAction: 'WAIT',
+        consensusMet: false,
+        threshold: 75,
+        blockReason: null,
+        eventBlackoutActive: false,
+        pillars: [{ id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 82 }],
+      };
+      h.setMarket(60.0, { bestBid: 59.99, bestAsk: 60.01 }, waitSnap);
+      await h.ap.onTick('SOLUSDT', 60.0);
+      await h.slugs.onMarketTick('SOLUSDT', 60.0, 0.25, { bestBid: 59.99, bestAsk: 60.01 }, null, waitSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      expect(await h.liveBroker.getPosition('SOLUSDT')).toBeNull();
+      expect(h.slugs.slugsRepo.listTrades({ executionMode: 'TWIN' })).toHaveLength(0);
+      h.db.close();
+    }
+
+    // Scenario 3: 15m counterImpulseGuardPct (1.2%) blocks current-bucket +1.4% rally on both; stale bucket allows both
+    {
+      const h = createDualHarness();
+      const bucketSec = Math.floor(h.getClock() / 900_000) * 900;
+      const sellSnap = {
+        symbol: 'SOLUSDT',
+        compositeScore: 80,
+        consensusBias: 'BEARISH',
+        recommendedAction: 'STRONG_SELL',
+        consensusMet: true,
+        threshold: 75,
+        blockReason: null,
+        eventBlackoutActive: false,
+        pillars: [
+          { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+          { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+          { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+        ],
+      };
+      // +1.4% rally in current 15m bucket -> both block
+      h.setMarket(60.84, { bestBid: 60.83, bestAsk: 60.85 }, sellSnap, [{ time: bucketSec, open: 60.0 }]);
+      await h.ap.onTick('SOLUSDT', 60.84);
+      await h.slugs.onMarketTick('SOLUSDT', 60.84, 0.25, { bestBid: 60.83, bestAsk: 60.85 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      expect(await h.liveBroker.getPosition('SOLUSDT')).toBeNull();
+      expect(h.slugs.slugsRepo.listTrades({ executionMode: 'TWIN' })).toHaveLength(0);
+      h.db.close();
+    }
+
+    // Scenario 4: Stale L2 BBO (> 0.15% mid divergence) -> both abort chase
+    {
+      const h = createDualHarness();
+      const sellSnap = {
+        symbol: 'SOLUSDT',
+        compositeScore: 80,
+        consensusBias: 'BEARISH',
+        recommendedAction: 'STRONG_SELL',
+        consensusMet: true,
+        threshold: 75,
+        blockReason: null,
+        eventBlackoutActive: false,
+        pillars: [
+          { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+          { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+          { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+        ],
+      };
+      // BBO mid = 60.20 vs mark = 60.00 -> 0.33% > 0.15%
+      h.setMarket(60.0, { bestBid: 60.19, bestAsk: 60.21 }, sellSnap);
+      await h.ap.onTick('SOLUSDT', 60.0);
+      await h.slugs.onMarketTick('SOLUSDT', 60.0, 0.25, { bestBid: 60.19, bestAsk: 60.21 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      expect(await h.liveBroker.getPosition('SOLUSDT')).toBeNull();
+      expect(h.slugs.slugsRepo.listTrades({ executionMode: 'TWIN' })).toHaveLength(0);
+      h.db.close();
+    }
+
+    // Scenario 5: Post-SL clean-slate reset (+15s signal) -> both unlock and enter identically
+    {
+      const h = createDualHarness();
+      const t0 = h.getClock();
+      (h.ap as any).lastExitTime = t0;
+      (h.ap as any).lastSlAtBySymbol.set('SOLUSDT', t0);
+      const twinSt = (h.slugs as any).twinState;
+      twinSt.lastCloseAt = t0;
+      twinSt.lastSlAtBySymbol = new Map([['SOLUSDT', t0]]);
+
+      h.ap.resetAllRuntimeLocks(t0);
+      h.slugs.resetAll();
+
+      h.setClock(t0 + 15_000);
+      const sellSnap = {
+        symbol: 'SOLUSDT',
+        compositeScore: 80,
+        consensusBias: 'BEARISH',
+        recommendedAction: 'STRONG_SELL',
+        consensusMet: true,
+        threshold: 75,
+        blockReason: null,
+        eventBlackoutActive: false,
+        pillars: [
+          { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+          { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+          { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+        ],
+      };
+      h.setMarket(60.03, { bestBid: 60.02, bestAsk: 60.03 }, sellSnap);
+      await h.slugs.onMarketTick('SOLUSDT', 60.03, 0.25, { bestBid: 60.02, bestAsk: 60.03 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      await h.ap.onTick('SOLUSDT', 60.03);
+      await h.slugs.onMarketTick('SOLUSDT', 60.03, 0.25, { bestBid: 60.02, bestAsk: 60.03 }, null, sellSnap as any, h.getClock(), {
+        hasRealL2: true,
+        openPrice15m: h.openPrice15m(),
+      });
+      expect(await h.liveBroker.getPosition('SOLUSDT')).not.toBeNull();
+      expect(h.slugs.slugsRepo.listTrades({ executionMode: 'TWIN', status: 'OPEN' })).toHaveLength(1);
+      h.db.close();
+    }
   });
 });

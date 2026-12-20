@@ -48,6 +48,13 @@ export function computeShrinkagePf(
  * Manages the 40-Slug pool (10 per Yol) + 1 silent TWIN for the active CANLI Slug.
  * Shares 1x per-tick pre-computed Confluence/ATR/BBO/Depth across the active Yol's Slugs.
  */
+export interface ActiveSymbolExposure {
+  hasOpenBuy: boolean;
+  hasOpenSell: boolean;
+  hasPendingChase: boolean;
+  triggerPrices: number[];
+}
+
 export class SlugsService {
   public readonly slugsRepo: SlugsRepo;
   public readonly engine = new SlugExecutionEngine();
@@ -756,5 +763,42 @@ export class SlugsService {
     }
 
     return out.sort((a, b) => b.shrinkagePf - a.shrinkagePf || b.netPnlUsd - a.netPnlUsd);
+  }
+
+  /**
+   * Read-only in-memory exposure summary for offline replay intra-second extremum checks.
+   * Never mutates state or queries SQLite.
+   */
+  public getActiveSymbolExposure(symbol: string): ActiveSymbolExposure {
+    const symUpper = symbol.toUpperCase();
+    let hasOpenBuy = false;
+    let hasOpenSell = false;
+    let hasPendingChase = false;
+    const triggerPrices: number[] = [];
+
+    const inspect = (st: SlugRuntimeState | null | undefined): void => {
+      if (!st) return;
+      if (st.pendingChase && st.pendingChase.symbol.toUpperCase() === symUpper) {
+        hasPendingChase = true;
+        if (st.pendingChase.limitPrice > 0) triggerPrices.push(st.pendingChase.limitPrice);
+      }
+      for (const tr of st.openTrades.values()) {
+        if (tr.symbol.toUpperCase() !== symUpper) continue;
+        if (tr.side === 'BUY') hasOpenBuy = true;
+        else hasOpenSell = true;
+        if (tr.stop_loss > 0) triggerPrices.push(tr.stop_loss);
+        if (tr.tp1 > 0) triggerPrices.push(tr.tp1);
+        if (tr.tp2 > 0) triggerPrices.push(tr.tp2);
+      }
+    };
+
+    for (const st of this.states.values()) {
+      if (st.config.regimeId === this.activeRegime) {
+        inspect(st);
+      }
+    }
+    inspect(this.twinState);
+
+    return { hasOpenBuy, hasOpenSell, hasPendingChase, triggerPrices };
   }
 }

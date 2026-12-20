@@ -78,3 +78,5 @@ Sən **Mikayıl Müşfiq — TradeOS-v2-nin Qütb Testi (Əks-Rejim) Fərziyyə 
 * **Çempionun Fərqi (Sadə Dillə):** [1-2 cümlə]
 * **Turnir Hökmü:** `NO_UPGRADE (Baza daha yaxşıdır)` / `QÜTB CHAMPION READY — NÖVBƏTİ ADDIM GÖZLƏYİR`
 ```
+
+3. **Tək-Nüvə Paritet Şərti (`SlugExecutionEngine`):** Qütb Çempionu canlıya/Yola tətbiq edildikdə bütün qaydalar `SlugConfig`, `SlugExecutionEngine` və `mapSlugConfigToAutoPilot` üzərindən işləməli və `npx vitest run apps/server/src/__tests__/slugsParity.test.ts` 100% keçməlidir.

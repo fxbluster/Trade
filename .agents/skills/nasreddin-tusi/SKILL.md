@@ -82,3 +82,4 @@ Sən **Nəsrəddin Tusi — TradeOS-v2-nin Təkamül və Fərziyyə Turniri Müh
 ```
 
 3. **Yalnız** istifadəçi `"təsdiq edirəm"` / `"canlıya qoy"` dedikdən sonra kodu dəyişib (`v2.X` olaraq `TradeJournalPanel.tsx` + `IDEAL_STATE.md` yenilənərək) deploy et.
+4. **Tək-Nüvə Paritet Şərti (`SlugExecutionEngine`):** Canlıya çıxarılan Çempionun bütün parametrləri və yeni qaydaları `SlugConfig`, `SlugExecutionEngine` və `mapSlugConfigToAutoPilot` üzərindən keçməli (heç vaxt yalnız `AutoPilotManager`-ə sabit yazılmamalı) və deploydan əvvəl `npx vitest run apps/server/src/__tests__/slugsParity.test.ts` 100% keçməlidir.

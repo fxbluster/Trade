@@ -91,3 +91,4 @@ Hər Kronos analizində bu 5 oxu faktiki rəqəmlərlə yoxla:
 * ❌ Zərərli (`PF < 1.0`) backtest nəticəsini "az qalıb", "yaxşıdır" deyib yumşaltmaq.
 * ❌ Yalnız 1 coin-in (`məs. yalnız SOL`) 2 əməliyyatlıq uğuruna baxıb bütün 4 coin-də canlıya buraxmaq.
 * ❌ Kronos-da sübut edilməmiş parametr dəyişikliklərini birbaşa canlı Railway serverinə deploy etmək.
+* ❌ Kronos-da təsdiqlənən strategiya və ya çıxış qaydalarını yalnız `AutoPilotManager`-ə yazmaq — bütün canlı dəyişikliklər ortaq `SlugExecutionEngine` (`SlugConfig` + `mapSlugConfigToAutoPilot`) üzərindən tətbiq edilməli və `npx vitest run apps/server/src/__tests__/slugsParity.test.ts` testindən keçməlidir.

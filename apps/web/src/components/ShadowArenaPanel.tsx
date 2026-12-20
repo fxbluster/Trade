@@ -523,6 +523,13 @@ export const ShadowArenaPanel: React.FC = () => {
           </div>
         </div>
 
+        <div className="px-2.5 py-1 rounded border border-[#2962ff]/25 bg-[#0e1420]/80 text-[10px] text-[#8b949e] leading-snug">
+          <span className="font-semibold text-[#00bcd4]">Ortaq Mühərrik Qaydası:</span>{' '}
+          Bütün variantlar öz parametrləri ilə eyni <span className="font-mono text-[#e6edf3]">SlugExecutionEngine</span> nüvəsində işləyir;{' '}
+          <span className="text-[#f0b90b] font-semibold">CANLI</span> sətri birbaşa virtual <span className="font-mono text-[#e6edf3]">TWIN</span> nəticəsini göstərir və{' '}
+          <span className="font-mono text-[#e6edf3]">CANLI–TWIN</span> sapması &gt; $15 olarsa avtomatik dəyişmə dondurulur.
+        </div>
+
         {error && (
           <div className="px-3 py-1.5 rounded border border-[#f6465d]/40 bg-[#f6465d]/10 text-[#f6465d]">
             {error}

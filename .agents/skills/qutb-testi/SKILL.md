@@ -89,3 +89,5 @@ Hər Qütb Testindən sonra:
   1. `[HYP-01]`: ...
 * **Qütb Hökmü:** `QÜTB KEÇDİ (DEPLOY-A HAZIR)` / `QÜTB KƏSİLDİ (ƏKS REJİMDƏ ZƏİFDİR)`
 ```
+
+4. **Tək-Nüvə Paritet Qaydası (`SlugExecutionEngine`):** Qütb Testi nəticəsində təklif olunan bütün düzəlişlər yalnız `AutoPilotManager`-ə deyil, ortaq `SlugExecutionEngine` (`SlugConfig` + `mapSlugConfigToAutoPilot`) üzərindən tətbiq olunmalı və `npx vitest run apps/server/src/__tests__/slugsParity.test.ts` ilə təsdiqlənməlidir.

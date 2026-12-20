@@ -29,6 +29,35 @@ export interface ChasingEngineOptions {
   tickSize?: number;
   /** Passive offset in ticks behind BBO on GTX Post-Only orders to avoid crossing spread (default 1) */
   passiveOffsetTicks?: number;
+  /** Injectable clock for deterministic virtual-time testing (default Date.now) */
+  nowFn?: () => number;
+  /** Injectable sleep for deterministic virtual-time testing (default setTimeout) */
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Shared Maker Post-Only (GTX) target price formula used by both ChasingExecutionEngine (Live)
+ * and SlugExecutionEngine / SlugsService (Virtual & TWIN).
+ * Joins BBO (0 ticks) when spread >= 2 ticks (unless passiveOffsetTicks is explicitly forced),
+ * otherwise steps passiveOffsetTicks behind BBO, snapped to tickSize.
+ */
+export function computeMakerChasePrice(
+  side: TradeSide,
+  bbo: { bestBid: number; bestAsk: number },
+  tickSize: number,
+  passiveOffsetTicks: number = 1,
+  forcePassiveOffset: boolean = false
+): number {
+  const safeTick = Number.isFinite(tickSize) && tickSize > 0 ? tickSize : 0.01;
+  const spreadTicks = Math.round((bbo.bestAsk - bbo.bestBid) / safeTick);
+  const effTicks = !forcePassiveOffset && spreadTicks >= 2 ? 0 : Math.max(0, Math.round(passiveOffsetTicks));
+  const offset = effTicks * safeTick;
+  if (side === 'BUY') {
+    const raw = Math.max(safeTick, Math.min(bbo.bestBid - offset, bbo.bestAsk - offset));
+    return snapPriceToTick(raw, safeTick);
+  }
+  const raw = Math.max(bbo.bestAsk + offset, bbo.bestBid + offset);
+  return snapPriceToTick(raw, safeTick);
 }
 
 export interface DepthSnapshot {
@@ -96,6 +125,8 @@ export class ChasingExecutionEngine {
   private readonly passiveOffsetTicks: number;
   private readonly hasExplicitPassiveOffset: boolean;
   private readonly bucket: TokenBucket;
+  private readonly nowFn: () => number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
 
   private state: ChasingOrderState | null = null;
   private onStateUpdate?: (state: ChasingOrderState) => void;
@@ -106,7 +137,7 @@ export class ChasingExecutionEngine {
   ) {
     this.debouncMs = options.debouncMs ?? 250;
     this.maxAmendments = options.maxAmendments ?? 15;
-    this.timeoutMs = options.timeoutMs ?? 25_000;
+    this.timeoutMs = options.timeoutMs ?? 12_000;
     this.maxDeviationPct = options.maxDeviationPct ?? 0.002;
     this.hasExplicitTickSize = options.tickSize !== undefined;
     this.tickSize = options.tickSize ?? 0.01;
@@ -114,6 +145,8 @@ export class ChasingExecutionEngine {
     this.passiveOffsetTicks = Math.max(0, Math.round(options.passiveOffsetTicks ?? 1));
     const ratePerSec = options.maxAmendPerSec ?? 5;
     this.bucket = new TokenBucket(ratePerSec, ratePerSec);
+    this.nowFn = options.nowFn ?? (() => Date.now());
+    this.sleepFn = options.sleepFn ?? sleep;
   }
 
   /** Hot-swap active broker adapter when switching between BINANCE_DEMO and LOCAL_PAPER */
@@ -196,19 +229,27 @@ export class ChasingExecutionEngine {
    * Joins BBO (0 ticks) when spread >= 3 ticks, otherwise steps passiveOffsetTicks behind bestBid.
    */
   computeTargetBuy(bestBid: number, bestAsk: number, tickSize: number = this.tickSize): number {
-    const offset = this.resolveEffectiveOffsetTicks(bestBid, bestAsk, tickSize) * tickSize;
-    const raw = Math.max(tickSize, Math.min(bestBid - offset, bestAsk - offset));
-    return snapPriceToTick(raw, tickSize);
+    return computeMakerChasePrice(
+      'BUY',
+      { bestBid, bestAsk },
+      tickSize,
+      this.passiveOffsetTicks,
+      this.hasExplicitPassiveOffset
+    );
   }
 
   /**
    * Compute passive GTX Post-Only target price for a SELL order, snapped cleanly to tickSize.
-   * Joins BBO (0 ticks) when spread >= 3 ticks, otherwise steps passiveOffsetTicks behind bestAsk.
+   * Joins BBO (0 ticks) when spread >= 2 ticks, otherwise steps passiveOffsetTicks behind bestAsk.
    */
   computeTargetSell(bestBid: number, bestAsk: number, tickSize: number = this.tickSize): number {
-    const offset = this.resolveEffectiveOffsetTicks(bestBid, bestAsk, tickSize) * tickSize;
-    const raw = Math.max(bestAsk + offset, bestBid + offset);
-    return snapPriceToTick(raw, tickSize);
+    return computeMakerChasePrice(
+      'SELL',
+      { bestBid, bestAsk },
+      tickSize,
+      this.passiveOffsetTicks,
+      this.hasExplicitPassiveOffset
+    );
   }
 
   private computeTarget(
@@ -280,7 +321,7 @@ export class ChasingExecutionEngine {
       params.kylesLambda,
       params.kylesLambdaP90
     );
-    const startTime = Date.now();
+    const startTime = this.nowFn();
     const tickSize = this.resolveTickSize(symbol);
     const stepSize = this.resolveStepSize(symbol);
     const snappedQty = snapQuantityToStep(quantity, stepSize);
@@ -300,7 +341,7 @@ export class ChasingExecutionEngine {
           side === 'BUY' ? Math.max(tickSize, initialPrice - backoff) : initialPrice + backoff,
           tickSize
         );
-        await sleep(250);
+        await this.sleepFn(250);
         const freshDepth = await params.getDepth();
         const requotedPrice = this.computeTarget(side, freshDepth.bestBid, freshDepth.bestAsk, tickSize);
         const retryPrice = snapPriceToTick(
@@ -336,9 +377,9 @@ export class ChasingExecutionEngine {
 
     // Polling loop: >= 300ms intervals to stay within exchange API weight limits
     while (true) {
-      await sleep(300);
+      await this.sleepFn(300);
 
-      const now = Date.now();
+      const now = this.nowFn();
 
       // 1. Hard timeout guard (15s)
       if (now - startTime >= this.timeoutMs) {
@@ -361,7 +402,7 @@ export class ChasingExecutionEngine {
             side === 'BUY' ? Math.max(tickSize, currentPrice - backoff) : currentPrice + backoff,
             tickSize
           );
-          await sleep(250);
+          await this.sleepFn(250);
           const freshDepth = await params.getDepth();
           const requotedPrice = this.computeTarget(side, freshDepth.bestBid, freshDepth.bestAsk, tickSize);
           const retryPrice = snapPriceToTick(
@@ -475,7 +516,7 @@ export class ChasingExecutionEngine {
           );
 
           // Re-fetch depth and wait 250ms before re-quoting
-          await sleep(250);
+          await this.sleepFn(250);
           const freshDepth = await params.getDepth();
           const requeotedPrice = this.computeTarget(side, freshDepth.bestBid, freshDepth.bestAsk, tickSize);
           const retryPrice = snapPriceToTick(

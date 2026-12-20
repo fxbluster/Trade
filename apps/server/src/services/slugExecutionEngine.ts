@@ -10,6 +10,20 @@ import type { BrokerAdapter } from '../exchange/broker.js';
 import type { VirtualBbo } from '../exchange/virtualBroker.js';
 import { evaluateSlugConsensus } from '../quant/confluenceEngine.js';
 import { computeSlTpLevels as computeQuantSlTpLevels } from '../quant/slTpGeometry.js';
+import {
+  DEFAULT_SYMBOL_RULES,
+  snapPriceToTick,
+  snapQuantityToStep,
+} from '../exchange/binanceClient.js';
+import { computeMakerChasePrice } from './chasingExecutionEngine.js';
+
+export interface SlugEntryGateResult {
+  allowed: boolean;
+  side: TradeSide | null;
+  weightedScore: number;
+  slotMarginMultiplier: number;
+  blockReason: string | null;
+}
 
 export interface SlugRuntimeTrade extends ShadowTradeRecord {
   configEpoch: number;
@@ -27,6 +41,10 @@ export interface PendingChaseState {
   orderId: string;
   qty: number;
   limitPrice: number;
+  anchorPrice?: number;
+  leverage?: number;
+  tickSize?: number;
+  clusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
   placedAt: number;
   repriceCount: number;
   maxReprices: number;
@@ -55,6 +73,7 @@ export interface SlugRuntimeState {
 
 export interface SlugSizingParams {
   sizingBasisUsd: number;
+  accountSizeUsd?: number;
   availableBalanceUsd: number;
   marginAllocationPct: number;
   riskPct: number;
@@ -62,6 +81,8 @@ export interface SlugSizingParams {
   refPrice: number;
   stopLossPrice: number;
   slotMarginMultiplier?: number;
+  maxPerTradeRiskUsd?: number;
+  stepSize?: number;
 }
 
 export interface SlugSizingResult {
@@ -77,10 +98,25 @@ export interface SlugMarketTick {
   markPrice: number;
   atr: number;
   bbo?: VirtualBbo;
+  hasRealL2?: boolean;
+  openPrice15m?: number;
+  eventBlackoutDecision?: 'HOLD' | 'MOVE_TO_BREAKEVEN' | 'UNWIND' | null;
   snapshot?: ConfluenceSnapshot | null;
   oppositeExitEnabled?: boolean;
   oppositePersistenceMs?: number;
   nowMs: number;
+}
+
+export function resetSlugRuntimeCounters(state: SlugRuntimeState, nowMs: number): void {
+  state.openTrades.clear();
+  state.pendingChase = null;
+  state.dailyTradeCount = 0;
+  state.dailyUtcDate = getUtcDateString(nowMs);
+  state.consecutiveLosses = 0;
+  state.cooldownUntil = 0;
+  state.lastCloseAt = 0;
+  state.lastCloseAtBySymbol = new Map();
+  state.lastSlAtBySymbol = new Map();
 }
 
 export function getUtcDateString(nowMs: number): string {
@@ -213,6 +249,7 @@ export class SlugExecutionEngine {
   public computeSizing(params: SlugSizingParams): SlugSizingResult {
     const {
       sizingBasisUsd,
+      accountSizeUsd,
       availableBalanceUsd,
       marginAllocationPct,
       riskPct,
@@ -220,6 +257,8 @@ export class SlugExecutionEngine {
       refPrice,
       stopLossPrice,
       slotMarginMultiplier = 1,
+      maxPerTradeRiskUsd,
+      stepSize,
     } = params;
 
     if (sizingBasisUsd <= 0 || refPrice <= 0) {
@@ -236,24 +275,39 @@ export class SlugExecutionEngine {
     const targetMarginUsd = (sizingBasisUsd * (bounds.marginAllocationPct / 100)) * slotMarginMultiplier;
     let marginUsd = Math.min(targetMarginUsd, spendable);
 
-    const slDistPct = Math.abs(refPrice - stopLossPrice) / refPrice;
+    const slDistAbs = Math.abs(refPrice - stopLossPrice);
+    const slDistPct = slDistAbs / refPrice;
     if (slDistPct <= 0) {
       return { qty: 0, marginUsd: 0, notionalUsd: 0, marginAllocationPct: 0, blockedReason: 'ZERO_SL_DIST' };
     }
 
     const targetRiskUsd = Math.max(10, sizingBasisUsd * (bounds.riskPct / 100) * slotMarginMultiplier);
     const riskCappedNotional = targetRiskUsd / slDistPct;
-    const notionalUsd = Math.min(marginUsd * bounds.leverage, riskCappedNotional);
+    let notionalUsd = Math.min(marginUsd * bounds.leverage, riskCappedNotional);
     if (notionalUsd < marginUsd * bounds.leverage) {
       marginUsd = Number((notionalUsd / bounds.leverage).toFixed(2));
     }
 
-    const qty = Number((notionalUsd / refPrice).toFixed(4));
+    let qty = Number((notionalUsd / refPrice).toFixed(4));
+
+    // Dynamic PropFirm per-trade max risk clamp (0.5% of accountSizeUsd => $25 on $5K, $250 on $50K)
+    const effectiveMaxRiskUsd =
+      maxPerTradeRiskUsd ?? Number((((accountSizeUsd ?? sizingBasisUsd) * 0.005)).toFixed(2));
+    if (effectiveMaxRiskUsd > 0 && qty * slDistAbs > effectiveMaxRiskUsd) {
+      qty = Number((effectiveMaxRiskUsd / slDistAbs).toFixed(4));
+    }
+
+    if (stepSize && stepSize > 0) {
+      qty = snapQuantityToStep(qty, stepSize);
+    }
+
+    notionalUsd = Number((qty * refPrice).toFixed(2));
+    marginUsd = Number((notionalUsd / bounds.leverage).toFixed(2));
     const effectiveMarginPct = Number(((marginUsd / sizingBasisUsd) * 100).toFixed(2));
     return {
       qty,
       marginUsd,
-      notionalUsd: Number(notionalUsd.toFixed(2)),
+      notionalUsd,
       marginAllocationPct: effectiveMarginPct,
       blockedReason: qty > 0 ? null : 'MIN_QTY',
     };
@@ -286,54 +340,70 @@ export class SlugExecutionEngine {
     return 1.0;
   }
 
-  public canEvaluateEntry(
+  public isL2BookStale(markPrice: number, bbo?: VirtualBbo, hasRealL2?: boolean): boolean {
+    if (!hasRealL2 || !bbo || !(markPrice > 0)) return false;
+    if (!(bbo.bestBid > 0) || !(bbo.bestAsk > 0)) return false;
+    const midBbo = (bbo.bestBid + bbo.bestAsk) / 2;
+    return Math.abs(midBbo - markPrice) / markPrice > 0.0015;
+  }
+
+  public evaluateEntryGate(
     state: SlugRuntimeState,
     snapshot: ConfluenceSnapshot,
-    nowMs: number
-  ): boolean {
-    if (!state.config.enabled) return false;
-    if (nowMs < state.cooldownUntil) return false;
-    if (!this.canOpenForDailyLimit(state, nowMs)) return false;
+    nowMs: number,
+    opts?: { markPrice?: number; openPrice15m?: number; propFirmAllowed?: boolean }
+  ): SlugEntryGateResult {
+    const slotMarginMultiplier = this.getSlotMarginMultiplier(state);
+    const deny = (blockReason: string, weightedScore: number = snapshot?.compositeScore ?? 0, side: TradeSide | null = null): SlugEntryGateResult => ({
+      allowed: false,
+      side,
+      weightedScore,
+      slotMarginMultiplier,
+      blockReason,
+    });
+
+    if (!state.config.enabled) return deny('DISABLED');
+    if (opts?.propFirmAllowed === false) return deny('PROPFIRM_HALT');
+    if (nowMs < state.cooldownUntil) return deny('COOLDOWN_ACTIVE');
+    if (!this.canOpenForDailyLimit(state, nowMs)) return deny('BLOCKED_SESSION_TRADE_CAP');
 
     const maxConcurrent = state.config.maxConcurrentPositions ?? 2;
     const activeCount = this.getActivePositionCount(state);
-    if (activeCount >= maxConcurrent) return false;
-
-    if (activeCount >= 1 && (state.config.requireProtectedForSlot2 ?? true)) {
-      const hasProtected = Array.from(state.openTrades.values()).some(
-        (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1 || t.tp1_hit === 1
-      );
-      if (!hasProtected) return false;
-    }
-
-    const baseThreshold = state.config.consensusThreshold;
-    const threshold =
-      activeCount === 1
-        ? Math.max(baseThreshold + 2, state.config.slot2MinScore ?? 72)
-        : activeCount === 2
-        ? Math.max(baseThreshold + 20, 80)
-        : baseThreshold;
+    if (activeCount >= maxConcurrent) return deny('MAX_CONCURRENT_POSITIONS');
 
     const symUpper = snapshot.symbol.toUpperCase();
     const slLockoutMs = state.config.slLockoutMs ?? 300_000;
     const lastSlAt = state.lastSlAtBySymbol?.get(symUpper) ?? 0;
     if (slLockoutMs > 0 && lastSlAt > 0 && nowMs - lastSlAt < slLockoutMs) {
-      return false;
+      return deny('SL_LOCKOUT');
     }
 
     const reentryMs = state.config.reentryCooldownMs ?? 180_000;
     if (reentryMs > 0) {
       if (activeCount === 0) {
-        if (state.lastCloseAt > 0 && nowMs - state.lastCloseAt < reentryMs) return false;
+        if (state.lastCloseAt > 0 && nowMs - state.lastCloseAt < reentryMs) {
+          return deny('REENTRY_LOCKOUT');
+        }
       } else {
         const symLastClose = state.lastCloseAtBySymbol?.get(symUpper) ?? 0;
-        if (symLastClose > 0 && nowMs - symLastClose < reentryMs) return false;
+        if (symLastClose > 0 && nowMs - symLastClose < reentryMs) {
+          return deny('REENTRY_LOCKOUT');
+        }
       }
     }
 
-    if (state.config.allowedSymbols && state.config.allowedSymbols.length > 0) {
-      if (!state.config.allowedSymbols.includes(symUpper)) return false;
+    // Direction resolution: strict recommendedAction (or action in test stubs), recovering from consensusBias ONLY when COUNTER_IMPULSE_GUARD forced WAIT
+    const rawAct = snapshot.recommendedAction ?? (snapshot as any).action;
+    let side: TradeSide | null = null;
+    if (rawAct === 'BUY' || rawAct === 'STRONG_BUY') {
+      side = 'BUY';
+    } else if (rawAct === 'SELL' || rawAct === 'STRONG_SELL') {
+      side = 'SELL';
+    } else if (snapshot.blockReason === 'COUNTER_IMPULSE_GUARD') {
+      if (snapshot.consensusBias === 'BULLISH') side = 'BUY';
+      else if (snapshot.consensusBias === 'BEARISH') side = 'SELL';
     }
+    if (!side) return deny('NO_ACTIONABLE_SIGNAL');
 
     let score = snapshot.compositeScore ?? 0;
     if (state.config.pillarWeights && snapshot.pillars?.length > 0) {
@@ -350,29 +420,90 @@ export class SlugExecutionEngine {
         score = Number((wSum / totalW).toFixed(1));
       }
     }
-    const symMinScore = state.config.symbolMinScores?.[symUpper];
-    if (symMinScore !== undefined && score < symMinScore) {
-      return false;
+
+    if (
+      state.config.counterImpulseGuardPct !== undefined &&
+      opts?.markPrice &&
+      opts.markPrice > 0 &&
+      opts.openPrice15m &&
+      opts.openPrice15m > 0
+    ) {
+      const impulsePct = (opts.markPrice - opts.openPrice15m) / opts.openPrice15m;
+      const isCounterImpulse =
+        (side === 'SELL' && impulsePct >= state.config.counterImpulseGuardPct) ||
+        (side === 'BUY' && impulsePct <= -state.config.counterImpulseGuardPct);
+      if (isCounterImpulse) {
+        return deny('COUNTER_IMPULSE_GUARD', score, side);
+      }
     }
 
-    const rawAct = (snapshot as any).action ?? snapshot.recommendedAction ?? snapshot.consensusBias;
-    const isSell = rawAct === 'SELL' || rawAct === 'STRONG_SELL' || rawAct === 'BEARISH';
-    if (state.config.counterMomentumSellMinScore !== undefined && isSell) {
+    const symMinScore = state.config.symbolMinScores?.[symUpper];
+    if (symMinScore !== undefined && score < symMinScore) {
+      return deny(`SYMBOL_MIN_SCORE_${symUpper}`, score, side);
+    }
+
+    if (state.config.allowedSymbols && state.config.allowedSymbols.length > 0) {
+      if (!state.config.allowedSymbols.includes(symUpper)) {
+        return deny('SYMBOL_NOT_ALLOWED', score, side);
+      }
+    }
+
+    if (state.config.counterMomentumSellMinScore !== undefined && side === 'SELL') {
       const pillars = snapshot.pillars ?? [];
       const momPillar = pillars.find((p) => p.id === 'MOMENTUM_RVOL');
       const cvdPillar = pillars.find((p) => p.id === 'CVD_ABSORPTION');
       if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
         if (score < state.config.counterMomentumSellMinScore) {
-          return false;
+          return deny('ANTI_IMPULSE_SELL_BLOCKED', score, side);
         }
       }
+    }
+
+    const baseThreshold = state.config.consensusThreshold;
+    const threshold =
+      activeCount === 1
+        ? Math.max(baseThreshold + 2, state.config.slot2MinScore ?? 72)
+        : activeCount === 2
+        ? Math.max(baseThreshold + 20, 80)
+        : baseThreshold;
+
+    if (activeCount >= 1 && (state.config.requireProtectedForSlot2 ?? true)) {
+      const hasProtected = Array.from(state.openTrades.values()).some(
+        (t) => t.is_breakeven === 1 || t.trailing_stop_active === 1 || t.tp1_hit === 1
+      );
+      if (!hasProtected) return deny('WAIT_SLOT1_PROTECTED', score, side);
     }
 
     const effectiveSnap =
       score !== (snapshot.compositeScore ?? 0)
         ? { ...snapshot, compositeScore: score }
         : snapshot;
-    return evaluateSlugConsensus(effectiveSnap, threshold, state.config.minDirectionalVotes ?? 0);
+    if (!evaluateSlugConsensus(effectiveSnap, threshold, state.config.minDirectionalVotes ?? 0)) {
+      if (snapshot.blockReason && snapshot.blockReason !== 'COUNTER_IMPULSE_GUARD') {
+        return deny(snapshot.blockReason, score, side);
+      }
+      if (activeCount === 1 && score < threshold) {
+        return deny('SLOT2_SCORE', score, side);
+      }
+      return deny('CONSENSUS_NOT_MET', score, side);
+    }
+
+    return {
+      allowed: true,
+      side,
+      weightedScore: score,
+      slotMarginMultiplier,
+      blockReason: null,
+    };
+  }
+
+  public canEvaluateEntry(
+    state: SlugRuntimeState,
+    snapshot: ConfluenceSnapshot,
+    nowMs: number,
+    opts?: { markPrice?: number; openPrice15m?: number; propFirmAllowed?: boolean }
+  ): boolean {
+    return this.evaluateEntryGate(state, snapshot, nowMs, opts).allowed;
   }
 
   /**
@@ -381,31 +512,98 @@ export class SlugExecutionEngine {
   public async stepChase(
     state: SlugRuntimeState,
     nowMs: number,
-    bbo: VirtualBbo,
-    broker: BrokerAdapter
-  ): Promise<{ status: 'IDLE' | 'PENDING' | 'FILLED' | 'CANCELED'; fillPrice?: number; qty?: number }> {
+    markPriceOrBbo: number | VirtualBbo,
+    bboOrBroker: VirtualBbo | BrokerAdapter,
+    brokerArg?: BrokerAdapter
+  ): Promise<{
+    status: 'IDLE' | 'PENDING' | 'FILLED' | 'CANCELED';
+    fillPrice?: number;
+    qty?: number;
+    isMaker?: boolean;
+  }> {
     const chase = state.pendingChase;
     if (!chase) return { status: 'IDLE' };
+
+    // Backward-compatible overload: (state, nowMs, bbo, broker) OR (state, nowMs, markPrice, bbo, broker)
+    let markPrice: number;
+    let bbo: VirtualBbo;
+    let broker: BrokerAdapter;
+    if (typeof markPriceOrBbo === 'number') {
+      markPrice = markPriceOrBbo;
+      bbo = bboOrBroker as VirtualBbo;
+      broker = brokerArg!;
+    } else {
+      bbo = markPriceOrBbo;
+      markPrice = (bbo.bestBid + bbo.bestAsk) / 2;
+      broker = bboOrBroker as BrokerAdapter;
+    }
 
     const ord = await broker.getOrder?.(chase.symbol, chase.orderId);
     if (ord && ord.status === 'FILLED' && ord.executedQty > 0) {
       state.pendingChase = null;
-      return { status: 'FILLED', fillPrice: ord.avgPrice, qty: ord.executedQty };
+      return { status: 'FILLED', fillPrice: ord.avgPrice, qty: ord.executedQty, isMaker: true };
     }
 
-    if (nowMs - chase.placedAt >= chase.timeoutMs) {
+    const symUpper = chase.symbol.toUpperCase();
+    const tickSize = chase.tickSize ?? DEFAULT_SYMBOL_RULES[symUpper]?.tickSize ?? 0.01;
+    const anchorPrice = chase.anchorPrice ?? chase.limitPrice;
+    const targetLimit = computeMakerChasePrice(chase.side, bbo, tickSize);
+
+    // 0.20% runaway guard matching ChasingExecutionEngine (cancels before IOC fallback)
+    if (anchorPrice > 0 && Math.abs(targetLimit - anchorPrice) / anchorPrice > 0.002) {
       await broker.cancelOrder(chase.symbol, chase.orderId, false).catch(() => false);
       state.pendingChase = null;
       return { status: 'CANCELED' };
     }
 
+    if (nowMs - chase.placedAt >= chase.timeoutMs) {
+      await broker.cancelOrder(chase.symbol, chase.orderId, false).catch(() => false);
+      state.pendingChase = null;
+
+      // Controlled LIMIT IOC taker fallback matching AutoPilotManager (weighted score >= 75, <= 0.25% anchor slippage)
+      if (chase.score >= 75 && markPrice > 0) {
+        const refBbo =
+          chase.side === 'BUY'
+            ? Math.max(bbo.bestAsk, markPrice)
+            : Math.min(bbo.bestBid, markPrice);
+        const iocLimitPrice = snapPriceToTick(
+          chase.side === 'BUY' ? refBbo * 1.001 : refBbo * 0.999,
+          tickSize
+        );
+        const slippageFromAnchor =
+          anchorPrice > 0 ? Math.abs(iocLimitPrice - anchorPrice) / anchorPrice : 0;
+        if (slippageFromAnchor <= 0.0025 && iocLimitPrice > 0) {
+          const leverage = chase.leverage ?? state.config.leverage ?? 10;
+          try {
+            const iocRes = await broker.openOrder({
+              symbol: chase.symbol,
+              side: chase.side,
+              orderType: 'LIMIT',
+              timeInForce: 'IOC',
+              limitPrice: iocLimitPrice,
+              marginUsd: (chase.qty * iocLimitPrice) / leverage,
+              leverage,
+              quantity: chase.qty,
+            });
+            if (iocRes.executedQty > 0) {
+              return {
+                status: 'FILLED',
+                fillPrice: iocRes.avgPrice > 0 ? iocRes.avgPrice : iocLimitPrice,
+                qty: iocRes.executedQty,
+                isMaker: false,
+              };
+            }
+          } catch {
+            // IOC fallback rejected; remain canceled
+          }
+        }
+      }
+      return { status: 'CANCELED' };
+    }
+
     if (chase.repriceCount < chase.maxReprices && broker.modifyOrder) {
-      const targetLimit =
-        chase.side === 'BUY'
-          ? Math.min(bbo.bestBid, bbo.bestAsk - Math.max(0.0001, bbo.bestAsk * 0.0001))
-          : Math.max(bbo.bestAsk, bbo.bestBid + Math.max(0.0001, bbo.bestBid * 0.0001));
-      const drift = Math.abs(targetLimit - chase.limitPrice) / chase.limitPrice;
-      if (drift > 0.0005) {
+      const priceMoved = Math.abs(targetLimit - chase.limitPrice) >= tickSize * 0.5;
+      if (priceMoved) {
         try {
           await broker.modifyOrder(chase.symbol, chase.orderId, targetLimit, chase.qty, chase.side);
           chase.limitPrice = targetLimit;
@@ -428,10 +626,16 @@ export class SlugExecutionEngine {
     broker: BrokerAdapter
   ): Promise<{ closed: boolean; exitReason: string; realizedPnlUsd: number }> {
     const isLong = trade.side === 'BUY';
-    await broker.closePosition(trade.symbol, trade.remaining_qty).catch(() => {});
+    const closeQty = trade.remaining_qty;
+    await broker.closePosition(trade.symbol, closeQty).catch(() => {});
+    const isMakerExit = exitReason === 'TP2' || exitReason === 'TP1';
+    const exitFeeRate = isMakerExit ? 0.0002 : 0.00055;
+    const exitFeeUsd = Number((closeQty * exitPrice * exitFeeRate).toFixed(4));
+    trade.fees_usd = Number(((trade.fees_usd ?? 0) + exitFeeUsd).toFixed(4));
+
     const pnl = isLong
-      ? (exitPrice - trade.entry_price) * trade.remaining_qty
-      : (trade.entry_price - exitPrice) * trade.remaining_qty;
+      ? (exitPrice - trade.entry_price) * closeQty
+      : (trade.entry_price - exitPrice) * closeQty;
     trade.realized_pnl_usd = (trade.partial_realized_pnl_usd ?? 0) + pnl;
     trade.remaining_qty = 0;
     trade.status = 'CLOSED';
@@ -485,10 +689,20 @@ export class SlugExecutionEngine {
       return this.closeManagedTrade(state, trade, markPrice, reason, tick.nowMs, broker);
     }
 
-    // 2. Early Auto-Breakeven + net fee buffer (+-0.35%)
+    // 1b. High-Impact Economic Event Blackout Window Unwind / Breakeven
     const minNetProfitSl = Number(
       (isLong ? trade.entry_price * 1.0035 : trade.entry_price * 0.9965).toFixed(priceDecimals)
     );
+    if (tick.eventBlackoutDecision === 'UNWIND') {
+      return this.closeManagedTrade(state, trade, markPrice, 'EVENT_BLACKOUT_UNWIND', tick.nowMs, broker);
+    }
+    if (tick.eventBlackoutDecision === 'MOVE_TO_BREAKEVEN' && trade.is_breakeven === 0) {
+      trade.is_breakeven = 1;
+      trade.stop_loss = minNetProfitSl;
+      await broker.moveToBreakeven(trade.symbol, trade.stop_loss, trade.slAlgoId).catch(() => {});
+    }
+
+    // 2. Early Auto-Breakeven + net fee buffer (+-0.35%)
     if (trade.is_breakeven === 0) {
       const beTriggerAtrMult = trade.beTriggerAtrMult ?? state.config.beTriggerAtrMult ?? 1.8;
       const beMinPct = trade.beMinPct ?? state.config.beMinPct ?? 0.0085;

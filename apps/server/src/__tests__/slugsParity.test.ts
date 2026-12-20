@@ -893,4 +893,159 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     expect(filled.executedQty).toBe(10);
     expect(filled.avgPrice).toBe(60.05);
   });
+
+  it('Task 2: SlugExecutionEngine enforces 15m counter-impulse, L2 staleness, $25 dynamic risk clamp, 12s IOC fallback, exit fees, and resetSlugRuntimeCounters', async () => {
+    const engine = new SlugExecutionEngine();
+    const state = createInitialSlugRuntimeState({
+      variantId: 'v28_sweep_reclaim',
+      regimeId: 'YOL_3_CHOP',
+      consensusThreshold: 70,
+      marginAllocationPct: 15,
+      riskPct: 0.5,
+      nowMs: 100_000,
+    });
+    state.config.counterImpulseGuardPct = 0.012;
+
+    const snap = {
+      symbol: 'SOLUSDT',
+      compositeScore: 80,
+      consensusBias: 'BEARISH',
+      recommendedAction: 'STRONG_SELL',
+      consensusMet: true,
+      threshold: 75,
+      blockReason: null,
+      eventBlackoutActive: false,
+      pillars: [
+        { id: 'LIQ_CLUSTERS', bias: 'BEARISH', score: 80 },
+        { id: 'NATIVE_SMC', bias: 'BEARISH', score: 80 },
+        { id: 'CVD_ABSORPTION', bias: 'BEARISH', score: 80 },
+      ],
+    } as any;
+
+    // 1. 15m counter-impulse (+1.4% >= 1.2%) blocks SELL; stale bucket (openPrice15m = 0) allows
+    const blocked = (engine as any).evaluateEntryGate(state, snap, 100_000, {
+      markPrice: 101.4,
+      openPrice15m: 100,
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.blockReason).toBe('COUNTER_IMPULSE_GUARD');
+
+    const staleAllowed = (engine as any).evaluateEntryGate(state, snap, 100_000, {
+      markPrice: 101.4,
+      openPrice15m: 0,
+    });
+    expect(staleAllowed.allowed).toBe(true);
+    expect(staleAllowed.weightedScore).toBe(80);
+
+    // 2. L2 staleness (> 0.15% mid divergence)
+    expect((engine as any).isL2BookStale(100, { bestBid: 100.2, bestAsk: 100.3 }, true)).toBe(true);
+    expect((engine as any).isL2BookStale(100, { bestBid: 99.99, bestAsk: 100.01 }, true)).toBe(false);
+
+    // 3. Dynamic $25.00 max risk clamp on $5,000 account
+    const sized = engine.computeSizing({
+      sizingBasisUsd: 5000,
+      accountSizeUsd: 5000,
+      availableBalanceUsd: 5000,
+      marginAllocationPct: 15,
+      riskPct: 0.5,
+      leverage: 10,
+      refPrice: 100,
+      stopLossPrice: 99,
+    } as any);
+    expect(sized.qty * 1).toBeLessThanOrEqual(25.0001);
+
+    // 4. 12s timeout triggers LIMIT IOC fallback (isMaker: false) when score >= 75 and deviation <= 0.20%
+    let clock = 200_000;
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000, nowMs: () => clock });
+    vb.onMarketTick('SOLUSDT', 60.08, { bestBid: 60.07, bestAsk: 60.08 }, null, clock);
+    const ord = await vb.openOrder({
+      symbol: 'SOLUSDT',
+      side: 'SELL',
+      orderType: 'LIMIT',
+      timeInForce: 'GTX',
+      limitPrice: 60.09,
+      marginUsd: 100,
+      leverage: 10,
+      quantity: 10,
+    });
+    state.pendingChase = {
+      symbol: 'SOLUSDT',
+      side: 'SELL',
+      orderId: ord.orderId,
+      qty: 10,
+      limitPrice: 60.09,
+      anchorPrice: 60.08,
+      leverage: 10,
+      tickSize: 0.01,
+      placedAt: clock,
+      repriceCount: 0,
+      maxReprices: 15,
+      timeoutMs: 12_000,
+      score: 80,
+      atr: 0.2,
+      slAtrMult: 2,
+      tp1AtrMult: 3,
+      tp2AtrMult: 5.5,
+      tp1CloseRatio: 0.5,
+    } as any;
+
+    clock += 12_000;
+    vb.onMarketTick('SOLUSDT', 60.03, { bestBid: 60.02, bestAsk: 60.03 }, null, clock);
+    const chaseRes = await (engine as any).stepChase(state, clock, 60.03, { bestBid: 60.02, bestAsk: 60.03 }, vb);
+    expect(chaseRes.status).toBe('FILLED');
+    expect(chaseRes.isMaker).toBe(false);
+    expect(chaseRes.fillPrice).toBe(60.02);
+
+    // 5. Close adds exit taker fee (0.00055) on STOP_LOSS
+    const trade = {
+      id: 'tr_fee_1',
+      variant_id: 'v28_sweep_reclaim',
+      symbol: 'SOLUSDT',
+      side: 'SELL',
+      status: 'OPEN',
+      entry_price: 60.02,
+      exit_price: null,
+      initial_stop_loss: 60.6,
+      stop_loss: 60.6,
+      tp1: 59.2,
+      tp2: 58.5,
+      qty: 10,
+      remaining_qty: 10,
+      atr: 0.2,
+      tp1_hit: 0,
+      is_breakeven: 0,
+      trailing_stop_active: 0,
+      peak_price: 60.02,
+      peak_mfe: 0,
+      worst_price: 60.02,
+      partial_realized_pnl_usd: 0,
+      realized_pnl_usd: 0,
+      fees_usd: 0.33,
+      exit_reason: null,
+      score: 80,
+      opened_at: clock,
+      closed_at: null,
+      configEpoch: 1,
+    } as any;
+    state.openTrades.set(trade.id, trade);
+    const closeRes = await engine.manageOpenPosition(
+      state,
+      trade,
+      { symbol: 'SOLUSDT', markPrice: 60.65, atr: 0.2, nowMs: clock + 5000 },
+      vb
+    );
+    expect(closeRes.closed).toBe(true);
+    expect(trade.fees_usd).toBeGreaterThan(0.6); // entry 0.33 + exit ~0.3335
+
+    // 6. resetSlugRuntimeCounters clears all runtime locks
+    expect(state.lastSlAtBySymbol?.get('SOLUSDT')).toBeGreaterThan(0);
+    const { resetSlugRuntimeCounters } = await import('../services/slugExecutionEngine.js');
+    resetSlugRuntimeCounters(state, clock + 10_000);
+    expect(state.lastCloseAt).toBe(0);
+    expect(state.lastCloseAtBySymbol?.size ?? 0).toBe(0);
+    expect(state.lastSlAtBySymbol?.size ?? 0).toBe(0);
+    expect(state.dailyTradeCount).toBe(0);
+    expect(state.consecutiveLosses).toBe(0);
+    expect(state.cooldownUntil).toBe(0);
+  });
 });

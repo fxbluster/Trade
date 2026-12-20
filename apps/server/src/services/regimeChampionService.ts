@@ -391,7 +391,15 @@ export class RegimeChampionManager {
         this.activeYol,
         fromDbSnapshots(existingSnaps, this.activeYol)
       );
-      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(champConfig));
+      if (process.env.SLUGS_ENGINE_ENABLED !== 'false' && this.deps.slugsService) {
+        this.deps.slugsService.setCanliVariantId(this.activeYol, champConfig.id);
+        const slugCfg = this.deps.slugsService.getSlugConfig(champConfig.id);
+        this.deps.autoPilotManager.updateConfig(
+          slugCfg ? mapSlugConfigToAutoPilot(slugCfg) : mapShadowConfigToAutoPilot(champConfig)
+        );
+      } else {
+        this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(champConfig));
+      }
       return;
     }
 
@@ -416,7 +424,15 @@ export class RegimeChampionManager {
       this.activeYol,
       toDbSnapshots(this.activeYol, seededSnaps)
     );
-    this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(defaultChamp));
+    if (process.env.SLUGS_ENGINE_ENABLED !== 'false' && this.deps.slugsService) {
+      this.deps.slugsService.setCanliVariantId(this.activeYol, defaultChamp.id);
+      const slugCfg = this.deps.slugsService.getSlugConfig(defaultChamp.id);
+      this.deps.autoPilotManager.updateConfig(
+        slugCfg ? mapSlugConfigToAutoPilot(slugCfg) : mapShadowConfigToAutoPilot(defaultChamp)
+      );
+    } else {
+      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(defaultChamp));
+    }
   }
 
   private parseChampionConfig(configJson: string, regimeId: YolRegimeId): ShadowVariantConfig {
@@ -524,11 +540,20 @@ export class RegimeChampionManager {
     }
 
     // 3. Apply incoming champion config to AutoPilotManager & sync detector + SlugsService
-    this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(incomingChampConfig));
     this.activeYol = toYol;
     this.pendingSwitchYol = null;
     this.deps.regimeDetector.setActiveYol(toYol);
-    this.deps.slugsService?.setActiveRegime(toYol);
+    if (process.env.SLUGS_ENGINE_ENABLED !== 'false' && this.deps.slugsService) {
+      this.deps.slugsService.setActiveRegime(toYol);
+      this.deps.slugsService.setCanliVariantId(toYol, incomingChampConfig.id);
+      const slugCfg = this.deps.slugsService.getSlugConfig(incomingChampConfig.id);
+      this.deps.autoPilotManager.updateConfig(
+        slugCfg ? mapSlugConfigToAutoPilot(slugCfg) : mapShadowConfigToAutoPilot(incomingChampConfig)
+      );
+    } else {
+      this.deps.autoPilotManager.updateConfig(mapShadowConfigToAutoPilot(incomingChampConfig));
+      this.deps.slugsService?.setActiveRegime(toYol);
+    }
     this.deps.parityRadarService?.onPromotionOrYolSwitch();
 
     this.deps.onStatusChange?.(this.getStatus());

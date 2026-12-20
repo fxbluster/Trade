@@ -194,6 +194,7 @@ export async function bootstrapServer(): Promise<{
   const slugsService = new SlugsService(db, {
     getAccountSizeUsd: () => propFirmRiskGuard.getConfig().accountSizeUsd,
     shouldDeferEntry: shouldDeferToHigherPeer,
+    canOpenPropFirmTrade: () => propFirmRiskGuard.canOpenTrade().allowed,
   });
   const decisionAuditService = new DecisionAuditService(decisionLogsRepo, pillarRepo, {
     factorTelemetryRecordsRepo,
@@ -804,7 +805,11 @@ export async function bootstrapServer(): Promise<{
 
   const regimePromoTimer = setInterval(() => {
     try {
-      regimeChampionManager.evaluateAutoPromotion();
+      if (process.env.SLUGS_ENGINE_ENABLED !== 'false') {
+        void regimeChampionManager.evaluateSlugsAutoPromotion();
+      } else {
+        regimeChampionManager.evaluateAutoPromotion();
+      }
     } catch (err) {
       console.warn('[RegimeChampion] Periodic auto-promotion check failed:', err);
     }
@@ -1010,20 +1015,45 @@ export async function bootstrapServer(): Promise<{
     }
 
     const atr = evalRes.atr;
-    const ofEngine = ctx.confluenceEngine.orderFlowEngine as unknown as {
-      getBestBidAsk?: () => { bestBid: number; bestAsk: number } | undefined;
-      getDepthSnapshot?: (s: string) => any;
-    };
-    const bboSnap = ofEngine.getBestBidAsk?.();
-    void slugsService.onMarketTick(
-      sym,
-      event.markPrice,
-      atr ?? 0,
-      bboSnap ?? { bestBid: event.markPrice, bestAsk: event.markPrice },
-      ofEngine.getDepthSnapshot?.(sym) ?? null,
-      confluenceSnapshot ?? null,
-      nowMs
-    );
+    if (process.env.SLUGS_ENGINE_ENABLED !== 'false') {
+      const depthRaw = ctx.confluenceEngine.orderFlowEngine.getDepth();
+      const hasRealL2 = depthRaw.bids.length > 0 && depthRaw.asks.length > 0;
+      const bestBid = depthRaw.bids[0]?.price ?? effectivePrice;
+      const bestAsk = depthRaw.asks[0]?.price ?? effectivePrice;
+      const depthSnap = hasRealL2
+        ? { bids: depthRaw.bids, asks: depthRaw.asks, updatedAt: nowMs }
+        : null;
+
+      const candles15m = mtfManager.getCandles(sym, '15m');
+      const latest15m =
+        candles15m && candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
+      const current15mBucketSec = Math.floor(nowMs / 900_000) * 900;
+      const openPrice15m =
+        latest15m && latest15m.time === current15mBucketSec ? latest15m.open : 0;
+
+      const clusters = ctx.confluenceEngine.liquidationEngine.projectClusters(
+        effectivePrice,
+        100_000_000
+      );
+      const blackout = ctx.confluenceEngine.economicEventGuard.isBlackoutActive();
+      const eventBlackoutDecision = blackout.active ? 'UNWIND' : null;
+
+      void slugsService.onMarketTick(
+        sym,
+        effectivePrice,
+        atr ?? 0,
+        { bestBid, bestAsk },
+        depthSnap,
+        confluenceSnapshot ?? null,
+        nowMs,
+        {
+          hasRealL2,
+          openPrice15m,
+          clusters,
+          eventBlackoutDecision,
+        }
+      );
+    }
     if (nowMs - lastTelemetryPruneAt >= 6 * 3600_000) {
       lastTelemetryPruneAt = nowMs;
       try { pruneTelemetryTables(db, lastTelemetryPruneAt); } catch {}
@@ -1134,7 +1164,11 @@ export async function bootstrapServer(): Promise<{
       }
       if (interval === '1h' && sym === 'BTCUSDT') {
         regimeChampionManager.onClosed1hCandle(event.candle, closedCandles);
-        regimeChampionManager.evaluateAutoPromotion();
+        if (process.env.SLUGS_ENGINE_ENABLED !== 'false') {
+          void regimeChampionManager.evaluateSlugsAutoPromotion();
+        } else {
+          regimeChampionManager.evaluateAutoPromotion();
+        }
       }
     }
 

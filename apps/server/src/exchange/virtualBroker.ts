@@ -346,8 +346,8 @@ export class VirtualBroker implements BrokerAdapter {
           let notionalSum = 0;
           let filledSum = 0;
           for (const lvl of rawLevels) {
-            const px = Number(lvl.price);
-            const sz = Number(lvl.qty);
+            const px = Array.isArray(lvl) ? Number(lvl[0]) : Number(lvl.price);
+            const sz = Array.isArray(lvl) ? Number(lvl[1]) : Number(lvl.qty);
             if (!(px > 0) || !(sz > 0)) continue;
             const withinLimit = req.side === 'BUY' ? px <= limitPx : px >= limitPx;
             if (!withinLimit) break;

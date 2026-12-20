@@ -1376,10 +1376,6 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       }
 
       tradesRepo.invalidateActiveCache();
-      ctx.autoPilotManager?.resetCooldown();
-      ctx.autoPilotManager?.clearPropFirmBlock();
-      ctx.slugsService?.resetAll();
-      ctx.parityRadarService?.onPromotionOrYolSwitch();
 
       if (ctx.broker?.mode === 'BYBIT_TESTNET' && ctx.bybitClient) {
         await adjustBybitDemoUsdt(ctx, 5005, true).catch(() => {});
@@ -1390,6 +1386,12 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
         const walletBalance = await resolvePropFirmWalletBalance(ctx);
         propFirmStatus = ctx.propFirmRiskGuard.resetCleanSlate(walletBalance);
       }
+
+      const resetNowMs = Date.now();
+      ctx.autoPilotManager?.resetAllRuntimeLocks(resetNowMs);
+      ctx.autoPilotManager?.clearPropFirmBlock();
+      ctx.slugsService?.resetAll();
+      ctx.parityRadarService?.onPromotionOrYolSwitch();
 
       sendJson(res, 200, {
         ok: true,

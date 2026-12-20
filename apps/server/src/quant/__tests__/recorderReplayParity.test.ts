@@ -8,8 +8,16 @@ import { snapPriceToTick } from '../../exchange/binanceClient.js';
 import { LocalPaperAdapter } from '../../exchange/localPaperAdapter.js';
 import { DEFAULT_SHADOW_VARIANTS, ShadowArenaService } from '../../services/shadowArenaService.js';
 import { ConfluenceEngine } from '../confluenceEngine.js';
+import { AlphaRegistry } from '../alphaRegistry.js';
 import { loadRecordedMarketDirectory } from '../robustness/recorderLoader.js';
-import { runRecorder1sReplay, type Recorder1sSlice } from '../robustness/recorder1sReplay.js';
+import {
+  buildCanonicalCloseSet,
+  loadRecorded1sArchive,
+  patchTopOfBookDepth,
+  runRecorder1sReplay,
+  sliceArchiveAtCheckpoint,
+  type Recorder1sSlice,
+} from '../robustness/recorder1sReplay.js';
 import { runWalkForward } from '../robustness/walkForwardRunner.js';
 import { runSensitivitySweep } from '../robustness/sensitivitySweep.js';
 
@@ -480,5 +488,115 @@ describe('Test & Replay System Parity Fixes', () => {
     });
 
     expect(res.trades.length).toBe(0);
+  });
+
+  it('loadRecorded1sArchive skips truncated trailing JSONL lines, hydrates quiet slices, and avoids polluting trade OHLC on duplicate merge', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradeos-loader-resilience-'));
+    tempDirs.push(dir);
+    const t0 = Date.UTC(2026, 11, 20, 0, 10, 0);
+    const lines = [
+      JSON.stringify({ t: t0, s: 'SOLUSDT', p: 105, b: 0, q: 0, m: 105, mcnt: 2 }),
+      JSON.stringify({ t: t0, s: 'SOLUSDT', o: 100, p: 100.2, h: 101, l: 99.5, c: 100.5, b: 2, q: 1 }),
+      '{"t":1797725401000,"s":"SOLUSDT","p":100', // truncated trailing line
+    ];
+    fs.writeFileSync(path.join(dir, '2026-12-20.jsonl'), `${lines.join('\n')}\n`, 'utf8');
+
+    const archive = loadRecorded1sArchive(dir, ['SOLUSDT']);
+    expect(archive.malformedLinesSkipped).toBe(1);
+    expect(archive.slices).toHaveLength(1);
+    expect(archive.slices[0]!.o).toBe(100);
+    expect(archive.slices[0]!.h).toBe(101);
+    expect(archive.slices[0]!.l).toBe(99.5);
+    expect(archive.slices[0]!.c).toBe(100.5);
+    expect(archive.slices[0]!.b).toBe(2);
+    expect(archive.slices[0]!.q).toBe(1);
+    expect(archive.slices[0]!.m).toBe(105);
+    expect(archive.slices[0]!.mcnt).toBe(2);
+  });
+
+  it('sliceArchiveAtCheckpoint preserves the reset second when useCheckpoints=true and skips all checkpoints when false', () => {
+    const t0 = Date.UTC(2026, 11, 20, 0, 0, 0);
+    const cpTs = t0 + 10_450; // mid-second reset checkpoint
+    const archive = {
+      slices: [
+        { t: t0, s: 'SOLUSDT', p: 60, h: 60, l: 60, b: 1, q: 0 },
+        { t: t0 + 10_000, s: 'SOLUSDT', p: 60.1, h: 60.1, l: 60.1, b: 1, q: 0 },
+        { t: t0 + 11_000, s: 'SOLUSDT', p: 60.2, h: 60.2, l: 60.2, b: 1, q: 0 },
+      ] as Recorder1sSlice[],
+      klineCloses: [
+        { type: 'kline_close' as const, t: t0 + 5_000, s: 'SOLUSDT', tf: '1m' as const, candle: { time: t0 / 1000, open: 60, high: 60, low: 60, close: 60, volume: 1 } },
+        { type: 'kline_close' as const, t: cpTs + 50, s: 'SOLUSDT', tf: '1m' as const, candle: { time: (t0 + 60_000) / 1000, open: 60, high: 60, low: 60, close: 60, volume: 1 } },
+      ],
+      checkpoints: [{ type: 'checkpoint' as const, t: cpTs, symbols: {} }],
+    };
+
+    const anchored = sliceArchiveAtCheckpoint(archive, cpTs + 1_000, true);
+    expect(anchored.activeCheckpoint?.t).toBe(cpTs);
+    expect(anchored.slices.map((s) => s.t)).toEqual([t0 + 10_000, t0 + 11_000]);
+    expect(anchored.klineCloses).toHaveLength(1);
+    expect(anchored.firstSliceTs).toBe(t0 + 10_000);
+
+    const cold = sliceArchiveAtCheckpoint(archive, cpTs + 1_000, false);
+    expect(cold.activeCheckpoint).toBeUndefined();
+    expect(cold.slices).toHaveLength(3);
+    expect(cold.klineCloses).toHaveLength(2);
+    expect(cold.firstSliceTs).toBe(t0);
+  });
+
+  it('patchTopOfBookDepth shifts cached levels on valid BBO, seeds when absent, and ignores crossed quotes', () => {
+    const cached = {
+      bids: [{ price: 100.0, qty: 5 }, { price: 99.9, qty: 8 }],
+      asks: [{ price: 100.1, qty: 4 }, { price: 100.2, qty: 9 }],
+      updatedAt: 1000,
+    };
+    const shifted = patchTopOfBookDepth(cached, 100.5, 100.6, 2000);
+    expect(shifted).not.toBeNull();
+    const lvPrice = (l: any) => (Array.isArray(l) ? Number(l[0]) : l.price);
+    expect(lvPrice(shifted!.bids[0])).toBeCloseTo(100.5, 6);
+    expect(lvPrice(shifted!.bids[1])).toBeCloseTo(100.4, 6);
+    expect(lvPrice(shifted!.asks[0])).toBeCloseTo(100.6, 6);
+    expect(lvPrice(shifted!.asks[1])).toBeCloseTo(100.7, 6);
+
+    const seeded = patchTopOfBookDepth(undefined, 50.0, 50.1, 3000);
+    expect(seeded!.bids).toEqual([{ price: 50.0, qty: 1 }]);
+    expect(seeded!.asks).toEqual([{ price: 50.1, qty: 1 }]);
+
+    expect(patchTopOfBookDepth(cached, 100.2, 100.1, 4000)).toBe(cached);
+    expect(patchTopOfBookDepth(undefined, 100.2, 100.1, 4000)).toBeNull();
+  });
+
+  it('buildCanonicalCloseSet and runRecorder1sReplay dispatch each kline_close exactly once without double-closing', () => {
+    const boundaryMs = Date.UTC(2026, 11, 20, 0, 30, 0);
+    const prevBarTimeSec = (boundaryMs - 60_000) / 1000;
+    const c1m = makeCandles(30, boundaryMs - 31 * 60_000, 60_000, 100);
+    const c15m = makeCandles(25, boundaryMs - 25 * 15 * 60_000, 15 * 60_000, 100);
+    const c1h = makeCandles(10, boundaryMs - 10 * 3600_000, 3600_000, 100);
+
+    const kc = {
+      type: 'kline_close' as const,
+      t: boundaryMs + 250,
+      s: 'SOLUSDT',
+      tf: '1m' as const,
+      candle: { time: prevBarTimeSec, open: 100, high: 100.5, low: 99.8, close: 100.2, volume: 120 },
+    };
+    expect(buildCanonicalCloseSet([kc]).has(`SOLUSDT:1m:${prevBarTimeSec}`)).toBe(true);
+
+    const spy = vi.spyOn(AlphaRegistry.prototype, 'onCandleClosed');
+    runRecorder1sReplay({
+      slices: [
+        { t: boundaryMs - 1_000, s: 'SOLUSDT', p: 100.1, h: 100.2, l: 100.0, b: 1, q: 1, m: 100.1 },
+        { t: boundaryMs, s: 'SOLUSDT', p: 100.2, h: 100.3, l: 100.1, b: 1, q: 1, m: 100.2 },
+        { t: boundaryMs + 1_000, s: 'SOLUSDT', p: 100.3, h: 100.4, l: 100.2, b: 1, q: 1, m: 100.3 },
+      ],
+      klineCloses: [kc],
+      symbols: ['SOLUSDT'],
+      warmupEndMs: boundaryMs - 1_000,
+      initialCandles: { SOLUSDT: { c1m, c15m, c1h } },
+    });
+
+    const prevBarCalls = spy.mock.calls.filter(
+      ([candle, tf]) => tf === '1m' && candle.time === prevBarTimeSec
+    );
+    expect(prevBarCalls.length).toBe(1);
   });
 });

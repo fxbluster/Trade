@@ -10,6 +10,7 @@ import type {
   ShadowVariantConfig,
 } from '@tradeos/shared';
 import type { SymbolPrecisionRule } from '../../exchange/bybitClient.js';
+import type { PaperDepthSnapshot } from '../../exchange/localPaperAdapter.js';
 import { initializeDatabase, ShadowTradesRepo } from '../../db/sqlite.js';
 import {
   DEFAULT_SHADOW_VARIANTS,
@@ -33,6 +34,11 @@ import type { RecordedMarketLine } from './recorderLoader.js';
 
 export interface Recorder1sSlice extends RecordedMarketLine {
   c?: number;
+  mo?: number;
+  mh?: number;
+  ml?: number;
+  mc?: number;
+  mcnt?: number;
   bb?: number;
   ba?: number;
   sp?: number;
@@ -46,6 +52,7 @@ export interface Recorder1sArchive {
   economicEvents: EconomicEvent[];
   klineCloses: RecordedKlineCloseLine[];
   checkpoints: RecorderStateCheckpoint[];
+  malformedLinesSkipped: number;
 }
 
 export interface Recorder1sReplayOptions {
@@ -55,6 +62,7 @@ export interface Recorder1sReplayOptions {
   endMs?: number;
   variant?: ShadowVariantConfig;
   useMarkPrice?: boolean;
+  useCheckpoints?: boolean;
   executionMode?: 'shadow' | 'chasing';
   latencyMs?: number;
   debounceMs?: number;
@@ -85,6 +93,117 @@ const TF_CONFIG: Array<{ tf: MtfTimeframe; ms: number }> = [
   { tf: '1h', ms: 60 * 60_000 },
 ];
 
+export function buildCanonicalCloseSet(klineCloses: RecordedKlineCloseLine[]): Set<string> {
+  const out = new Set<string>();
+  for (const kc of klineCloses) {
+    out.add(`${kc.s.toUpperCase()}:${kc.tf}:${kc.candle.time}`);
+  }
+  return out;
+}
+
+export function sliceArchiveAtCheckpoint(
+  archive: {
+    slices: Recorder1sSlice[];
+    klineCloses?: RecordedKlineCloseLine[];
+    checkpoints?: RecorderStateCheckpoint[];
+  },
+  warmupEndMs: number,
+  useCheckpoints: boolean = true
+): {
+  activeCheckpoint: RecorderStateCheckpoint | undefined;
+  slices: Recorder1sSlice[];
+  klineCloses: RecordedKlineCloseLine[];
+  firstSliceTs: number;
+} {
+  const allSlices = archive.slices;
+  const allKlineCloses = archive.klineCloses ?? [];
+  if (!useCheckpoints) {
+    return {
+      activeCheckpoint: undefined,
+      slices: allSlices,
+      klineCloses: allKlineCloses,
+      firstSliceTs: allSlices.length > 0 ? allSlices[0]!.t : warmupEndMs,
+    };
+  }
+
+  const candidateCheckpoints = (archive.checkpoints ?? [])
+    .filter((cp) => cp.t <= warmupEndMs)
+    .sort((a, b) => a.t - b.t);
+  const activeCheckpoint =
+    candidateCheckpoints.length > 0
+      ? candidateCheckpoints[candidateCheckpoints.length - 1]
+      : undefined;
+
+  if (!activeCheckpoint) {
+    return {
+      activeCheckpoint: undefined,
+      slices: allSlices,
+      klineCloses: allKlineCloses,
+      firstSliceTs: allSlices.length > 0 ? allSlices[0]!.t : warmupEndMs,
+    };
+  }
+
+  const filteredSlices = allSlices.filter((sl) => sl.t + 1_000 > activeCheckpoint.t);
+  const filteredKlineCloses = allKlineCloses.filter((kc) => kc.t >= activeCheckpoint.t);
+  const firstSliceTs =
+    filteredSlices.length > 0 ? filteredSlices[0]!.t : activeCheckpoint.t;
+
+  return {
+    activeCheckpoint,
+    slices: filteredSlices,
+    klineCloses: filteredKlineCloses,
+    firstSliceTs,
+  };
+}
+
+export function patchTopOfBookDepth(
+  cachedDepth: PaperDepthSnapshot | undefined,
+  bb: number | undefined,
+  ba: number | undefined,
+  nowMs: number
+): PaperDepthSnapshot | null {
+  if (
+    typeof bb !== 'number' ||
+    typeof ba !== 'number' ||
+    !Number.isFinite(bb) ||
+    !Number.isFinite(ba) ||
+    bb <= 0 ||
+    ba <= bb
+  ) {
+    return cachedDepth ?? null;
+  }
+
+  if (!cachedDepth || cachedDepth.bids.length === 0 || cachedDepth.asks.length === 0) {
+    return {
+      bids: [{ price: bb, qty: 1 }],
+      asks: [{ price: ba, qty: 1 }],
+      updatedAt: nowMs,
+    };
+  }
+
+  const toLevel = (lvl: PaperDepthSnapshot['bids'][number]): { price: number; qty: number } =>
+    Array.isArray(lvl)
+      ? { price: Number(lvl[0]), qty: Number(lvl[1]) }
+      : { price: Number(lvl.price), qty: Number((lvl as { qty?: number }).qty ?? 0) };
+
+  const baseBids = cachedDepth.bids.slice(0, 10).map(toLevel);
+  const baseAsks = cachedDepth.asks.slice(0, 10).map(toLevel);
+  const bidDelta = bb - baseBids[0]!.price;
+  const askDelta = ba - baseAsks[0]!.price;
+
+  return {
+    bids: baseBids.map((l) => ({
+      price: Math.max(1e-8, Number((l.price + bidDelta).toFixed(8))),
+      qty: l.qty,
+    })),
+    asks: baseAsks.map((l) => ({
+      price: Math.max(1e-8, Number((l.price + askDelta).toFixed(8))),
+      qty: l.qty,
+    })),
+    updatedAt: nowMs,
+  };
+}
+
 export function loadRecorded1sArchive(
   dir: string,
   symbols: string[] = ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'XRPUSDT'],
@@ -96,8 +215,9 @@ export function loadRecorded1sArchive(
   const eventsById = new Map<string, EconomicEvent>();
   const klineCloses: RecordedKlineCloseLine[] = [];
   const checkpoints: RecorderStateCheckpoint[] = [];
+  let malformedLinesSkipped = 0;
   if (!fs.existsSync(dir)) {
-    return { slices, economicEvents: [], klineCloses, checkpoints };
+    return { slices, economicEvents: [], klineCloses, checkpoints, malformedLinesSkipped };
   }
 
   const files = fs
@@ -114,7 +234,13 @@ export function loadRecorded1sArchive(
     for (const raw of text.split('\n')) {
       const line = raw.trim();
       if (!line) continue;
-      const obj = JSON.parse(line) as any;
+      let obj: any;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        malformedLinesSkipped++;
+        continue;
+      }
       if (obj && obj.type === 'events' && Array.isArray(obj.events)) {
         for (const ev of obj.events as EconomicEvent[]) {
           if (ev && ev.id) eventsById.set(ev.id, ev);
@@ -142,6 +268,8 @@ export function loadRecorded1sArchive(
       const sym = obj.s.toUpperCase();
       if (!symSet.has(sym) || obj.t < minTsMs || obj.t > maxTsMs) continue;
       obj.s = sym;
+      if (typeof obj.h !== 'number' || !Number.isFinite(obj.h)) obj.h = obj.p;
+      if (typeof obj.l !== 'number' || !Number.isFinite(obj.l)) obj.l = obj.p;
       slices.push(obj as Recorder1sSlice);
     }
   }
@@ -152,18 +280,35 @@ export function loadRecorded1sArchive(
   for (const sl of slices) {
     const prev = merged.length > 0 ? merged[merged.length - 1] : undefined;
     if (prev && prev.t === sl.t && prev.s === sl.s) {
-      const prevVol = prev.b + prev.q;
-      const curVol = sl.b + sl.q;
-      const totVol = prevVol + curVol;
-      if (totVol > 0) {
-        prev.p = Number(((prev.p * prevVol + sl.p * curVol) / totVol).toFixed(6));
+      const prevVol = (prev.b ?? 0) + (prev.q ?? 0);
+      const curVol = (sl.b ?? 0) + (sl.q ?? 0);
+      if (prevVol === 0 && curVol > 0) {
+        prev.o = sl.o;
+        prev.p = sl.p;
+        prev.h = sl.h;
+        prev.l = sl.l;
+        prev.c = sl.c ?? sl.p;
+        prev.b = sl.b;
+        prev.q = sl.q;
+      } else if (prevVol > 0 && curVol === 0) {
+        // Preserve real trade OHLC when merging a quiet mark-only duplicate slice
+      } else {
+        const totVol = prevVol + curVol;
+        if (totVol > 0) {
+          prev.p = Number(((prev.p * prevVol + sl.p * curVol) / totVol).toFixed(6));
+        }
+        if (prev.o === undefined && sl.o !== undefined) prev.o = sl.o;
+        prev.h = Math.max(prev.h, sl.h);
+        prev.l = Math.min(prev.l, sl.l);
+        prev.c = sl.c ?? sl.p;
+        prev.b = Number((prev.b + sl.b).toFixed(4));
+        prev.q = Number((prev.q + sl.q).toFixed(4));
       }
-      if (prev.o === undefined && sl.o !== undefined) prev.o = sl.o;
-      prev.h = Math.max(prev.h, sl.h);
-      prev.l = Math.min(prev.l, sl.l);
-      prev.c = sl.c ?? sl.p;
-      prev.b = Number((prev.b + sl.b).toFixed(4));
-      prev.q = Number((prev.q + sl.q).toFixed(4));
+      if (typeof sl.mo === 'number' && prev.mo === undefined) prev.mo = sl.mo;
+      if (typeof sl.mh === 'number') prev.mh = prev.mh !== undefined ? Math.max(prev.mh, sl.mh) : sl.mh;
+      if (typeof sl.ml === 'number') prev.ml = prev.ml !== undefined ? Math.min(prev.ml, sl.ml) : sl.ml;
+      if (typeof sl.mc === 'number') prev.mc = sl.mc;
+      if (typeof sl.mcnt === 'number') prev.mcnt = (prev.mcnt ?? 0) + sl.mcnt;
       if (typeof sl.m === 'number') prev.m = sl.m;
       if (typeof sl.sp === 'number') prev.sp = sl.sp;
       if (typeof sl.f === 'number') prev.f = sl.f;
@@ -191,6 +336,7 @@ export function loadRecorded1sArchive(
     economicEvents: Array.from(eventsById.values()).sort((a, b) => a.timestamp - b.timestamp),
     klineCloses,
     checkpoints,
+    malformedLinesSkipped,
   };
 }
 
@@ -266,17 +412,22 @@ export function runRecorder1sReplay(
   const latestFundingMap = new Map<string, number>();
   const latestSnapMap = new Map<string, ConfluenceSnapshot>();
   const latestSnapAtMap = new Map<string, number>();
+  const cachedDepthMap = new Map<string, PaperDepthSnapshot>();
+  const useMarkPrice = options.useMarkPrice ?? true;
+  const useCheckpoints = options.useCheckpoints ?? true;
 
-  // Restore latest state checkpoint at or before replay start / warmupEndMs if available
-  const firstSliceTs = options.slices.length > 0 ? options.slices[0]!.t : options.warmupEndMs;
-  const checkpointCeiling = Math.max(firstSliceTs, options.warmupEndMs);
-  const candidateCheckpoints = (options.checkpoints ?? [])
-    .filter((cp) => cp.t <= checkpointCeiling)
-    .sort((a, b) => a.t - b.t);
-  const activeCheckpoint =
-    candidateCheckpoints.length > 0
-      ? candidateCheckpoints[candidateCheckpoints.length - 1]
-      : undefined;
+  // Slice archive cleanly at checkpoint when useCheckpoints !== false
+  const sliced = sliceArchiveAtCheckpoint(
+    {
+      slices: options.slices,
+      klineCloses: options.klineCloses,
+      checkpoints: options.checkpoints,
+    },
+    options.warmupEndMs,
+    useCheckpoints
+  );
+  const activeCheckpoint = sliced.activeCheckpoint;
+  const firstSliceTs = sliced.firstSliceTs;
 
   for (const sym of symbols) {
     const ctx = registry.getOrCreate(sym);
@@ -284,13 +435,11 @@ export function runRecorder1sReplay(
     if (cpSym) {
       if (cpSym.candles1m && cpSym.candles1m.length > 0) {
         mtfManager.setInitialCandles(sym, '1m', cpSym.candles1m, activeCheckpoint!.t);
-        for (const c of cpSym.candles1m) ctx.alphaRegistry.onCandleClosed(c, '1m');
       }
       if (cpSym.candles15m && cpSym.candles15m.length > 0) {
         mtfManager.setInitialCandles(sym, '15m', cpSym.candles15m, activeCheckpoint!.t);
         ctx.noiseBandEngine.loadKlines(cpSym.candles15m);
         vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(cpSym.candles15m));
-        for (const c of cpSym.candles15m) ctx.alphaRegistry.onCandleClosed(c, '15m');
       }
       if (cpSym.candles1h && cpSym.candles1h.length > 0) {
         mtfManager.setInitialCandles(
@@ -299,7 +448,20 @@ export function runRecorder1sReplay(
           cpSym.candles1h,
           cpSym.last1hUpdate ?? activeCheckpoint!.t
         );
-        for (const c of cpSym.candles1h) ctx.alphaRegistry.onCandleClosed(c, '1h');
+      }
+      if (cpSym.alphaRegistry) {
+        ctx.alphaRegistry.restoreState(cpSym.alphaRegistry);
+      } else {
+        // Legacy checkpoint fallback preserving exact liveVsReplayParity.test.ts 0-point diff
+        if (cpSym.candles1m && cpSym.candles1m.length > 0) {
+          for (const c of cpSym.candles1m) ctx.alphaRegistry.onCandleClosed(c, '1m');
+        }
+        if (cpSym.candles15m && cpSym.candles15m.length > 0) {
+          for (const c of cpSym.candles15m) ctx.alphaRegistry.onCandleClosed(c, '15m');
+        }
+        if (cpSym.candles1h && cpSym.candles1h.length > 0) {
+          for (const c of cpSym.candles1h) ctx.alphaRegistry.onCandleClosed(c, '1h');
+        }
       }
       if (cpSym.smc) {
         smcEngine.restoreState(sym, cpSym.smc);
@@ -360,24 +522,33 @@ export function runRecorder1sReplay(
     closedBarTime.set(sym, closed);
   }
 
-  const klineCloses = (options.klineCloses ?? []).slice().sort((a, b) => a.t - b.t);
+  const klineCloses = sliced.klineCloses.slice().sort((a, b) => a.t - b.t);
+  const canonicalCloseMap = new Map<string, RecordedKlineCloseLine>();
+  for (const kc of klineCloses) {
+    canonicalCloseMap.set(`${kc.s.toUpperCase()}:${kc.tf}:${kc.candle.time}`, kc);
+  }
+  const canonicalCloses = buildCanonicalCloseSet(klineCloses);
+  const firedCloses = new Set<string>();
   let klineCloseIdx = 0;
 
   let evaluatedTicks = 0;
   let lastTsMs = 0;
 
-  const slices = options.slices;
+  const slices = sliced.slices;
   let i = 0;
   while (i < slices.length) {
     const t = slices[i]!.t;
     if (t > endMs) break;
     lastTsMs = t;
 
-    // Apply any canonical exchange kline_close events up to timestamp t
-    while (klineCloseIdx < klineCloses.length && klineCloses[klineCloseIdx]!.t <= t) {
+    // Apply any canonical exchange kline_close events up to end of second t (prevents out-of-order insertion)
+    while (klineCloseIdx < klineCloses.length && klineCloses[klineCloseIdx]!.t < t + 1_000) {
       const kc = klineCloses[klineCloseIdx++]!;
+      const closeKey = `${kc.s.toUpperCase()}:${kc.tf}:${kc.candle.time}`;
+      if (firedCloses.has(closeKey)) continue;
       const kCtx = registry.get(kc.s);
       if (kCtx) {
+        firedCloses.add(closeKey);
         mtfManager.updateCandle(kc.s, kc.tf, kc.candle, true, kc.t);
         kCtx.alphaRegistry.onCandleClosed(kc.candle, kc.tf);
         if (kc.tf === '15m' || kc.tf === '1h') {
@@ -420,16 +591,22 @@ export function runRecorder1sReplay(
         ctx.confluenceEngine.orderFlowEngine.processTrade(sl.q, true, sl.t, closePx);
       }
 
-      // 2. L2 Depth feed (only full 5s depth snapshots)
+      // 2. L2 Depth feed (real 5s depth snapshots only — preserves OrderFlowEngine deltaOfi/depthUsdSamples)
       if (sl.bids && sl.asks && (sl.bids.length > 0 || sl.asks.length > 0)) {
         ctx.confluenceEngine.orderFlowEngine.updateDepth(sl.bids, sl.asks, sl.t);
+        cachedDepthMap.set(sym, {
+          bids: sl.bids.slice(0, 10).map(([price, qty]) => ({ price, qty })),
+          asks: sl.asks.slice(0, 10).map(([price, qty]) => ({ price, qty })),
+          updatedAt: sl.t,
+        });
       }
+      const patchedDepth = patchTopOfBookDepth(cachedDepthMap.get(sym), sl.bb, sl.ba, sl.t);
 
       if (typeof sl.f === 'number') {
         latestFundingMap.set(sym, sl.f);
       }
 
-      // 3. Progressive 1m, 15m, 1h candles (using true slice open `sl.o` when available)
+      // 3. Progressive 1m, 15m, 1h candles with single-close deduplication
       const bars = activeBar.get(sym)!;
       const closedMap = closedBarTime.get(sym)!;
       const vol = sl.b + sl.q;
@@ -440,15 +617,35 @@ export function runRecorder1sReplay(
         const cur = bars[tf];
         if (!cur || cur.time !== bucketSec) {
           if (cur && cur.time > closedMap[tf]) {
-            closedMap[tf] = cur.time;
-            mtfManager.updateCandle(sym, tf, cur, true, sl.t);
-            ctx.alphaRegistry.onCandleClosed(cur, tf);
-            if (tf === '15m' || tf === '1h') {
-              const allTf = mtfManager.getCandles(sym, tf);
-              smcEngine.onCandleClosed(sym, tf, allTf, sl.t);
-              if (tf === '15m') {
-                ctx.noiseBandEngine.loadKlines(allTf);
-                vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(allTf));
+            const curKey = `${sym}:${tf}:${cur.time}`;
+            if (!firedCloses.has(curKey)) {
+              const canon = canonicalCloseMap.get(curKey);
+              if (canon && canon.t <= sl.t + 2_000) {
+                firedCloses.add(curKey);
+                closedMap[tf] = canon.candle.time;
+                mtfManager.updateCandle(sym, tf, canon.candle, true, canon.t);
+                ctx.alphaRegistry.onCandleClosed(canon.candle, tf);
+                if (tf === '15m' || tf === '1h') {
+                  const allTf = mtfManager.getCandles(sym, tf);
+                  smcEngine.onCandleClosed(sym, tf, allTf, canon.t);
+                  if (tf === '15m') {
+                    ctx.noiseBandEngine.loadKlines(allTf);
+                    vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(allTf));
+                  }
+                }
+              } else if (!canonicalCloses.has(curKey)) {
+                firedCloses.add(curKey);
+                closedMap[tf] = cur.time;
+                mtfManager.updateCandle(sym, tf, cur, true, sl.t);
+                ctx.alphaRegistry.onCandleClosed(cur, tf);
+                if (tf === '15m' || tf === '1h') {
+                  const allTf = mtfManager.getCandles(sym, tf);
+                  smcEngine.onCandleClosed(sym, tf, allTf, sl.t);
+                  if (tf === '15m') {
+                    ctx.noiseBandEngine.loadKlines(allTf);
+                    vwap15mMap.set(sym, ctx.noiseBandEngine.calculateVWAP(allTf));
+                  }
+                }
               }
             }
           }
@@ -478,16 +675,34 @@ export function runRecorder1sReplay(
 
       if (sl.t < options.warmupEndMs) continue;
 
-      const evalPrice = options.useMarkPrice ? (sl.m && sl.m > 0 ? sl.m : closePx) : closePx;
+      const evalPrice = useMarkPrice
+        ? sl.mc && sl.mc > 0
+          ? sl.mc
+          : sl.m && sl.m > 0
+            ? sl.m
+            : closePx
+        : closePx;
       const evalRes = evaluateSymbolTick({
         symbol: sym,
         evalPrice,
         nowMs: sl.t,
         ctx,
         mtfManager,
-        vwap: vwap15mMap.get(sym),
+        vwap: vwap15mMap.get(sym) ?? evalPrice,
         fundingRate: latestFundingMap.get(sym),
         spotPrice: typeof sl.sp === 'number' ? sl.sp : undefined,
+        depth: patchedDepth
+          ? {
+              bids: patchedDepth.bids.map((l) => ({
+                price: Array.isArray(l) ? Number(l[0]) : l.price,
+                qty: Array.isArray(l) ? Number(l[1]) : l.qty,
+              })),
+              asks: patchedDepth.asks.map((l) => ({
+                price: Array.isArray(l) ? Number(l[0]) : l.price,
+                qty: Array.isArray(l) ? Number(l[1]) : l.qty,
+              })),
+            }
+          : undefined,
         symbolRules: options.symbolRules,
         requireWarmCandles: true,
       });

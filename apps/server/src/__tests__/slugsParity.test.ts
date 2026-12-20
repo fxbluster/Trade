@@ -8,6 +8,7 @@ import {
   ensureShadowArenaSchema,
   ensureSlugsSchema,
   ensurePropFirmSchema,
+  initializeDatabase,
   PropFirmRepo,
   SettingsRepo,
   SlugsRepo,
@@ -477,7 +478,7 @@ describe('AutoPilotManager Slug integration & async flat check', () => {
       CREATE TABLE IF NOT EXISTS risk_state (id INTEGER PRIMARY KEY, daily_realized_pnl REAL, consecutive_losses INTEGER, cooldown_until INTEGER, updated_at INTEGER);
     `);
     const vb = new VirtualBroker({ initialBalanceUsd: 5000 });
-    const tradeManager = new TradeManager({ db: db as any, broker: vb });
+    const tradeManager = new TradeManager({ db: db as any, broker: vb, getMarkPrice: () => 60.0 });
     const ce = new ConfluenceEngine();
     const ap = new AutoPilotManager({
       db: db as any,
@@ -510,7 +511,7 @@ describe('AutoPilotManager Slug integration & async flat check', () => {
       CREATE TABLE IF NOT EXISTS risk_state (id INTEGER PRIMARY KEY, daily_realized_pnl REAL, consecutive_losses INTEGER, cooldown_until INTEGER, updated_at INTEGER);
     `);
     const vb = new VirtualBroker({ initialBalanceUsd: 5000 });
-    const tradeManager = new TradeManager({ db: db as any, broker: vb });
+    const tradeManager = new TradeManager({ db: db as any, broker: vb, getMarkPrice: () => 60.0 });
     const ce = new ConfluenceEngine();
     const ap = new AutoPilotManager({
       db: db as any,
@@ -1109,6 +1110,63 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     expect(twinSt.lastSlAtBySymbol?.size ?? 0).toBe(0);
     expect(twinSt.consecutiveLosses).toBe(0);
     expect(twinSt.cooldownUntil).toBe(0);
+    db.close();
+  });
+
+  it('Task 4: AutoPilotManager delegates entry gate to SlugExecutionEngine (allowing score 73 when threshold=70 & global consensusMet=false) and clears all locks via resetAllRuntimeLocks', async () => {
+    const db = initializeDatabase(':memory:');
+
+    const vb = new VirtualBroker({ initialBalanceUsd: 5000 });
+    vb.onMarketTick('SOLUSDT', 60.0, { bestBid: 59.99, bestAsk: 60.01 }, null, Date.now());
+    const tradeManager = new TradeManager({ db: db as any, broker: vb, getMarkPrice: () => 60.0 });
+    const ce = new ConfluenceEngine();
+    (ce as any).getSnapshot = () => ({
+      symbol: 'SOLUSDT',
+      compositeScore: 73,
+      consensusBias: 'BULLISH',
+      recommendedAction: 'BUY',
+      consensusMet: false, // global threshold=75 not met, but AutoPilot threshold=70 IS met!
+      threshold: 75,
+      blockReason: null,
+      eventBlackoutActive: false,
+      pillars: [
+        { id: 'LIQ_CLUSTERS', bias: 'BULLISH', score: 73 },
+        { id: 'NATIVE_SMC', bias: 'BULLISH', score: 73 },
+        { id: 'CVD_ABSORPTION', bias: 'BULLISH', score: 73 },
+      ],
+    });
+
+    const ap = new AutoPilotManager({
+      db: db as any,
+      tradeManager,
+      broker: vb,
+      confluenceEngine: ce,
+      getMarkPrice: () => 60.0,
+      getAtr: () => 0.25,
+    });
+    ap.updateConfig({
+      enabled: true,
+      consensusThreshold: 70,
+      marginAllocationPct: 10,
+      riskPct: 0.35,
+      maxDailyTrades: 20,
+    });
+
+    // Simulate previous STOP_LOSS + exit lockouts, then clear with resetAllRuntimeLocks
+    const now = Date.now();
+    (ap as any).lastExitTime = now;
+    (ap as any).lastExitTimeBySymbol.set('SOLUSDT', now);
+    (ap as any).consecutiveLosses = 2;
+    (ap as any).cooldownUntil = now + 3_600_000;
+
+    (ap as any).resetAllRuntimeLocks(now);
+    expect((ap as any).lastExitTime).toBe(0);
+    expect((ap as any).lastExitTimeBySymbol.size).toBe(0);
+
+    await ap.onTick('SOLUSDT', 60.0);
+    const openPos = await vb.getPosition('SOLUSDT');
+    expect(openPos).not.toBeNull();
+    expect(openPos!.positionAmt).toBeGreaterThan(0);
     db.close();
   });
 });

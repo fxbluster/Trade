@@ -32,7 +32,11 @@ import {
   type OrderExecutionResult,
   type PositionInfo,
 } from '../exchange/broker.js';
-import { snapPriceToTick } from '../exchange/binanceClient.js';
+import { DEFAULT_SYMBOL_RULES, snapPriceToTick } from '../exchange/binanceClient.js';
+import {
+  SlugExecutionEngine,
+  createInitialSlugRuntimeState,
+} from './slugExecutionEngine.js';
 import type { ConfluenceEngine } from '../quant/confluenceEngine.js';
 import type { AdaptiveSizingEngine } from '../quant/adaptiveSizingEngine.js';
 import type { PropFirmRiskGuard } from '../quant/propFirmRiskGuard.js';
@@ -168,6 +172,8 @@ export class AutoPilotManager {
   private activeSymbol: string = 'SOLUSDT';
   private lastExitTime: number = 0;
   private lastExitTimeBySymbol: Map<string, number> = new Map();
+  private lastSlAtBySymbol: Map<string, number> = new Map();
+  private readonly slugKernel = new SlugExecutionEngine();
   private consecutiveLosses: number = 0;
   private cooldownUntil: number = 0;
   private oppositeConsensusTickCount: number = 0;
@@ -594,6 +600,30 @@ export class AutoPilotManager {
     this.broadcastStatus();
     if (prevState !== this.state) {
       this.emitStateTransition(this.state);
+    }
+  }
+
+  public resetAllRuntimeLocks(nowMs: number = Date.now()): void {
+    this.lastExitTime = 0;
+    this.lastExitTimeBySymbol.clear();
+    this.lastSlAtBySymbol.clear();
+    this.oppositeConsensusBySymbol.clear();
+    this.oppositeFirstSeenAtBySymbol.clear();
+    this.oppositeConsensusTickCount = 0;
+    this.peakPriceByTrade.clear();
+    this.worstPriceByTrade.clear();
+    this.consecutiveLosses = 0;
+    this.cooldownUntil = 0;
+    this.cycleStartedAtMs = nowMs;
+    try {
+      this.settingsRepo.delete('autopilot_cooldown_until');
+    } catch {}
+    if (this.state === 'COOLDOWN_ACTIVE' || this.state === 'BLOCKED_SESSION_TRADE_CAP') {
+      this.state = 'IDLE';
+      this.blockReason = null;
+      this.statusMessage = null;
+      this.broadcastStatus();
+      this.emitStateTransition('IDLE');
     }
   }
 
@@ -1070,126 +1100,243 @@ export class AutoPilotManager {
 
     // Evaluate Confluence Consensus
     const snapshot = this.getConfluenceForSymbol(sym).getSnapshot(sym);
-    if (!snapshot || !snapshot.consensusMet) {
-      return;
-    }
-    if (snapshot.blockReason) {
-      this.tryRecordGateBlock(sym, markPrice, snapshot.blockReason);
+    if (!snapshot) {
       return;
     }
 
+    const useSlugsKernel = process.env.SLUGS_ENGINE_ENABLED !== 'false';
     let side: TradeSide | null = null;
-    if (snapshot.recommendedAction === 'BUY' || snapshot.recommendedAction === 'STRONG_BUY') {
-      side = 'BUY';
-    } else if (snapshot.recommendedAction === 'SELL' || snapshot.recommendedAction === 'STRONG_SELL') {
-      side = 'SELL';
-    }
-
-    if (!side) return;
-
     let score = snapshot.compositeScore ?? 0;
-    if (this.config.pillarWeights && snapshot.pillars.length > 0) {
-      let wSum = 0;
-      let totalW = 0;
-      for (const p of snapshot.pillars) {
-        const w = this.config.pillarWeights[p.id] ?? 0;
-        if (w > 0) {
-          wSum += p.score * w;
-          totalW += w;
-        }
-      }
-      if (totalW > 0) {
-        score = Number((wSum / totalW).toFixed(1));
-      }
-    }
+    let slotMarginMultiplier = 1.0;
 
-    if (this.config.counterImpulseGuardPct !== undefined) {
+    if (useSlugsKernel) {
+      // Bucket-validated 15m candle open (returns 0 if latest 15m candle belongs to previous bucket)
       const candles15m = this.getConfluenceForSymbol(sym).mtfManager?.getCandles(sym, '15m');
       const latest15m =
         candles15m && candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
-      const openPrice15m = latest15m?.open ?? 0;
-      if (openPrice15m > 0) {
-        const impulsePct = (markPrice - openPrice15m) / openPrice15m;
-        const isCounterImpulse =
-          (side === 'SELL' && impulsePct >= this.config.counterImpulseGuardPct) ||
-          (side === 'BUY' && impulsePct <= -this.config.counterImpulseGuardPct);
-        if (isCounterImpulse) {
-          this.tryRecordGateBlock(sym, markPrice, 'COUNTER_IMPULSE_GUARD');
+      const current15mBucketSec = Math.floor(nowMs / 900_000) * 900;
+      const openPrice15m =
+        latest15m && latest15m.time === current15mBucketSec ? latest15m.open : 0;
+
+      // Hydrate lastSlAtBySymbol from post-cycleStartedAtMs closed SL rows if absent in memory
+      if (!this.lastSlAtBySymbol.has(sym)) {
+        try {
+          const recentClosed = this.tradesRepo.listClosed(this.broker.mode, 1, 0, sym)[0];
+          if (
+            recentClosed?.closed_at &&
+            recentClosed.closed_at >= this.cycleStartedAtMs &&
+            (recentClosed.exit_reason === 'STOP_LOSS' ||
+              recentClosed.exit_reason === 'WATCHDOG_STOP_LOSS')
+          ) {
+            this.lastSlAtBySymbol.set(sym, recentClosed.closed_at);
+          }
+        } catch {}
+      }
+
+      const transientState = createInitialSlugRuntimeState({
+        variantId: 'live_canli',
+        regimeId: 'YOL_3_CHOP',
+        consensusThreshold: this.config.consensusThreshold ?? 70,
+        marginAllocationPct: this.config.marginAllocationPct ?? 10,
+        riskPct: this.config.riskPct ?? 0.35,
+        maxDailyTrades: this.config.maxDailyTrades ?? 20,
+        tp1CloseRatio: this.config.tp1CloseRatio ?? 0.5,
+        slAtrMult: this.config.slAtrMult ?? 2.0,
+        tp1AtrMult: this.config.tp1AtrMult ?? 3.0,
+        tp2AtrMult: this.config.tp2AtrMult ?? 5.5,
+        nowMs,
+      });
+      transientState.config = {
+        ...transientState.config,
+        enabled: this.config.enabled,
+        pillarWeights: this.config.pillarWeights ? { ...this.config.pillarWeights } : undefined,
+        allowedSymbols: this.config.allowedSymbols ? [...this.config.allowedSymbols] : undefined,
+        counterImpulseGuardPct: this.config.counterImpulseGuardPct,
+        symbolMinScores: this.config.symbolMinScores ? { ...this.config.symbolMinScores } : undefined,
+        minDirectionalVotes: this.config.minDirectionalVotes,
+        counterMomentumSellMinScore: this.config.counterMomentumSellMinScore,
+        maxConcurrentPositions: this.config.maxConcurrentPositions ?? this.maxConcurrentPositions,
+        requireProtectedForSlot2: this.config.requireProtectedForSlot2 ?? true,
+        slot2MinScore: this.config.slot2MinScore,
+        reentryCooldownMs: this.config.reentryCooldownMs ?? 180_000,
+        slLockoutMs: this.config.slLockoutMs ?? 300_000,
+      };
+      transientState.dailyTradeCount = this.filledToday;
+      transientState.cooldownUntil = this.cooldownUntil;
+      transientState.lastCloseAt = this.lastExitTime;
+      transientState.lastCloseAtBySymbol = this.lastExitTimeBySymbol;
+      transientState.lastSlAtBySymbol = this.lastSlAtBySymbol;
+      for (const tr of activeTrades) {
+        transientState.openTrades.set(tr.id, {
+          id: tr.id,
+          variant_id: 'live_canli',
+          symbol: tr.symbol,
+          side: tr.side,
+          status: tr.status === 'PARTIALLY_CLOSED' ? 'PARTIALLY_CLOSED' : 'OPEN',
+          entry_price: tr.entry_price,
+          exit_price: tr.exit_price ?? null,
+          initial_stop_loss: tr.initial_stop_loss ?? tr.stop_loss ?? 0,
+          stop_loss: tr.stop_loss ?? 0,
+          tp1: tr.tp1 ?? 0,
+          tp2: tr.tp2 ?? 0,
+          qty: tr.quantity,
+          remaining_qty: tr.remaining_qty,
+          atr: 0,
+          tp1_hit: tr.status === 'PARTIALLY_CLOSED' ? 1 : 0,
+          is_breakeven: tr.is_breakeven ?? 0,
+          trailing_stop_active: tr.trailing_stop_active ?? 0,
+          peak_price: tr.peak_price ?? tr.entry_price,
+          peak_mfe: tr.peak_mfe ?? 0,
+          worst_price: tr.worst_price ?? tr.entry_price,
+          partial_realized_pnl_usd: 0,
+          realized_pnl_usd: tr.realized_pnl ?? 0,
+          fees_usd: tr.fees_usd ?? 0,
+          exit_reason: tr.exit_reason ?? null,
+          score: tr.score ?? 0,
+          opened_at: tr.opened_at ?? nowMs,
+          closed_at: tr.closed_at ?? null,
+          configEpoch: 1,
+        });
+      }
+
+      const gate = this.slugKernel.evaluateEntryGate(transientState, snapshot, nowMs, {
+        markPrice,
+        openPrice15m,
+        propFirmAllowed: true,
+      });
+      if (!gate.allowed || !gate.side) {
+        if (gate.blockReason && gate.blockReason !== 'NO_ACTIONABLE_SIGNAL' && gate.blockReason !== 'CONSENSUS_NOT_MET') {
+          this.tryRecordGateBlock(sym, markPrice, gate.blockReason);
+        }
+        return;
+      }
+      side = gate.side;
+      score = gate.weightedScore;
+      slotMarginMultiplier = gate.slotMarginMultiplier;
+
+      if (this.shouldDeferEntryFn?.(sym, score)) {
+        this.tryRecordGateBlock(sym, markPrice, 'DEFERRED_TO_PEER');
+        return;
+      }
+    } else {
+      if (!snapshot.consensusMet) {
+        return;
+      }
+      if (snapshot.blockReason) {
+        this.tryRecordGateBlock(sym, markPrice, snapshot.blockReason);
+        return;
+      }
+
+      if (snapshot.recommendedAction === 'BUY' || snapshot.recommendedAction === 'STRONG_BUY') {
+        side = 'BUY';
+      } else if (snapshot.recommendedAction === 'SELL' || snapshot.recommendedAction === 'STRONG_SELL') {
+        side = 'SELL';
+      }
+
+      if (!side) return;
+
+      if (this.config.pillarWeights && snapshot.pillars.length > 0) {
+        let wSum = 0;
+        let totalW = 0;
+        for (const p of snapshot.pillars) {
+          const w = this.config.pillarWeights[p.id] ?? 0;
+          if (w > 0) {
+            wSum += p.score * w;
+            totalW += w;
+          }
+        }
+        if (totalW > 0) {
+          score = Number((wSum / totalW).toFixed(1));
+        }
+      }
+
+      if (this.config.counterImpulseGuardPct !== undefined) {
+        const candles15m = this.getConfluenceForSymbol(sym).mtfManager?.getCandles(sym, '15m');
+        const latest15m =
+          candles15m && candles15m.length > 0 ? candles15m[candles15m.length - 1] : undefined;
+        const openPrice15m = latest15m?.open ?? 0;
+        if (openPrice15m > 0) {
+          const impulsePct = (markPrice - openPrice15m) / openPrice15m;
+          const isCounterImpulse =
+            (side === 'SELL' && impulsePct >= this.config.counterImpulseGuardPct) ||
+            (side === 'BUY' && impulsePct <= -this.config.counterImpulseGuardPct);
+          if (isCounterImpulse) {
+            this.tryRecordGateBlock(sym, markPrice, 'COUNTER_IMPULSE_GUARD');
+            return;
+          }
+        }
+      }
+
+      const symMinScore = this.config.symbolMinScores?.[sym.toUpperCase()];
+      if (symMinScore !== undefined && score < symMinScore) {
+        this.tryRecordGateBlock(sym, markPrice, `SYMBOL_MIN_SCORE_${sym.toUpperCase()}`);
+        return;
+      }
+
+      if (this.config.allowedSymbols && this.config.allowedSymbols.length > 0) {
+        if (!this.config.allowedSymbols.includes(sym.toUpperCase())) {
+          this.tryRecordGateBlock(sym, markPrice, 'SYMBOL_NOT_ALLOWED');
           return;
         }
       }
-    }
 
-    const symMinScore = this.config.symbolMinScores?.[sym.toUpperCase()];
-    if (symMinScore !== undefined && score < symMinScore) {
-      this.tryRecordGateBlock(sym, markPrice, `SYMBOL_MIN_SCORE_${sym.toUpperCase()}`);
-      return;
-    }
-
-    if (this.config.allowedSymbols && this.config.allowedSymbols.length > 0) {
-      if (!this.config.allowedSymbols.includes(sym.toUpperCase())) {
-        this.tryRecordGateBlock(sym, markPrice, 'SYMBOL_NOT_ALLOWED');
-        return;
-      }
-    }
-
-    if (this.config.minDirectionalVotes && this.config.minDirectionalVotes > 1) {
-      const targetBias = side === 'BUY' ? 'BULLISH' : 'BEARISH';
-      const matchingVotes = (snapshot.pillars ?? []).filter(
-        (p) => p.bias === targetBias && p.score >= 60
-      ).length;
-      if (matchingVotes < this.config.minDirectionalVotes) {
-        this.tryRecordGateBlock(sym, markPrice, 'MIN_DIRECTIONAL_VOTES');
-        return;
-      }
-    }
-
-    if (this.config.counterMomentumSellMinScore !== undefined && side === 'SELL') {
-      const pillars = snapshot.pillars ?? [];
-      const momPillar = pillars.find((p) => p.id === 'MOMENTUM_RVOL');
-      const cvdPillar = pillars.find((p) => p.id === 'CVD_ABSORPTION');
-      if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
-        if (score < this.config.counterMomentumSellMinScore) {
-          this.tryRecordGateBlock(sym, markPrice, 'ANTI_IMPULSE_SELL_BLOCKED');
+      if (this.config.minDirectionalVotes && this.config.minDirectionalVotes > 1) {
+        const targetBias = side === 'BUY' ? 'BULLISH' : 'BEARISH';
+        const matchingVotes = (snapshot.pillars ?? []).filter(
+          (p) => p.bias === targetBias && p.score >= 60
+        ).length;
+        if (matchingVotes < this.config.minDirectionalVotes) {
+          this.tryRecordGateBlock(sym, markPrice, 'MIN_DIRECTIONAL_VOTES');
           return;
         }
       }
-    }
 
-    if (this.shouldDeferEntryFn?.(sym, score)) {
-      this.tryRecordGateBlock(sym, markPrice, 'DEFERRED_TO_PEER');
-      return;
-    }
+      if (this.config.counterMomentumSellMinScore !== undefined && side === 'SELL') {
+        const pillars = snapshot.pillars ?? [];
+        const momPillar = pillars.find((p) => p.id === 'MOMENTUM_RVOL');
+        const cvdPillar = pillars.find((p) => p.id === 'CVD_ABSORPTION');
+        if (momPillar?.bias === 'BULLISH' && cvdPillar?.bias !== 'BEARISH') {
+          if (score < this.config.counterMomentumSellMinScore) {
+            this.tryRecordGateBlock(sym, markPrice, 'ANTI_IMPULSE_SELL_BLOCKED');
+            return;
+          }
+        }
+      }
 
-    // [ARCH-09] Tiered 3-Slot Concurrency Gate across distinct symbols
-    let slotMarginMultiplier = 1.0;
-    const activeCount = activeTrades.length;
-    const baseThreshold = this.config.consensusThreshold ?? 70;
-    if (activeCount === 1) {
-      const slot2MinScore = this.config.slot2MinScore ?? Math.max(baseThreshold + 2, 72);
-      if (score < slot2MinScore) {
-        this.tryRecordGateBlock(sym, markPrice, 'SLOT2_SCORE');
+      if (this.shouldDeferEntryFn?.(sym, score)) {
+        this.tryRecordGateBlock(sym, markPrice, 'DEFERRED_TO_PEER');
         return;
       }
-      const requireProtected = this.config.requireProtectedForSlot2 ?? true;
-      if (requireProtected) {
+
+      // [ARCH-09] Tiered 3-Slot Concurrency Gate across distinct symbols
+      const activeCount = activeTrades.length;
+      const baseThreshold = this.config.consensusThreshold ?? 70;
+      if (activeCount === 1) {
+        const slot2MinScore = this.config.slot2MinScore ?? Math.max(baseThreshold + 2, 72);
+        if (score < slot2MinScore) {
+          this.tryRecordGateBlock(sym, markPrice, 'SLOT2_SCORE');
+          return;
+        }
+        const requireProtected = this.config.requireProtectedForSlot2 ?? true;
+        if (requireProtected) {
+          const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
+          if (!hasProtected) {
+            this.tryRecordGateBlock(sym, markPrice, 'WAIT_SLOT1_PROTECTED');
+            return;
+          }
+        }
+        slotMarginMultiplier = 0.75;
+      } else if (activeCount === 2) {
+        const slot3MinScore = Math.max(baseThreshold + 20, 80);
+        if (score < slot3MinScore) {
+          return;
+        }
         const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
         if (!hasProtected) {
-          this.tryRecordGateBlock(sym, markPrice, 'WAIT_SLOT1_PROTECTED');
           return;
         }
+        slotMarginMultiplier = 0.35;
       }
-      slotMarginMultiplier = 0.75;
-    } else if (activeCount === 2) {
-      const slot3MinScore = Math.max(baseThreshold + 20, 80);
-      if (score < slot3MinScore) {
-        return;
-      }
-      const hasProtected = activeTrades.some((t) => t.is_breakeven === 1 || t.trailing_stop_active === 1);
-      if (!hasProtected) {
-        return;
-      }
-      slotMarginMultiplier = 0.35;
     }
 
     // SYNCHRONOUS MUTEX LATCH: Immediately lock entry placement to prevent 4Hz tick race conditions
@@ -1198,7 +1345,7 @@ export class AutoPilotManager {
     this.broadcastStatus();
 
     try {
-      await this.executeAutoEntry(sym, side, markPrice, slotMarginMultiplier);
+      await this.executeAutoEntry(sym, side, markPrice, slotMarginMultiplier, score);
     } catch (err) {
       const remaining = this.syncOpenTradesFromDb();
       this.state = remaining.length > 0 ? 'POSITION_OPEN' : 'IDLE';
@@ -1220,7 +1367,8 @@ export class AutoPilotManager {
     symbol: string,
     side: TradeSide,
     markPrice: number,
-    slotMarginMultiplier: number = 1.0
+    slotMarginMultiplier: number = 1.0,
+    weightedScoreOverride?: number
   ): Promise<void> {
     const leverage = this.config.leverage || 10;
     const atr = this.getAtrFn ? this.getAtrFn(symbol) : markPrice * 0.005;
@@ -1348,64 +1496,8 @@ export class AutoPilotManager {
           : balance;
 
       const snapshot = this.getConfluenceForSymbol(symbol).getSnapshot(symbol);
-      const score = snapshot?.compositeScore ?? 75;
-
-      if (this.adaptiveSizingEngine) {
-        const sizing = this.adaptiveSizingEngine.calculateSizing({
-          confluenceScore: score,
-          walletBalance: balance,
-          availableBalance: account.availableBalance,
-          sizingBasisBalance: sizingBasisUsd < balance ? sizingBasisUsd : undefined,
-          leverage,
-          atr14: atr,
-          consecutiveLosses: this.consecutiveLosses,
-        });
-        this.latestSizingBreakdown = sizing;
-
-        if (!sizing.solvencyAirbagOk) {
-          this.state = 'IDLE';
-          this.blockReason = 'BLOCKED_AIRBAG_VIOLATION';
-          this.statusMessage = 'Hard Solvency Airbag: Available balance < 20% of wallet equity';
-          this.broadcastStatus();
-          this.onOrderDispatched?.({
-            symbol,
-            side,
-            action: 'FAILED',
-            price: limitPrice,
-            marginUsd: 0,
-            leverage,
-            atr,
-            errorMessage: 'BLOCKED_AIRBAG_VIOLATION: Available balance below 20% wallet equity reserve',
-          });
-          return;
-        }
-
-        if (sizing.finalMarginPct <= 0 || sizing.marginUsd < 5.0) {
-          this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
-          return;
-        }
-
-        marginUsd = Number((sizing.marginUsd * slotMarginMultiplier).toFixed(2));
-        marginAllocationPct = Number((sizing.finalMarginPct * 100 * slotMarginMultiplier).toFixed(2));
-        if (marginUsd < 5.0) {
-          this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
-          return;
-        }
-      } else {
-        // Size against real wallet balance (1%..20%) while respecting 20% real wallet reserve
-        const maxMarginPct = Math.min(20.0, this.config.marginAllocationPct);
-        const targetMarginUsd = Number(((sizingBasisUsd * maxMarginPct * slotMarginMultiplier) / 100).toFixed(2));
-        const realWalletSpendable = isPropFirmDemoActive
-          ? Math.max(0, Number((account.availableBalance - balance * 0.20).toFixed(2)))
-          : account.availableBalance;
-        marginUsd = Math.min(targetMarginUsd, realWalletSpendable);
-        marginAllocationPct = Number((maxMarginPct * slotMarginMultiplier).toFixed(2));
-
-        if (marginUsd < 5.0) {
-          this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
-          return;
-        }
-      }
+      const score = weightedScoreOverride ?? snapshot?.compositeScore ?? 75;
+      const useSlugsSizing = process.env.SLUGS_ENGINE_ENABLED !== 'false';
 
       const refPrice = markPrice;
       const { stopLoss, tp1, tp2 } = this.computeSlTpLevels(
@@ -1417,19 +1509,112 @@ export class AutoPilotManager {
         snapshot
       );
 
-      // Risk-based notional cap using bounded riskPct (default 0.35%)
-      const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.008;
-      const riskPct = this.config.riskPct ?? 0.35;
-      const targetRiskUsd = Math.max(10, sizingBasisUsd * (riskPct / 100));
-      const riskCappedNotional = slDistPct > 0 ? targetRiskUsd / slDistPct : marginUsd * leverage;
-      let notionalUsd = Math.min(marginUsd * leverage, riskCappedNotional);
-      if (notionalUsd < marginUsd * leverage) {
-        marginUsd = Number((notionalUsd / leverage).toFixed(2));
-        if (sizingBasisUsd > 0) {
-          marginAllocationPct = Number(((marginUsd / sizingBasisUsd) * 100).toFixed(2));
+      let notionalUsd = 0;
+      let targetQty = 0;
+
+      if (useSlugsSizing) {
+        const symUpper = symbol.toUpperCase();
+        const stepSize =
+          this.chasingExecutionEngine?.resolveStepSize?.(symUpper) ??
+          DEFAULT_SYMBOL_RULES[symUpper]?.stepSize ??
+          0.001;
+        const sized = this.slugKernel.computeSizing({
+          sizingBasisUsd,
+          accountSizeUsd: propFirmAccountSizeUsd ?? sizingBasisUsd,
+          availableBalanceUsd: account.availableBalance,
+          marginAllocationPct: this.config.marginAllocationPct,
+          riskPct: this.config.riskPct ?? 0.35,
+          leverage,
+          refPrice,
+          stopLossPrice: stopLoss,
+          slotMarginMultiplier,
+          stepSize,
+        });
+        if (sized.blockedReason === 'AIRBAG_RESERVE') {
+          this.state = 'IDLE';
+          this.blockReason = 'BLOCKED_AIRBAG_VIOLATION';
+          this.statusMessage = 'Hard Solvency Airbag: Available balance < 20% of wallet equity';
+          this.broadcastStatus();
+          return;
         }
+        if (sized.qty <= 0 || sized.marginUsd < 5.0) {
+          this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
+          return;
+        }
+        targetQty = sized.qty;
+        marginUsd = sized.marginUsd;
+        notionalUsd = sized.notionalUsd;
+        marginAllocationPct = sized.marginAllocationPct;
+      } else {
+        if (this.adaptiveSizingEngine) {
+          const sizing = this.adaptiveSizingEngine.calculateSizing({
+            confluenceScore: score,
+            walletBalance: balance,
+            availableBalance: account.availableBalance,
+            sizingBasisBalance: sizingBasisUsd < balance ? sizingBasisUsd : undefined,
+            leverage,
+            atr14: atr,
+            consecutiveLosses: this.consecutiveLosses,
+          });
+          this.latestSizingBreakdown = sizing;
+
+          if (!sizing.solvencyAirbagOk) {
+            this.state = 'IDLE';
+            this.blockReason = 'BLOCKED_AIRBAG_VIOLATION';
+            this.statusMessage = 'Hard Solvency Airbag: Available balance < 20% of wallet equity';
+            this.broadcastStatus();
+            this.onOrderDispatched?.({
+              symbol,
+              side,
+              action: 'FAILED',
+              price: limitPrice,
+              marginUsd: 0,
+              leverage,
+              atr,
+              errorMessage: 'BLOCKED_AIRBAG_VIOLATION: Available balance below 20% wallet equity reserve',
+            });
+            return;
+          }
+
+          if (sizing.finalMarginPct <= 0 || sizing.marginUsd < 5.0) {
+            this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
+            return;
+          }
+
+          marginUsd = Number((sizing.marginUsd * slotMarginMultiplier).toFixed(2));
+          marginAllocationPct = Number((sizing.finalMarginPct * 100 * slotMarginMultiplier).toFixed(2));
+          if (marginUsd < 5.0) {
+            this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
+            return;
+          }
+        } else {
+          const maxMarginPct = Math.min(20.0, this.config.marginAllocationPct);
+          const targetMarginUsd = Number(((sizingBasisUsd * maxMarginPct * slotMarginMultiplier) / 100).toFixed(2));
+          const realWalletSpendable = isPropFirmDemoActive
+            ? Math.max(0, Number((account.availableBalance - balance * 0.20).toFixed(2)))
+            : account.availableBalance;
+          marginUsd = Math.min(targetMarginUsd, realWalletSpendable);
+          marginAllocationPct = Number((maxMarginPct * slotMarginMultiplier).toFixed(2));
+
+          if (marginUsd < 5.0) {
+            this.state = this.openTradeIds.size > 0 ? 'POSITION_OPEN' : 'IDLE';
+            return;
+          }
+        }
+
+        const slDistPct = refPrice > 0 ? Math.abs(refPrice - stopLoss) / refPrice : 0.008;
+        const riskPct = this.config.riskPct ?? 0.35;
+        const targetRiskUsd = Math.max(10, sizingBasisUsd * (riskPct / 100));
+        const riskCappedNotional = slDistPct > 0 ? targetRiskUsd / slDistPct : marginUsd * leverage;
+        notionalUsd = Math.min(marginUsd * leverage, riskCappedNotional);
+        if (notionalUsd < marginUsd * leverage) {
+          marginUsd = Number((notionalUsd / leverage).toFixed(2));
+          if (sizingBasisUsd > 0) {
+            marginAllocationPct = Number(((marginUsd / sizingBasisUsd) * 100).toFixed(2));
+          }
+        }
+        targetQty = Number((notionalUsd / markPrice).toFixed(4));
       }
-      let targetQty = Number((notionalUsd / markPrice).toFixed(4));
 
       // Upcomers $250/trade max risk quantity clamp (fail-closed if <= 0)
       if (this.propFirmRiskGuard) {
@@ -1757,7 +1942,7 @@ export class AutoPilotManager {
           tickSize > 0
             ? Math.max(0, Math.round(Math.abs(effectivePrice - markPrice) / tickSize))
             : 0;
-        const entryFeeRate = filledViaIocFallback ? 0.0005 : 0.0002;
+        const entryFeeRate = filledViaIocFallback ? 0.00055 : 0.0002;
         const realizedFeeUsd = Number((actualNotionalUsd * entryFeeRate).toFixed(4));
         const finalChasingTelemetry: ChasingTelemetrySnapshot = {
           orderId: entryOrderId ?? this.latestChasingState?.orderId ?? tradeId,
@@ -2634,6 +2819,12 @@ export class AutoPilotManager {
     if (trade && trade.status === 'CLOSED') {
       void this.alertNotifier?.notifyTradeClosed(trade);
       this.liveTradeProjectionCb?.(trade);
+      if (
+        trade.symbol &&
+        (trade.exit_reason === 'STOP_LOSS' || trade.exit_reason === 'WATCHDOG_STOP_LOSS')
+      ) {
+        this.lastSlAtBySymbol.set(trade.symbol.toUpperCase(), trade.closed_at ?? Date.now());
+      }
     }
 
     this.statusMessage = null;

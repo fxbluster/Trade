@@ -242,3 +242,90 @@ describe('AlphaRegistry & factor passive checkpointing', () => {
     expect(['LOW_VOL_RANGE', 'HIGH_VOL_TREND']).toContain(out.factorStates.MACRO_REGIME.volatilityRegime);
   });
 });
+
+describe('MarketRecorderService recordMarkPrice & compact buckets', () => {
+  it('writes compact quiet-second slices on flat markPrice and tracks intra-second mo/mh/ml/mc/mcnt extremes', async () => {
+    const dir = makeTempDir();
+    const baseTs = Date.UTC(2026, 11, 20, 1, 35, 40);
+    const recorder = new MarketRecorderService({
+      dir,
+      sliceMs: 1_000,
+      getContextSnapshot: () => ({
+        markPrice: 1580.0, // deliberately shifted next-second mark to test snap.markPrice guard
+        bids: [[1569.4, 10]],
+        asks: [[1569.5, 10]],
+      }),
+    });
+
+    // Quiet second with flat mark price (omits o/h/l/c and mo/mh/ml/mc)
+    (recorder as any).recordMarkPrice('ETHUSDT', 1569.43, baseTs + 100);
+    (recorder as any).recordMarkPrice('ETHUSDT', 1569.43, baseTs + 400);
+    (recorder as any).recordMarkPrice('ETHUSDT', 1569.43, baseTs + 800);
+    await recorder.flushCompleted(baseTs + 1_000);
+
+    // Quiet second with intra-second SL wick spike
+    (recorder as any).recordMarkPrice('ETHUSDT', 1568.9, baseTs + 1_100);
+    (recorder as any).recordMarkPrice('ETHUSDT', 1570.17, baseTs + 1_400);
+    (recorder as any).recordMarkPrice('ETHUSDT', 1569.43, baseTs + 1_800);
+    await recorder.flushCompleted(baseTs + 2_000);
+
+    const lines = fs
+      .readFileSync(path.join(dir, '2026-12-20.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as RecordedMarketSliceLine);
+
+    expect(lines).toHaveLength(2);
+    // Flat quiet second
+    expect(lines[0]!.p).toBe(1569.43);
+    expect(lines[0]!.b).toBe(0);
+    expect(lines[0]!.q).toBe(0);
+    expect(lines[0]!.m).toBe(1569.43);
+    expect((lines[0] as any).mcnt).toBe(3);
+    expect(lines[0]!.o).toBeUndefined();
+    expect(lines[0]!.h).toBeUndefined();
+    expect(lines[0]!.l).toBeUndefined();
+    expect(lines[0]!.c).toBeUndefined();
+    expect((lines[0] as any).mo).toBeUndefined();
+    expect((lines[0] as any).mh).toBeUndefined();
+
+    // Spiked quiet second — snap.markPrice (1580) must NOT overwrite bucket.mc (1569.43)
+    expect((lines[1] as any).mo).toBe(1568.9);
+    expect((lines[1] as any).mh).toBe(1570.17);
+    expect((lines[1] as any).ml).toBe(1568.9);
+    expect((lines[1] as any).mc).toBe(1569.43);
+    expect(lines[1]!.m).toBe(1569.43);
+    expect((lines[1] as any).mcnt).toBe(3);
+  });
+
+  it('preserves trade o/h/l/c independently when recordMarkPrice opens a bucket before recordAggTrade', async () => {
+    const dir = makeTempDir();
+    const baseTs = Date.UTC(2026, 11, 20, 2, 0, 0);
+    const recorder = new MarketRecorderService({
+      dir,
+      sliceMs: 1_000,
+    });
+
+    (recorder as any).recordMarkPrice('SOLUSDT', 60.0, baseTs + 50);
+    (recorder as any).recordMarkPrice('SOLUSDT', 60.5, baseTs + 150);
+    recorder.recordAggTrade('SOLUSDT', 59.9, 2, false, baseTs + 200);
+    recorder.recordAggTrade('SOLUSDT', 60.1, 3, true, baseTs + 500);
+    await recorder.flushCompleted(baseTs + 1_000);
+
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(dir, '2026-12-20.jsonl'), 'utf8').trim()
+    ) as any;
+
+    expect(parsed.o).toBe(59.9);
+    expect(parsed.h).toBe(60.1);
+    expect(parsed.l).toBe(59.9);
+    expect(parsed.c).toBe(60.1);
+    expect(parsed.b).toBe(2);
+    expect(parsed.q).toBe(3);
+    expect(parsed.mo).toBe(60.0);
+    expect(parsed.mh).toBe(60.5);
+    expect(parsed.ml).toBe(60.0);
+    expect(parsed.mc).toBe(60.5);
+    expect(parsed.mcnt).toBe(2);
+  });
+});

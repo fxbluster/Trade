@@ -1385,6 +1385,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       ctx.autoPilotManager?.clearPropFirmBlock();
       ctx.slugsService?.resetAll();
       ctx.parityRadarService?.onPromotionOrYolSwitch();
+      ctx.marketRecorder?.recordStartupCheckpoint(resetNowMs);
 
       sendJson(res, 200, {
         ok: true,
@@ -1607,6 +1608,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
     const resetAt = ctx.shadowArenaService.resetAll();
     ctx.slugsService?.resetAll();
+    ctx.marketRecorder?.recordStartupCheckpoint(Date.now());
     sendJson(res, 200, { ok: true, resetAt });
   });
 

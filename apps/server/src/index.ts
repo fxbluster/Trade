@@ -529,6 +529,7 @@ export async function bootstrapServer(): Promise<{
           cvd: qCtx.cvdEngine.exportState(),
           orderFlow: qCtx.confluenceEngine.orderFlowEngine.exportState(),
           smc: smcEngine.exportState(sym) ?? undefined,
+          alphaRegistry: qCtx.alphaRegistry.exportState(),
         };
       }
       return {
@@ -929,6 +930,11 @@ export async function bootstrapServer(): Promise<{
       rate: event.fundingRate,
       nextTime: event.nextFundingTime,
     });
+    marketRecorder.recordMarkPrice(
+      sym,
+      event.markPrice,
+      event.time && event.time > 0 ? event.time : nowMs
+    );
 
     if (activeBroker.mode === 'LOCAL_PAPER' && 'onMarkPriceTick' in activeBroker) {
       (activeBroker as any).onMarkPriceTick(sym, effectivePrice, nowMs);

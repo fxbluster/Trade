@@ -1,7 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
 import type { KlineCandle } from '@tradeos/shared';
+import type { AlphaRegistrySerializedState } from '../quant/alphaRegistry.js';
 import type { CvdSerializedState } from '../quant/cvd.js';
 import type { OrderFlowSerializedState } from '../quant/orderFlowEngine.js';
 import type { SmcState } from '../quant/nativeSmcEngine.js';
@@ -44,6 +46,7 @@ export interface RecorderSymbolCheckpoint {
   cvd?: CvdSerializedState;
   orderFlow?: OrderFlowSerializedState;
   smc?: SmcState;
+  alphaRegistry?: AlphaRegistrySerializedState;
 }
 
 export interface RecorderStateCheckpoint {
@@ -71,12 +74,17 @@ export interface RecordedMarketSliceLine {
   s: string;
   o?: number;
   p: number;
-  h: number;
-  l: number;
+  h?: number;
+  l?: number;
   c?: number;
   b: number;
   q: number;
   m?: number;
+  mo?: number;
+  mh?: number;
+  ml?: number;
+  mc?: number;
+  mcnt?: number;
   sp?: number;
   f?: number;
   bb?: number;
@@ -92,6 +100,7 @@ export interface RecordedMarketSliceLine {
 
 interface ActiveBucket {
   sliceTs: number;
+  hasTrades: boolean;
   o: number;
   pv: number;
   vol: number;
@@ -100,6 +109,11 @@ interface ActiveBucket {
   c: number;
   buyQty: number;
   sellQty: number;
+  mo: number;
+  mh: number;
+  ml: number;
+  mc: number;
+  mcnt: number;
 }
 
 export interface RecorderFileInfo {
@@ -272,6 +286,77 @@ export class MarketRecorderService {
     await this.flushAll();
   }
 
+  public recordMarkPrice(symbol: string, markPrice: number, tsMs: number = Date.now()): void {
+    if (!this.enabled || !Number.isFinite(markPrice) || markPrice <= 0 || !Number.isFinite(tsMs)) {
+      return;
+    }
+
+    const sym = symbol.toUpperCase();
+    const rawSliceTs = Math.floor(tsMs / this.sliceMs) * this.sliceMs;
+    const lastFlushed = this.lastEnqueuedSliceBySym.get(sym);
+    const sliceTs =
+      lastFlushed !== undefined && rawSliceTs <= lastFlushed
+        ? lastFlushed + this.sliceMs
+        : rawSliceTs;
+    const existing = this.activeBuckets.get(sym);
+
+    if (existing && existing.sliceTs < sliceTs) {
+      this.enqueueBucket(sym, existing);
+      this.activeBuckets.set(sym, {
+        sliceTs,
+        hasTrades: false,
+        o: markPrice,
+        pv: 0,
+        vol: 0,
+        h: markPrice,
+        l: markPrice,
+        c: markPrice,
+        buyQty: 0,
+        sellQty: 0,
+        mo: markPrice,
+        mh: markPrice,
+        ml: markPrice,
+        mc: markPrice,
+        mcnt: 1,
+      });
+      return;
+    }
+
+    if (!existing) {
+      this.activeBuckets.set(sym, {
+        sliceTs,
+        hasTrades: false,
+        o: markPrice,
+        pv: 0,
+        vol: 0,
+        h: markPrice,
+        l: markPrice,
+        c: markPrice,
+        buyQty: 0,
+        sellQty: 0,
+        mo: markPrice,
+        mh: markPrice,
+        ml: markPrice,
+        mc: markPrice,
+        mcnt: 1,
+      });
+      return;
+    }
+
+    if (existing.mcnt === 0) {
+      existing.mo = markPrice;
+      existing.mh = markPrice;
+      existing.ml = markPrice;
+      existing.mc = markPrice;
+      existing.mcnt = 1;
+    } else {
+      if (markPrice > existing.mh) existing.mh = markPrice;
+      if (markPrice < existing.ml) existing.ml = markPrice;
+      existing.mc = markPrice;
+      existing.mcnt += 1;
+    }
+  }
+
   public recordAggTrade(
     symbol: string,
     price: number,
@@ -297,6 +382,7 @@ export class MarketRecorderService {
       this.enqueueBucket(sym, existing);
       this.activeBuckets.set(sym, {
         sliceTs,
+        hasTrades: true,
         o: price,
         pv: price * qty,
         vol: qty,
@@ -305,6 +391,11 @@ export class MarketRecorderService {
         c: price,
         buyQty: isBuyerMaker ? 0 : qty,
         sellQty: isBuyerMaker ? qty : 0,
+        mo: 0,
+        mh: 0,
+        ml: 0,
+        mc: 0,
+        mcnt: 0,
       });
       return;
     }
@@ -312,6 +403,7 @@ export class MarketRecorderService {
     if (!existing) {
       this.activeBuckets.set(sym, {
         sliceTs,
+        hasTrades: true,
         o: price,
         pv: price * qty,
         vol: qty,
@@ -320,7 +412,25 @@ export class MarketRecorderService {
         c: price,
         buyQty: isBuyerMaker ? 0 : qty,
         sellQty: isBuyerMaker ? qty : 0,
+        mo: 0,
+        mh: 0,
+        ml: 0,
+        mc: 0,
+        mcnt: 0,
       });
+      return;
+    }
+
+    if (!existing.hasTrades) {
+      existing.hasTrades = true;
+      existing.o = price;
+      existing.pv = price * qty;
+      existing.vol = qty;
+      existing.h = price;
+      existing.l = price;
+      existing.c = price;
+      existing.buyQty = isBuyerMaker ? 0 : qty;
+      existing.sellQty = isBuyerMaker ? qty : 0;
       return;
     }
 
@@ -359,22 +469,49 @@ export class MarketRecorderService {
       this.lastEnqueuedSliceBySym.set(symbol, bucket.sliceTs);
     }
     const snap = this.getContextSnapshot?.(symbol);
-    const vwap = bucket.vol > 0 ? bucket.pv / bucket.vol : bucket.h;
-    const roundedVwap = Number(vwap.toFixed(6));
-    const lineObj: RecordedMarketSliceLine = {
-      t: bucket.sliceTs,
-      s: symbol,
-      o: bucket.o,
-      p: roundedVwap,
-      h: bucket.h,
-      l: bucket.l,
-      ...(bucket.c !== roundedVwap ? { c: bucket.c } : {}),
-      b: Number(bucket.buyQty.toFixed(4)),
-      q: Number(bucket.sellQty.toFixed(4)),
-    };
+    let lineObj: RecordedMarketSliceLine;
+    if (bucket.hasTrades) {
+      const vwap = bucket.vol > 0 ? bucket.pv / bucket.vol : bucket.h;
+      const roundedVwap = Number(vwap.toFixed(6));
+      lineObj = {
+        t: bucket.sliceTs,
+        s: symbol,
+        o: bucket.o,
+        p: roundedVwap,
+        h: bucket.h,
+        l: bucket.l,
+        ...(bucket.c !== roundedVwap ? { c: bucket.c } : {}),
+        b: Number(bucket.buyQty.toFixed(4)),
+        q: Number(bucket.sellQty.toFixed(4)),
+      };
+    } else {
+      lineObj = {
+        t: bucket.sliceTs,
+        s: symbol,
+        p: bucket.mc,
+        b: 0,
+        q: 0,
+      };
+    }
+
+    if (bucket.mcnt > 0) {
+      lineObj.m = bucket.mc;
+      lineObj.mcnt = bucket.mcnt;
+      if (bucket.mh !== bucket.ml || bucket.mo !== bucket.mc) {
+        lineObj.mo = bucket.mo;
+        lineObj.mh = bucket.mh;
+        lineObj.ml = bucket.ml;
+        lineObj.mc = bucket.mc;
+      }
+    }
 
     if (snap) {
-      if (typeof snap.markPrice === 'number' && Number.isFinite(snap.markPrice) && snap.markPrice > 0) {
+      if (
+        bucket.mcnt === 0 &&
+        typeof snap.markPrice === 'number' &&
+        Number.isFinite(snap.markPrice) &&
+        snap.markPrice > 0
+      ) {
         lineObj.m = snap.markPrice;
       }
       if (typeof snap.spotPrice === 'number' && Number.isFinite(snap.spotPrice) && snap.spotPrice > 0) {
@@ -479,11 +616,11 @@ export class MarketRecorderService {
         const dst = `${src}.gz`;
         try {
           if (!fs.existsSync(dst)) {
-            const raw = await fs.promises.readFile(src);
-            const gz = await new Promise<Buffer>((resolve, reject) => {
-              zlib.gzip(raw, (err, out) => (err ? reject(err) : resolve(out)));
-            });
-            await fs.promises.writeFile(dst, gz);
+            await pipeline(
+              fs.createReadStream(src),
+              zlib.createGzip(),
+              fs.createWriteStream(dst)
+            );
           }
           await fs.promises.rm(src, { force: true });
         } catch {

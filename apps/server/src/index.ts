@@ -629,6 +629,8 @@ export async function bootstrapServer(): Promise<{
   });
   wsHub = createdWsHub;
 
+  let projectLiveTradeToSlugs: ((trade: import('@tradeos/shared').TradeRecord) => void) | null = null;
+
   // 8. Initialize TradeManager Atomic Orchestrator
   const tradeManager = new TradeManager({
     db,
@@ -652,6 +654,7 @@ export async function bootstrapServer(): Promise<{
           liveWalletBalanceUsd: lastWalletBalanceUsd,
         });
       }
+      projectLiveTradeToSlugs?.(trade);
       void alertNotifier.notifyTradeClosed(trade);
     },
   });
@@ -732,7 +735,7 @@ export async function bootstrapServer(): Promise<{
     onAnchorTwinBalance: (bal) => slugsService.anchorTwinBalance(bal),
   });
 
-  autoPilotManager.setLiveTradeProjectionCallback((trade) => {
+  projectLiveTradeToSlugs = (trade) => {
     const activeYol = regimeChampionManagerRef?.getStatus().activeYol ?? 'YOL_3_CHOP';
     const canliId = slugsService.getCanliVariantId(activeYol);
     const canliCfg = slugsService.getSlugConfig(canliId);
@@ -775,7 +778,8 @@ export async function bootstrapServer(): Promise<{
     if (trade.status === 'CLOSED') {
       parityRadarService.evaluate(canliId, canliCfg?.configEpoch ?? 1);
     }
-  });
+  };
+  autoPilotManager.setLiveTradeProjectionCallback(projectLiveTradeToSlugs);
 
   const regimeDetector = new RegimeDetectorService(settingsRepo);
   const regimeChampionManager = new RegimeChampionManager({
@@ -1018,8 +1022,9 @@ export async function bootstrapServer(): Promise<{
     if (process.env.SLUGS_ENGINE_ENABLED !== 'false') {
       const depthRaw = ctx.confluenceEngine.orderFlowEngine.getDepth();
       const hasRealL2 = depthRaw.bids.length > 0 && depthRaw.asks.length > 0;
-      const bestBid = depthRaw.bids[0]?.price ?? effectivePrice;
-      const bestAsk = depthRaw.asks[0]?.price ?? effectivePrice;
+      const symTick = resolveSymbolTickSize(sym);
+      const bestBid = hasRealL2 ? depthRaw.bids[0].price : Math.max(symTick, effectivePrice - symTick);
+      const bestAsk = hasRealL2 ? depthRaw.asks[0].price : effectivePrice + symTick;
       const depthSnap = hasRealL2
         ? { bids: depthRaw.bids, asks: depthRaw.asks, updatedAt: nowMs }
         : null;
@@ -1107,10 +1112,7 @@ export async function bootstrapServer(): Promise<{
             );
           }
           propFirmRiskGuard.evaluateLiveEquity({
-            realizedCyclePnlUsd:
-              isLiveBrokerMode(activeBroker.mode) && lastSyncedBrokerRealizedPnlUsd !== null
-                ? lastSyncedBrokerRealizedPnlUsd
-                : propFirmRiskGuard.getCurrentRealizedCyclePnl(),
+            realizedCyclePnlUsd: propFirmRiskGuard.getCurrentRealizedCyclePnl(),
             unrealizedPnlUsd: liveUnrealizedPnl,
             liveWalletBalanceUsd: lastWalletBalanceUsd,
             hasOpenPosition: Boolean(openPos),

@@ -482,17 +482,28 @@ export class SlugsService {
     });
     if (sizing.qty <= 0) return;
 
-    try {
-      const ord = await vb.openOrder({
+    const placeVirtualEntry = async (px: number) =>
+      vb.openOrder({
         symbol,
         side,
         orderType: 'LIMIT',
         timeInForce: 'GTX',
-        limitPrice,
+        limitPrice: px,
         marginUsd: sizing.marginUsd,
         leverage: st.config.leverage,
         quantity: sizing.qty,
       });
+
+    try {
+      let placedLimitPrice = limitPrice;
+      let ord;
+      try {
+        ord = await placeVirtualEntry(placedLimitPrice);
+      } catch {
+        // Mirror ChasingExecutionEngine: step back 2 passive ticks on PostOnly rejection instead of dropping the entry
+        placedLimitPrice = computeMakerChasePrice(side, bbo, tickSize, 2, true);
+        ord = await placeVirtualEntry(placedLimitPrice);
+      }
 
       if (ord.status === 'FILLED' && ord.executedQty > 0) {
         await this.recordFilledVirtualEntry(st, vb, mode, {
@@ -513,7 +524,7 @@ export class SlugsService {
           side,
           orderId: ord.orderId,
           qty: sizing.qty,
-          limitPrice,
+          limitPrice: placedLimitPrice,
           anchorPrice: markPrice,
           leverage: st.config.leverage,
           tickSize,
@@ -531,7 +542,7 @@ export class SlugsService {
         };
       }
     } catch {
-      // PostOnlyRejectedError if BBO crossed mid-tick; skip entry cleanly just like Bybit GTX
+      // PostOnlyRejectedError persisted even after passive backoff; skip entry cleanly
     }
   }
 

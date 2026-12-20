@@ -612,13 +612,19 @@ export class AutoPilotManager {
     this.oppositeConsensusTickCount = 0;
     this.peakPriceByTrade.clear();
     this.worstPriceByTrade.clear();
+    this.openTradeIds.clear();
     this.consecutiveLosses = 0;
     this.cooldownUntil = 0;
     this.cycleStartedAtMs = nowMs;
     try {
       this.settingsRepo.delete('autopilot_cooldown_until');
     } catch {}
-    if (this.state === 'COOLDOWN_ACTIVE' || this.state === 'BLOCKED_SESSION_TRADE_CAP') {
+    const hasActiveDbPosition = this.tradesRepo.getActivePositions(this.broker.mode).length > 0;
+    if (
+      this.state === 'COOLDOWN_ACTIVE' ||
+      this.state === 'BLOCKED_SESSION_TRADE_CAP' ||
+      (this.state === 'POSITION_OPEN' && !hasActiveDbPosition)
+    ) {
       this.state = 'IDLE';
       this.blockReason = null;
       this.statusMessage = null;

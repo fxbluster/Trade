@@ -680,10 +680,10 @@ export class SlugExecutionEngine {
       if (markPrice > trade.worst_price) trade.worst_price = markPrice;
     }
 
-    // 1. Watchdog SL parity (+-0.03% buffer)
+    // 1. Watchdog SL parity (+-0.03% buffer beyond SL, matching AutoPilotManager)
     const slHit = isLong
-      ? markPrice <= trade.stop_loss * (1 + this.watchdogSlBufferPct)
-      : markPrice >= trade.stop_loss * (1 - this.watchdogSlBufferPct);
+      ? markPrice <= trade.stop_loss * (1 - this.watchdogSlBufferPct)
+      : markPrice >= trade.stop_loss * (1 + this.watchdogSlBufferPct);
     if (slHit) {
       const reason = trade.is_breakeven ? 'BREAKEVEN' : 'STOP_LOSS';
       return this.closeManagedTrade(state, trade, markPrice, reason, tick.nowMs, broker);

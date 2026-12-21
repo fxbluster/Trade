@@ -656,6 +656,7 @@ export async function bootstrapServer(): Promise<{
         });
       }
       projectLiveTradeToSlugs?.(trade);
+      autoPilotManagerRef?.notifyExternalTradeClosed(trade);
       void alertNotifier.notifyTradeClosed(trade);
     },
   });

@@ -185,6 +185,7 @@ export class AutoPilotManager {
   private gateBlocksRepo: GateBlocksRepo;
   private lastGateBlockLogAt: Map<string, number> = new Map();
   private recordedClosedTradeIds: Set<string> = new Set();
+  private handledClosedTradeIds: Set<string> = new Set();
   private isManagingPosition: boolean = false;
   private isManagingSymbol: Set<string> = new Set();
   private isPlacingEntry: boolean = false;
@@ -613,6 +614,8 @@ export class AutoPilotManager {
     this.peakPriceByTrade.clear();
     this.worstPriceByTrade.clear();
     this.openTradeIds.clear();
+    this.recordedClosedTradeIds.clear();
+    this.handledClosedTradeIds.clear();
     this.consecutiveLosses = 0;
     this.cooldownUntil = 0;
     this.cycleStartedAtMs = nowMs;
@@ -2802,9 +2805,27 @@ export class AutoPilotManager {
   }
 
   /**
+   * Idempotent external close notification (e.g. exchange-triggered SL/TP handled by TradeManager)
+   * so consecutiveLosses, Circuit Breaker cooldown, lastSlAtBySymbol, and lastExitTime stay in 1:1
+   * parity with SlugExecutionEngine.
+   */
+  public notifyExternalTradeClosed(trade: TradeRecord | null): void {
+    if (!trade || trade.status !== 'CLOSED') return;
+    if (trade.id && this.handledClosedTradeIds.has(trade.id)) return;
+    this.handlePositionClosed(trade);
+  }
+
+  /**
    * Post-exit handling: evaluates consecutive losses, circuit breaker, and 180s re-entry lockout.
    */
   private handlePositionClosed(trade: TradeRecord | null): void {
+    if (trade?.id && this.handledClosedTradeIds.has(trade.id)) {
+      return;
+    }
+    if (trade?.id && trade.status === 'CLOSED') {
+      this.handledClosedTradeIds.add(trade.id);
+    }
+
     if (
       this.propFirmRiskGuard &&
       trade &&

@@ -1417,4 +1417,67 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
       h.db.close();
     }
   });
+
+  it('triggers 60m Circuit Breaker cooldown on 2 consecutive exchange-triggered STOP_LOSS closes via notifyExternalTradeClosed (and stays idempotent)', () => {
+    const db = initializeDatabase(':memory:');
+    const broker = new VirtualBroker({ initialBalanceUsd: 5000 });
+    const tm = new TradeManager({ db, broker, brokerMode: 'BYBIT_TESTNET' });
+    const ap = new AutoPilotManager({
+      db,
+      tradeManager: tm,
+      broker,
+      confluenceEngine: { getSnapshot: () => null } as any,
+      getMarkPrice: () => 60,
+    });
+    ap.updateConfig({
+      enabled: true,
+      circuitBreakerConsecutiveLosses: 2,
+      circuitBreakerCooldownMs: 60 * 60 * 1000,
+    });
+
+    const sl1 = {
+      id: 'ext_sl_1',
+      symbol: 'ETHUSDT',
+      broker_mode: 'BYBIT_TESTNET',
+      side: 'SELL',
+      status: 'CLOSED',
+      entry_price: 1532.89,
+      exit_price: 1553.03,
+      quantity: 0.88,
+      remaining_qty: 0,
+      leverage: 10,
+      margin_usd: 135,
+      realized_pnl: -17.72,
+      fees_usd: 1.02,
+      exit_reason: 'STOP_LOSS',
+      opened_at: Date.now() - 3600_000,
+      closed_at: Date.now() - 1800_000,
+    } as any;
+
+    const sl2 = {
+      ...sl1,
+      id: 'ext_sl_2',
+      symbol: 'XRPUSDT',
+      side: 'BUY',
+      entry_price: 0.7892,
+      exit_price: 0.7824,
+      realized_pnl: -17.37,
+      fees_usd: 1.5,
+      closed_at: Date.now(),
+    } as any;
+
+    // Calling twice for the same trade ID must NOT double-increment consecutiveLosses
+    ap.notifyExternalTradeClosed(sl1);
+    ap.notifyExternalTradeClosed(sl1);
+    expect(ap.getState()).toBe('IDLE');
+    expect(ap.isCooldownActive()).toBe(false);
+
+    // Second distinct exchange STOP_LOSS must trigger 60m Circuit Breaker (matching SlugExecutionEngine)
+    ap.notifyExternalTradeClosed(sl2);
+    expect(ap.getState()).toBe('COOLDOWN_ACTIVE');
+    expect(ap.isCooldownActive()).toBe(true);
+    expect(ap.getCooldownRemainingSec()).toBeGreaterThan(3500);
+
+    db.close();
+  });
 });

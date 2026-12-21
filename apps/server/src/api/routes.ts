@@ -1383,6 +1383,7 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
       const resetNowMs = Date.now();
       ctx.autoPilotManager?.resetAllRuntimeLocks(resetNowMs);
       ctx.autoPilotManager?.clearPropFirmBlock();
+      ctx.shadowArenaService?.resetAll();
       ctx.slugsService?.resetAll();
       ctx.parityRadarService?.onPromotionOrYolSwitch();
       ctx.marketRecorder?.recordStartupCheckpoint(resetNowMs);

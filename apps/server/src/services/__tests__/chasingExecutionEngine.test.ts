@@ -145,4 +145,89 @@ describe('ChasingExecutionEngine symbol tickSize & precision [DEF-01 / ARCH-13]'
     expect(engine2.computeTargetBuy(0.5, 0.5002, 0.0001)).toBe(0.4998);
     expect(engine2.computeTargetSell(0.5, 0.5002, 0.0001)).toBe(0.5004);
   });
+
+  it('retries once on TERMINAL cancel within timeout window when price stays within 0.20% guard', async () => {
+    const engine = new ChasingExecutionEngine(createMockBroker(), {
+      debouncMs: 20,
+      timeoutMs: 12_000,
+    });
+
+    const placedPrices: number[] = [];
+    let checks = 0;
+    const result = await engine.chase({
+      symbol: 'ETHUSDT',
+      side: 'SELL',
+      quantity: 1.18,
+      anchorPrice: 1498.05,
+      getDepth: async () => ({ bestBid: 1498.0, bestAsk: 1498.07 }),
+      checkFill: async () => {
+        checks += 1;
+        if (checks === 1) return { status: 'TERMINAL', reason: 'POST_ONLY_REJECTED' };
+        return { status: 'FILLED', fillPrice: 1498.07, fillQty: 1.18 };
+      },
+      placeOrder: async (price) => {
+        placedPrices.push(price);
+        return `ord_eth_${placedPrices.length}`;
+      },
+    });
+
+    expect(placedPrices).toHaveLength(2);
+    expect(result.status).toBe('FILLED');
+    expect(result.orderId).toBe('ord_eth_2');
+    expect(result.amendCount).toBe(1);
+  });
+
+  it('does not retry on TERMINAL cancel when price exceeds 0.20% runaway guard', async () => {
+    const engine = new ChasingExecutionEngine(createMockBroker(), {
+      debouncMs: 20,
+      timeoutMs: 12_000,
+    });
+
+    const placedPrices: number[] = [];
+    let depthCalls = 0;
+    const result = await engine.chase({
+      symbol: 'ETHUSDT',
+      side: 'SELL',
+      quantity: 1.18,
+      anchorPrice: 1500.0,
+      getDepth: async () => {
+        depthCalls += 1;
+        if (depthCalls === 1) return { bestBid: 1500.0, bestAsk: 1500.1 };
+        // >0.20% away from anchor 1500.0
+        return { bestBid: 1495.0, bestAsk: 1495.1 };
+      },
+      checkFill: async () => ({ status: 'TERMINAL', reason: 'POST_ONLY_REJECTED' }),
+      placeOrder: async (price) => {
+        placedPrices.push(price);
+        return `ord_eth_${placedPrices.length}`;
+      },
+    });
+
+    expect(placedPrices).toHaveLength(1);
+    expect(result.status).toBe('CANCELLED');
+  });
+
+  it('stops after at most one TERMINAL retry without looping', async () => {
+    const engine = new ChasingExecutionEngine(createMockBroker(), {
+      debouncMs: 20,
+      timeoutMs: 12_000,
+    });
+
+    const placedPrices: number[] = [];
+    const result = await engine.chase({
+      symbol: 'ETHUSDT',
+      side: 'SELL',
+      quantity: 1.18,
+      anchorPrice: 1500.0,
+      getDepth: async () => ({ bestBid: 1500.0, bestAsk: 1500.1 }),
+      checkFill: async () => ({ status: 'TERMINAL', reason: 'POST_ONLY_REJECTED' }),
+      placeOrder: async (price) => {
+        placedPrices.push(price);
+        return `ord_eth_${placedPrices.length}`;
+      },
+    });
+
+    expect(placedPrices).toHaveLength(2);
+    expect(result.status).toBe('CANCELLED');
+  });
 });

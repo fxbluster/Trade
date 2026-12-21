@@ -374,6 +374,7 @@ export class ChasingExecutionEngine {
 
     let lastAmendTime = startTime;
     let currentPrice = initialPrice;
+    let terminalRetriesUsed = 0;
 
     // Polling loop: >= 300ms intervals to stay within exchange API weight limits
     while (true) {
@@ -426,6 +427,35 @@ export class ChasingExecutionEngine {
       }
       if (fill) {
         if (fill.status === 'TERMINAL') {
+          if (
+            terminalRetriesUsed < 1 &&
+            now - startTime < this.timeoutMs &&
+            this.state!.amendCount < this.maxAmendments
+          ) {
+            terminalRetriesUsed += 1;
+            await this.sleepFn(250);
+            if (this.nowFn() - startTime < this.timeoutMs) {
+              const freshDepth = await params.getDepth();
+              const requotedPrice = this.computeTarget(side, freshDepth.bestBid, freshDepth.bestAsk, tickSize);
+              const deviation = anchorPrice > 0 ? Math.abs(requotedPrice - anchorPrice) / anchorPrice : 0;
+              if (deviation <= this.maxDeviationPct) {
+                try {
+                  orderId = await params.placeOrder(requotedPrice);
+                  currentPrice = requotedPrice;
+                  lastAmendTime = this.nowFn();
+                  this.setState({
+                    orderId,
+                    amendCount: this.state!.amendCount + 1,
+                    currentLimitPrice: currentPrice,
+                    status: 'CHASING',
+                  });
+                  continue;
+                } catch {
+                  // Fall through to terminal CANCELLED if re-place fails
+                }
+              }
+            }
+          }
           this.setState({
             active: false,
             status: 'CANCELLED',

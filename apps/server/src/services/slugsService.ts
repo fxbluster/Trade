@@ -438,7 +438,7 @@ export class SlugsService {
           atr: prevChase.atr,
           score: prevChase.score,
           isMaker: chaseRes.isMaker ?? true,
-          clusters: prevChase.clusters ?? extra?.clusters,
+          clusters: extra?.clusters ?? prevChase.clusters,
           useClusterTp1: Boolean(snapshot?.macroRegime),
           nowMs,
         });

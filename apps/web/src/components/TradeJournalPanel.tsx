@@ -168,6 +168,9 @@ export const TradeJournalPanel: React.FC = () => {
   const [replayTrade, setReplayTrade] = useState<TradeRecord | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string>(STRATEGY_MILESTONES[0]?.version ?? 'ALL');
   const [shadowStartedAt, setShadowStartedAt] = useState<number | null>(null);
+  const [liveVariantByTradeId, setLiveVariantByTradeId] = useState<
+    Record<string, { variantId: string; regimeId?: string }>
+  >({});
   const propFirmStatus = useMarketStore((s) => s.propFirmStatus);
   const regimeStatus = useMarketStore((s) => s.regimeStatus);
   const activeCycle = propFirmStatus?.cycle ?? null;
@@ -199,7 +202,25 @@ export const TradeJournalPanel: React.FC = () => {
     regimeStatus?.regimes?.find((r) => r.regimeId === regimeStatus.activeYol)?.championVariantId ??
     null;
 
-  const resolveWingForTrade = (tradeTs: number): string | null => {
+  const resolveVariantLabel = (variantId: string, regimeId?: string): string => {
+    const regimeMatch = regimeStatus?.regimes?.find(
+      (r) => r.championVariantId === variantId || (regimeId && r.regimeId === regimeId && r.championVariantId === variantId)
+    );
+    if (regimeMatch?.championName) return regimeMatch.championName;
+    if (variantId === 'v28_sweep_reclaim') return 'Yol 3.1: Sweep & Reclaim';
+    if (variantId === 'v29_bear_2_1') return 'Yol 2.1: Sweep & Reclaim';
+    if (variantId === 'v29_bull_1_1') return 'Yol 1.1: Trend Runner';
+    if (variantId === 'v29_panic_4_1') return 'Yol 4.1: Panic Shield';
+    return formatWingShort(variantId);
+  };
+
+  const resolveWingForTrade = (tradeTs: number, tradeId?: string): string | null => {
+    if (tradeId) {
+      const exact = liveVariantByTradeId[tradeId];
+      if (exact?.variantId) {
+        return resolveVariantLabel(exact.variantId, exact.regimeId);
+      }
+    }
     for (const p of promotionsDesc) {
       if (tradeTs >= p.promotedAt) {
         return formatWingShort(p.toVariantId);
@@ -215,12 +236,24 @@ export const TradeJournalPanel: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const [data, lb] = await Promise.all([
+      const [data, lb, liveSlugs] = await Promise.all([
         apiClient.getJournal(500, 0),
         apiClient.getShadowLeaderboard().catch(() => null),
+        apiClient.getSlugsTrades(undefined, 200, 'LIVE').catch(() => null),
       ]);
       setJournal(data);
       if (lb?.startedAt) setShadowStartedAt(lb.startedAt);
+      if (liveSlugs?.trades) {
+        const nextMap: Record<string, { variantId: string; regimeId?: string }> = {};
+        for (const st of liveSlugs.trades) {
+          const cleanId = st.id.replace(/^live_/, '');
+          nextMap[cleanId] = {
+            variantId: st.variant_id,
+            regimeId: (st as { regime_id?: string }).regime_id,
+          };
+        }
+        setLiveVariantByTradeId(nextMap);
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to load trade journal');
     } finally {
@@ -847,7 +880,7 @@ export const TradeJournalPanel: React.FC = () => {
                       })
                     : '--';
 
-                  const wingBadge = resolveWingForTrade(tradeTs);
+                  const wingBadge = resolveWingForTrade(tradeTs, t.id);
                   rows.push(
                     <tr key={t.id} className="hover:bg-[#151d2c]/30 transition-colors">
                       <td className="py-2 px-2 text-[#7d8590] whitespace-nowrap">{dateStr}</td>

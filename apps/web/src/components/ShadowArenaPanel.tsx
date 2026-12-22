@@ -850,7 +850,13 @@ export const ShadowArenaPanel: React.FC = () => {
                           markers.push({
                             ts: 1797977900000,
                             badge: 'AYAR DƏYİŞİKLİYİ',
-                            label: '23.12, 02:18 · Audit düzəlişi (cc0968d)',
+                            label: '23.12, 02:18 · Audit düzəlişi + staleBe 0.45% (cc0968d)',
+                          });
+                        } else {
+                          markers.push({
+                            ts: 1797977900000,
+                            badge: 'AYAR DƏYİŞİKLİYİ',
+                            label: '23.12, 02:18 · staleRecoveryBePct 0.45% (cc0968d)',
                           });
                         }
                         markers.sort((a, b) => b.ts - a.ts);

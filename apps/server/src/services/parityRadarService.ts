@@ -10,6 +10,7 @@ export interface ParityRadarOptions {
   getLiveSizingBasisUsd: () => number;
   onDiscardTwin?: () => void;
   onAnchorTwinBalance?: (balanceUsd: number) => void;
+  onRecordCheckpoint?: (nowMs: number) => void;
   settlementGraceMs?: number;
   pnlDriftThresholdUsd?: number;
   nowMs?: () => number;
@@ -26,6 +27,7 @@ export class ParityRadarService {
   private readonly getLiveSizingBasisUsd: () => number;
   private readonly onDiscardTwin?: () => void;
   private readonly onAnchorTwinBalance?: (balanceUsd: number) => void;
+  private readonly onRecordCheckpoint?: (nowMs: number) => void;
   private readonly settlementGraceMs: number;
   private readonly pnlDriftThresholdUsd: number;
   private readonly nowFn: () => number;
@@ -38,6 +40,7 @@ export class ParityRadarService {
     this.getLiveSizingBasisUsd = opts.getLiveSizingBasisUsd;
     this.onDiscardTwin = opts.onDiscardTwin;
     this.onAnchorTwinBalance = opts.onAnchorTwinBalance;
+    this.onRecordCheckpoint = opts.onRecordCheckpoint;
     this.settlementGraceMs = opts.settlementGraceMs ?? 15_000;
     this.pnlDriftThresholdUsd = opts.pnlDriftThresholdUsd ?? 15.0;
     this.nowFn = opts.nowMs ?? (() => Date.now());
@@ -100,6 +103,7 @@ export class ParityRadarService {
     const now = this.nowFn();
     this.onDiscardTwin?.();
     this.onAnchorTwinBalance?.(this.getLiveSizingBasisUsd());
+    this.onRecordCheckpoint?.(now);
     this.status = {
       clean: true,
       driftDetected: false,
@@ -127,6 +131,7 @@ export class ParityRadarService {
     const now = this.nowFn();
     this.onDiscardTwin?.();
     this.onAnchorTwinBalance?.(this.getLiveSizingBasisUsd());
+    this.onRecordCheckpoint?.(now);
     this.status = {
       clean: true,
       driftDetected: false,

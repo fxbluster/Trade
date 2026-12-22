@@ -735,6 +735,7 @@ export async function bootstrapServer(): Promise<{
     getLiveSizingBasisUsd: () => autoPilotManager.getSizingBasisUsd(),
     onDiscardTwin: () => slugsService.discardTwin(),
     onAnchorTwinBalance: (bal) => slugsService.anchorTwinBalance(bal),
+    onRecordCheckpoint: (ts) => marketRecorder.recordStartupCheckpoint(ts),
   });
 
   projectLiveTradeToSlugs = (trade) => {

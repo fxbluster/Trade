@@ -819,6 +819,18 @@ export const ShadowArenaPanel: React.FC = () => {
                           'v28_tight_defense',
                           'v28_multi_slot_3',
                         ]);
+                        const YOL2_TUNED_IDS = new Set([
+                          'v29_bear_2_1',
+                          'v29_bear_2_2',
+                          'v29_bear_2_3',
+                          'v29_bear_2_4',
+                          'v29_bear_2_5',
+                          'v29_bear_2_6',
+                          'v29_bear_2_7',
+                          'v29_bear_2_8',
+                          'v29_bear_2_9',
+                          'v29_bear_2_10',
+                        ]);
                         const markers: Array<{ ts: number; badge: string; label: string }> = [];
                         if (slugRow?.editedAt) {
                           markers.push({
@@ -832,6 +844,13 @@ export const ShadowArenaPanel: React.FC = () => {
                             ts: 1797943740000,
                             badge: 'AYAR DƏYİŞİKLİYİ',
                             label: '22.12, 16:49 · Audit düzəlişi (65db779)',
+                          });
+                        }
+                        if (YOL2_TUNED_IDS.has(selectedVariantId)) {
+                          markers.push({
+                            ts: 1797977900000,
+                            badge: 'AYAR DƏYİŞİKLİYİ',
+                            label: '23.12, 02:18 · Audit düzəlişi (cc0968d)',
                           });
                         }
                         markers.sort((a, b) => b.ts - a.ts);

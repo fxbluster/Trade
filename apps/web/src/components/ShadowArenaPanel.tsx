@@ -806,41 +806,95 @@ export const ShadowArenaPanel: React.FC = () => {
                         </td>
                       </tr>
                     ) : (
-                      closedTrades.map((t) => {
-                        const net = t.realized_pnl_usd - t.fees_usd;
-                        return (
-                          <tr key={t.id} className="border-b border-[#151d2c]/60 hover:bg-[#0e1420]/60">
-                            <td className="py-1.5 px-2 text-[#7d8590]">{formatTimeFull(t.closed_at ?? t.opened_at)}</td>
-                            <td className="py-1.5 px-2 font-semibold text-[#e6edf3]">{t.symbol}</td>
-                            <td className={`py-1.5 px-2 font-semibold ${t.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>{t.side}</td>
-                            <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.entry_price}</td>
-                            <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.exit_price ?? '—'}</td>
-                            <td className="py-1.5 px-2 text-right text-[#7d8590]">{t.score}</td>
-                            <td className={`py-1.5 px-2 text-right ${t.realized_pnl_usd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                              {formatUsd(t.realized_pnl_usd, true)}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-[#f0b90b]">-{formatUsd(t.fees_usd)}</td>
-                            <td className={`py-1.5 px-2 text-right font-semibold ${net >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
-                              {formatUsd(net, true)}
-                            </td>
-                            <td className="py-1.5 px-2">
-                              <span className="px-1.5 py-0.5 rounded bg-[#151d2c] text-[#e6edf3] text-[10px]">
-                                {t.exit_reason ?? t.status}
-                              </span>
-                            </td>
-                            <td className="py-1.5 px-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => setReplayTrade(toChartTrade(t))}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#2962ff]/40 bg-[#2962ff]/10 text-[#58a6ff] hover:bg-[#2962ff]/20"
-                              >
-                                <CandlestickChart className="w-3 h-3" />
-                                <span>Bax</span>
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
+                      (() => {
+                        const slugRow = slugsMeta?.slugs?.find((s) => s.variantId === selectedVariantId);
+                        const YOL3_TUNED_IDS = new Set([
+                          'v28_fast_be_xrp',
+                          'v28_chop_scalp',
+                          'v28_trend_rider',
+                          'v28_sniper_78',
+                          'v28_majors_only',
+                          'v28_alts_strict',
+                          'v28_micro_pure',
+                          'v28_tight_defense',
+                          'v28_multi_slot_3',
+                        ]);
+                        const markers: Array<{ ts: number; badge: string; label: string }> = [];
+                        if (slugRow?.editedAt) {
+                          markers.push({
+                            ts: slugRow.editedAt,
+                            badge: `DƏYİŞİKLİK (E${slugRow.configEpoch ?? 1})`,
+                            label: `${formatTimeFull(slugRow.editedAt)} · Variant ayarları yeniləndi`,
+                          });
+                        }
+                        if (YOL3_TUNED_IDS.has(selectedVariantId)) {
+                          markers.push({
+                            ts: 1797943740000,
+                            badge: 'AYAR DƏYİŞİKLİYİ',
+                            label: '22.12, 16:49 · Audit düzəlişi (65db779)',
+                          });
+                        }
+                        markers.sort((a, b) => b.ts - a.ts);
+                        let mIdx = 0;
+                        const rows: React.ReactNode[] = [];
+                        for (const t of closedTrades) {
+                          const tradeTs = t.closed_at ?? t.opened_at;
+                          while (mIdx < markers.length && markers[mIdx].ts >= tradeTs) {
+                            const mk = markers[mIdx++];
+                            rows.push(
+                              <tr key={`slug-marker-${mk.ts}-${mk.badge}`} className="bg-[#2962ff]/10 border-y border-[#2962ff]/30">
+                                <td colSpan={11} className="py-1.5 px-2 text-[10px]">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center space-x-2">
+                                      <span className="px-1.5 py-0.5 rounded bg-[#2962ff]/25 text-[#60a5fa] font-bold border border-[#2962ff]/40">
+                                        {mk.badge}
+                                      </span>
+                                      <span className="text-[#e6edf3] font-semibold">{mk.label}</span>
+                                    </div>
+                                    <span className="text-[#60a5fa] font-semibold">
+                                      ▲ Yuxarıdakılar yeni qaydalarla açılıb
+                                    </span>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          }
+                          const net = t.realized_pnl_usd - t.fees_usd;
+                          rows.push(
+                            <tr key={t.id} className="border-b border-[#151d2c]/60 hover:bg-[#0e1420]/60">
+                              <td className="py-1.5 px-2 text-[#7d8590]">{formatTimeFull(t.closed_at ?? t.opened_at)}</td>
+                              <td className="py-1.5 px-2 font-semibold text-[#e6edf3]">{t.symbol}</td>
+                              <td className={`py-1.5 px-2 font-semibold ${t.side === 'BUY' ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>{t.side}</td>
+                              <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.entry_price}</td>
+                              <td className="py-1.5 px-2 text-right text-[#e6edf3]">{t.exit_price ?? '—'}</td>
+                              <td className="py-1.5 px-2 text-right text-[#7d8590]">{t.score}</td>
+                              <td className={`py-1.5 px-2 text-right ${t.realized_pnl_usd >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                                {formatUsd(t.realized_pnl_usd, true)}
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-[#f0b90b]">-{formatUsd(t.fees_usd)}</td>
+                              <td className={`py-1.5 px-2 text-right font-semibold ${net >= 0 ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                                {formatUsd(net, true)}
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <span className="px-1.5 py-0.5 rounded bg-[#151d2c] text-[#e6edf3] text-[10px]">
+                                  {t.exit_reason ?? t.status}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setReplayTrade(toChartTrade(t))}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#2962ff]/40 bg-[#2962ff]/10 text-[#58a6ff] hover:bg-[#2962ff]/20"
+                                >
+                                  <CandlestickChart className="w-3 h-3" />
+                                  <span>Bax</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return rows;
+                      })()
                     )}
                   </tbody>
                 </table>

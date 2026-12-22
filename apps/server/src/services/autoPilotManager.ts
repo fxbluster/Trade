@@ -2755,7 +2755,7 @@ export class AutoPilotManager {
         trade.side === 'BUY'
           ? Math.max(0, trade.entry_price - worstPrice)
           : Math.max(0, worstPrice - trade.entry_price);
-      const staleBePct = this.config.staleRecoveryBePct ?? 0.0012;
+      const staleBePct = this.config.staleRecoveryBePct ?? 0.0045;
       const feeSafeBePrice =
         trade.side === 'BUY' ? trade.entry_price * (1 + staleBePct) : trade.entry_price * (1 - staleBePct);
       const recoveredToFeeSafeBe =

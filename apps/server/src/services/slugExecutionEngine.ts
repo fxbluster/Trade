@@ -845,7 +845,7 @@ export class SlugExecutionEngine {
       const maxAdverseDist = isLong
         ? Math.max(0, trade.entry_price - trade.worst_price)
         : Math.max(0, trade.worst_price - trade.entry_price);
-      const staleBePct = state.config.staleRecoveryBePct ?? 0.0012;
+      const staleBePct = state.config.staleRecoveryBePct ?? 0.0045;
       const feeSafeBePrice = isLong
         ? trade.entry_price * (1 + staleBePct)
         : trade.entry_price * (1 - staleBePct);

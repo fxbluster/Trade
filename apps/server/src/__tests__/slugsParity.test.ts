@@ -1057,12 +1057,12 @@ describe('HTTP /api/slugs/* validation & epoch behavior', () => {
     let clock = 100_000;
     const slugs = new SlugsService(db, { nowMs: () => clock });
 
-    // 1. Full preset hydration: Yol 3.1 has counterImpulseGuardPct = 0.012; Yol 3.2 preserves undefined pillarWeights + XRPUSDT min score
+    // 1. Full preset hydration: Yol 3.1 keeps counterImpulseGuardPct = 0.012; Yol 3.2 uses tuned LIQ/SMC/CVD weights + XRPUSDT >= 78
     const y31 = slugs.getSlugConfig('v28_sweep_reclaim')!;
     expect(y31.counterImpulseGuardPct).toBe(0.012);
     const y32 = slugs.getSlugConfig('v28_fast_be_xrp')!;
-    expect(y32.pillarWeights).toBeUndefined();
-    expect(y32.symbolMinScores?.XRPUSDT).toBe(76);
+    expect(y32.pillarWeights).toEqual({ LIQ_CLUSTERS: 45, NATIVE_SMC: 35, CVD_ABSORPTION: 20 });
+    expect(y32.symbolMinScores?.XRPUSDT).toBe(78);
 
     // 2. Concurrent multi-symbol ticks (BTCUSDT WAIT + SOLUSDT STRONG_SELL) do not drop SOLUSDT
     const btcSnap = {

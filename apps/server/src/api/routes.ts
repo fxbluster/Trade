@@ -1538,7 +1538,33 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     if (!ctx.regimeChampionManager) {
       return sendJson(res, 503, { error: 'RegimeChampionManager not initialized' });
     }
-    sendJson(res, 200, ctx.regimeChampionManager.getStatus());
+    const status = ctx.regimeChampionManager.getStatus();
+    if (ctx.slugsService) {
+      const slugsService = ctx.slugsService;
+      const syncedRegimes = status.regimes.map((r) => {
+        const canliId = slugsService.getCanliVariantId(r.regimeId);
+        const rows = slugsService.getLeaderboardStats(r.regimeId);
+        const row =
+          rows.find((s) => s.variantId === canliId) ??
+          rows.find((s) => s.isLive) ??
+          rows[0];
+        if (!row) return r;
+        const initialized =
+          r.initialized || row.trades > 0 || (row.openCount ?? 0) > 0;
+        return {
+          ...r,
+          initialized,
+          championVariantId: row.variantId,
+          championName: row.name,
+          trades: row.trades,
+          profitFactor: row.profitFactor,
+          maxDrawdownUsd: row.maxDrawdownUsd,
+          netPnlUsd: row.netPnlUsd,
+        };
+      });
+      return sendJson(res, 200, { ...status, regimes: syncedRegimes });
+    }
+    sendJson(res, 200, status);
   });
 
   // 36c. POST /api/regime/override — Manually switch and/or pin/unpin active Yol (409 if not flat)

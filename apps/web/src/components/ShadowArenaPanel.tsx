@@ -859,6 +859,13 @@ export const ShadowArenaPanel: React.FC = () => {
                             label: '23.12, 02:18 · staleRecoveryBePct 0.45% (cc0968d)',
                           });
                         }
+                        if (selectedVariantId === 'v28_micro_pure') {
+                          markers.push({
+                            ts: Date.parse('2026-12-23T16:33:00Z'),
+                            badge: 'AYAR DƏYİŞİKLİYİ',
+                            label: '23.12, 20:33 · Balanced Triad (>=76)',
+                          });
+                        }
                         markers.sort((a, b) => b.ts - a.ts);
                         let mIdx = 0;
                         const rows: React.ReactNode[] = [];

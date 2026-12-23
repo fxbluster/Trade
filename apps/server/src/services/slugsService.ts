@@ -306,6 +306,12 @@ export class SlugsService {
     }
   }
 
+  public syncTwinCooldown(untilMs: number): void {
+    if (this.twinState && Number.isFinite(untilMs) && untilMs > 0) {
+      this.twinState.cooldownUntil = untilMs;
+    }
+  }
+
   public resetAll(): number {
     const now = this.nowFn();
     const accountSize = this.getAccountSizeUsdFn();

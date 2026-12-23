@@ -736,6 +736,8 @@ export async function bootstrapServer(): Promise<{
     onDiscardTwin: () => slugsService.discardTwin(),
     onAnchorTwinBalance: (bal) => slugsService.anchorTwinBalance(bal),
     onRecordCheckpoint: (ts) => marketRecorder.recordStartupCheckpoint(ts),
+    getLiveCooldownUntil: () => autoPilotManager.getCooldownUntil(),
+    onSyncTwinCooldown: (untilMs) => slugsService.syncTwinCooldown(untilMs),
   });
 
   projectLiveTradeToSlugs = (trade) => {

@@ -11,6 +11,8 @@ export interface ParityRadarOptions {
   onDiscardTwin?: () => void;
   onAnchorTwinBalance?: (balanceUsd: number) => void;
   onRecordCheckpoint?: (nowMs: number) => void;
+  getLiveCooldownUntil?: () => number;
+  onSyncTwinCooldown?: (untilMs: number) => void;
   settlementGraceMs?: number;
   pnlDriftThresholdUsd?: number;
   nowMs?: () => number;
@@ -28,6 +30,8 @@ export class ParityRadarService {
   private readonly onDiscardTwin?: () => void;
   private readonly onAnchorTwinBalance?: (balanceUsd: number) => void;
   private readonly onRecordCheckpoint?: (nowMs: number) => void;
+  private readonly getLiveCooldownUntil?: () => number;
+  private readonly onSyncTwinCooldown?: (untilMs: number) => void;
   private readonly settlementGraceMs: number;
   private readonly pnlDriftThresholdUsd: number;
   private readonly nowFn: () => number;
@@ -41,6 +45,8 @@ export class ParityRadarService {
     this.onDiscardTwin = opts.onDiscardTwin;
     this.onAnchorTwinBalance = opts.onAnchorTwinBalance;
     this.onRecordCheckpoint = opts.onRecordCheckpoint;
+    this.getLiveCooldownUntil = opts.getLiveCooldownUntil;
+    this.onSyncTwinCooldown = opts.onSyncTwinCooldown;
     this.settlementGraceMs = opts.settlementGraceMs ?? 15_000;
     this.pnlDriftThresholdUsd = opts.pnlDriftThresholdUsd ?? 15.0;
     this.nowFn = opts.nowMs ?? (() => Date.now());
@@ -102,6 +108,10 @@ export class ParityRadarService {
   public onPromotionOrYolSwitch(): void {
     const now = this.nowFn();
     this.onDiscardTwin?.();
+    const liveCooldownUntil = this.getLiveCooldownUntil?.() ?? 0;
+    if (liveCooldownUntil > now) {
+      this.onSyncTwinCooldown?.(liveCooldownUntil);
+    }
     this.onAnchorTwinBalance?.(this.getLiveSizingBasisUsd());
     this.onRecordCheckpoint?.(now);
     this.status = {
@@ -130,6 +140,10 @@ export class ParityRadarService {
 
     const now = this.nowFn();
     this.onDiscardTwin?.();
+    const liveCooldownUntil = this.getLiveCooldownUntil?.() ?? 0;
+    if (liveCooldownUntil > now) {
+      this.onSyncTwinCooldown?.(liveCooldownUntil);
+    }
     this.onAnchorTwinBalance?.(this.getLiveSizingBasisUsd());
     this.onRecordCheckpoint?.(now);
     this.status = {

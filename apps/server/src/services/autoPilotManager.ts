@@ -568,6 +568,11 @@ export class AutoPilotManager {
     return this.cooldownUntil > Date.now();
   }
 
+  public getCooldownUntil(): number {
+    this.evaluateCooldownExpiry();
+    return this.cooldownUntil;
+  }
+
   public resetCooldown(): void {
     this.cooldownUntil = 0;
     this.consecutiveLosses = 0;

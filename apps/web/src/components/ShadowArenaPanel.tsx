@@ -866,6 +866,13 @@ export const ShadowArenaPanel: React.FC = () => {
                             label: '23.12, 20:33 · Balanced Triad (>=76)',
                           });
                         }
+                        if (selectedVariantId.startsWith('v29_panic_4_')) {
+                          markers.push({
+                            ts: Date.parse('2026-12-23T21:22:00Z'),
+                            badge: 'AYAR DƏYİŞİKLİYİ',
+                            label: '24.12, 01:22 · Yol 4 Panic düzəlişi (staleBe 0.45%, R:R 1.5:1, BE 1.8x)',
+                          });
+                        }
                         markers.sort((a, b) => b.ts - a.ts);
                         let mIdx = 0;
                         const rows: React.ReactNode[] = [];

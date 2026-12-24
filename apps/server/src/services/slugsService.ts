@@ -301,6 +301,7 @@ export class SlugsService {
 
   public discardTwin(): void {
     this.twinBroker.forceDiscardAll();
+    this.slugsRepo.clearOpenTwinTrades();
     if (this.twinState) {
       resetSlugRuntimeCounters(this.twinState, this.nowFn());
     }

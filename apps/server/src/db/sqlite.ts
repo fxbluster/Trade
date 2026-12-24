@@ -3348,6 +3348,14 @@ export class SlugsRepo {
     this.db.exec('DELETE FROM slug_trades;');
   }
 
+  public clearOpenTwinTrades(): void {
+    this.db
+      .prepare(
+        "DELETE FROM slug_trades WHERE execution_mode = 'TWIN' AND status IN ('OPEN', 'PARTIALLY_CLOSED')"
+      )
+      .run();
+  }
+
   public bumpSlugEpoch(
     variantId: string,
     patch: {

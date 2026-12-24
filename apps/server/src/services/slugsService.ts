@@ -396,7 +396,8 @@ export class SlugsService {
     depth: PaperDepthSnapshot | null,
     snapshot: ConfluenceSnapshot | null,
     nowMs: number,
-    extra?: SlugsTickExtra
+    extra?: SlugsTickExtra,
+    allowNewEntries: boolean = true
   ): Promise<void> {
     vb.onMarketTick(symbol, markPrice, bbo, depth, nowMs);
 
@@ -453,6 +454,7 @@ export class SlugsService {
       return;
     }
 
+    if (!allowNewEntries) return;
     if (st.pendingChase) return;
     if (!snapshot || st.openTrades.size >= (st.config.maxConcurrentPositions ?? 2)) return;
     if (Array.from(st.openTrades.values()).some((t) => t.symbol === symbol)) return;
@@ -658,15 +660,16 @@ export class SlugsService {
     const tasks: Promise<void>[] = [];
 
     for (const st of this.states.values()) {
-      if (st.config.regimeId !== this.activeRegime) continue;
-      if (st.config.variantId === canliId) continue;
+      const isActiveRegime = st.config.regimeId === this.activeRegime;
+      if (!isActiveRegime && st.openTrades.size === 0 && !st.pendingChase) continue;
+      if (isActiveRegime && st.config.variantId === canliId) continue;
 
       const vb = this.virtualBrokers.get(st.config.variantId);
       if (!vb) continue;
       const key = `VIRTUAL:${st.config.variantId}`;
       tasks.push(
         this.enqueueInstanceTick(key, () =>
-          this.tickSlugInstance(st, vb, 'VIRTUAL', symbol, markPrice, atr, bbo, depth, snapshot, nowMs, extra)
+          this.tickSlugInstance(st, vb, 'VIRTUAL', symbol, markPrice, atr, bbo, depth, snapshot, nowMs, extra, isActiveRegime)
         )
       );
     }

@@ -1647,8 +1647,12 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     const query = (req.query || {}) as { regimeId?: string };
     const activeYol = ctx.regimeChampionManager?.getStatus().activeYol ?? 'YOL_3_CHOP';
     const trimmedRegime = query.regimeId?.trim();
-    const regimeId: YolRegimeId =
-      trimmedRegime && isValidYolRegimeId(trimmedRegime) ? trimmedRegime : activeYol;
+    if (trimmedRegime && !isValidYolRegimeId(trimmedRegime)) {
+      return sendJson(res, 400, {
+        error: 'Invalid regimeId parameter. Expected one of YOL_1_BULL, YOL_2_BEAR, YOL_3_CHOP, YOL_4_PANIC',
+      });
+    }
+    const regimeId: YolRegimeId = trimmedRegime ? (trimmedRegime as YolRegimeId) : activeYol;
     const canliVariantId = ctx.slugsService.getCanliVariantId(regimeId);
     const parityRadar = ctx.parityRadarService?.getStatus() ?? {
       clean: true,

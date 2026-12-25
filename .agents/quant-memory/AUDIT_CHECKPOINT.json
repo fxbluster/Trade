@@ -1,8 +1,8 @@
 {
-  "lastAuditedVersion": "v2.8",
-  "lastAuditedTs": 1797324888615,
-  "lastAuditedIso": "2026-12-15T12:54:48.615Z",
-  "lastAuditedTradeId": "d22be18f1fe190c3",
-  "baselineNote": "v2.8 live audit (14h since 02:56 clean-slate, YOL_3_CHOP -> Pending YOL_2_BEAR 2/3): 5 closed trades, 2W/3L (40.0% WR), PF 0.27, Gross -$24.71, Fees -$5.73, Net -$30.44 (SOLUSDT 0W/3L -$41.93; XRPUSDT 2W/0L +$11.49). 661 SOLUSDT FAILED entries (Bybit 10001 Qty invalid). Shadow leaders: Wing 8 Pure CVD+Funding (6 tr, 5W/1L, 83.3% WR, PF 5.66, +$34.71), Wing 2 Fast BE+XRP Strict (9 tr, 6W/3L, 66.7% WR, PF 1.82, +$26.30).",
-  "updatedAt": "2026-12-15T12:55:00.000Z"
+  "lastAuditedVersion": "v2.9-yol1",
+  "lastAuditedTs": 1798198286045,
+  "lastAuditedIso": "2026-12-25T12:54:03.000Z",
+  "lastAuditedTradeId": "live_a52d1124d99bdd96",
+  "baselineNote": "YOL_1_BULL 24h post clean-slate audit (2026-12-24 17:14 -> 2026-12-25 16:54 Baku, commit 11f0a37): Live 8 closed trades 3W/5L (37.5% WR), PF 0.53, Gross -$36.35, Fees -$8.92 (24.5%), Net -$45.27, MaxDD -$58.49. ParityRadar FROZEN ($62.92 drift, XRPUSDT BUY vs SELL). All 10 Yol 1 variants negative (84 trades): BUY 18tr (+$31.40, 66.7% WR) vs SELL 66tr (-$455.53, 40.9% WR, 78.6% counter-trend!). XRPUSDT 24tr (6W/18L, 25% WR, -$259.45 = 61.2% of loss). Realized R:R 0.57:1 (+$11.41 avg win vs -$20.02 avg SL, 0 TP hits). Live champion v29_bull_1_1 ranked 10/10 (-$86.85, PF 0.28). 1s Recorder at 98.1% (102.8/104.9MB).",
+  "updatedAt": "2026-12-25T13:00:00.000Z"
 }

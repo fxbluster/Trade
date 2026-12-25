@@ -448,6 +448,10 @@ export class SlugsService {
           isMaker: chaseRes.isMaker ?? true,
           clusters: extra?.clusters ?? prevChase.clusters,
           useClusterTp1: Boolean(snapshot?.macroRegime),
+          pillarsJson: snapshot?.pillars ? JSON.stringify(snapshot.pillars) : null,
+          factorTelemetryJson: snapshot?.telemetryEvent?.activeFactors
+            ? JSON.stringify(snapshot.telemetryEvent.activeFactors)
+            : null,
           nowMs,
         });
       }
@@ -532,6 +536,10 @@ export class SlugsService {
           isMaker: true,
           clusters: extra?.clusters,
           useClusterTp1,
+          pillarsJson: snapshot?.pillars ? JSON.stringify(snapshot.pillars) : null,
+          factorTelemetryJson: snapshot?.telemetryEvent?.activeFactors
+            ? JSON.stringify(snapshot.telemetryEvent.activeFactors)
+            : null,
           nowMs,
         });
       } else if (ord.status === 'NEW') {
@@ -576,6 +584,8 @@ export class SlugsService {
       isMaker: boolean;
       clusters?: Array<{ side: 'LONG_LIQ' | 'SHORT_LIQ'; price: number }>;
       useClusterTp1?: boolean;
+      pillarsJson?: string | null;
+      factorTelemetryJson?: string | null;
       nowMs: number;
     }
   ): Promise<void> {
@@ -626,6 +636,8 @@ export class SlugsService {
       fees_usd: feeUsd,
       exit_reason: null,
       score: fill.score,
+      pillars_json: fill.pillarsJson ?? null,
+      factor_telemetry_json: fill.factorTelemetryJson ?? null,
       opened_at: fill.nowMs,
       closed_at: null,
       configEpoch: st.configEpoch,

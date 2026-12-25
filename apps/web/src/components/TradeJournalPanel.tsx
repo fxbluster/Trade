@@ -15,6 +15,12 @@ interface StrategyMilestone {
 
 const STRATEGY_MILESTONES: StrategyMilestone[] = [
   {
+    version: 'v2.9',
+    timestampMs: Date.parse('2026-12-25T13:15:00Z'),
+    timeLabel: '17:15',
+    summary: 'Yol 1 Audit Düzəlişi + Paritet Telemetriyası: macroCounterTrendMinScore (84–86), XRPUSDT filtri, MACRO/MOMENTUM_RVOL/SMC çəkiləri, BE 1.8x, TWIN pillars_json/factor_telemetry_json yazılması',
+  },
+  {
     version: 'v2.8',
     timestampMs: Date.parse('2026-12-14T22:36:00Z'),
     timeLabel: '02:36',

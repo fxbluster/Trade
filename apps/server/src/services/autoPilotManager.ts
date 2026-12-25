@@ -1169,6 +1169,7 @@ export class AutoPilotManager {
         symbolMinScores: this.config.symbolMinScores ? { ...this.config.symbolMinScores } : undefined,
         minDirectionalVotes: this.config.minDirectionalVotes,
         counterMomentumSellMinScore: this.config.counterMomentumSellMinScore,
+        macroCounterTrendMinScore: this.config.macroCounterTrendMinScore,
         maxConcurrentPositions: this.config.maxConcurrentPositions ?? this.maxConcurrentPositions,
         requireProtectedForSlot2: this.config.requireProtectedForSlot2 ?? true,
         slot2MinScore: this.config.slot2MinScore,

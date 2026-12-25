@@ -459,6 +459,17 @@ export class SlugExecutionEngine {
       }
     }
 
+    if (state.config.macroCounterTrendMinScore !== undefined) {
+      const pillars = snapshot.pillars ?? [];
+      const macroPillar = pillars.find((p) => p.id === 'MACRO_REGIME');
+      const isCounterMacro =
+        (side === 'SELL' && macroPillar?.bias === 'BULLISH') ||
+        (side === 'BUY' && macroPillar?.bias === 'BEARISH');
+      if (isCounterMacro && score < state.config.macroCounterTrendMinScore) {
+        return deny('MACRO_COUNTER_TREND_BLOCKED', score, side);
+      }
+    }
+
     const baseThreshold = state.config.consensusThreshold;
     const threshold =
       activeCount === 1

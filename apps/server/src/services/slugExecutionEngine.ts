@@ -412,7 +412,15 @@ export class SlugExecutionEngine {
       for (const p of snapshot.pillars) {
         const w = state.config.pillarWeights[p.id] ?? 0;
         if (w > 0) {
-          wSum += p.score * w;
+          const isOpposite =
+            (side === 'BUY' && p.bias === 'BEARISH') ||
+            (side === 'SELL' && p.bias === 'BULLISH');
+          const effectivePillarScore = isOpposite
+            ? 0
+            : p.bias === 'NEUTRAL'
+            ? Math.min(p.score, 50)
+            : p.score;
+          wSum += effectivePillarScore * w;
           totalW += w;
         }
       }

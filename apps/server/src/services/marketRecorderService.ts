@@ -27,6 +27,7 @@ export interface RecorderContextSnapshot {
   eventBlackout?: boolean;
   sentimentScore?: number | null;
   sentimentBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | null;
+  compositeScore?: number | null;
   economicEvents?: RecordedEconomicEvent[];
 }
 
@@ -96,6 +97,7 @@ export interface RecordedMarketSliceLine {
   eb?: boolean;
   sent?: number;
   sb?: 'B' | 'S' | 'N';
+  sc?: number;
 }
 
 interface ActiveBucket {
@@ -520,15 +522,22 @@ export class MarketRecorderService {
       if (typeof snap.fundingRate === 'number' && Number.isFinite(snap.fundingRate)) {
         lineObj.f = snap.fundingRate;
       }
+      const isNearSignal =
+        typeof snap.compositeScore === 'number' &&
+        Number.isFinite(snap.compositeScore) &&
+        snap.compositeScore >= 65;
+      if (isNearSignal) {
+        lineObj.sc = Number(snap.compositeScore!.toFixed(1));
+      }
       if (Array.isArray(snap.bids) && snap.bids.length > 0) {
         lineObj.bb = snap.bids[0]![0];
-        if (bucket.sliceTs % this.depthIntervalMs === 0) {
+        if (bucket.sliceTs % this.depthIntervalMs === 0 || isNearSignal) {
           lineObj.bids = snap.bids.slice(0, this.depthLevels);
         }
       }
       if (Array.isArray(snap.asks) && snap.asks.length > 0) {
         lineObj.ba = snap.asks[0]![0];
-        if (bucket.sliceTs % this.depthIntervalMs === 0) {
+        if (bucket.sliceTs % this.depthIntervalMs === 0 || isNearSignal) {
           lineObj.asks = snap.asks.slice(0, this.depthLevels);
         }
       }

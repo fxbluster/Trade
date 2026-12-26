@@ -1071,12 +1071,12 @@ export function registerRoutes(app: PolkaInstance, ctx: AppContext): PolkaInstan
     }
     const query = (req.query || {}) as Record<string, string>;
     const sinceMs = query.sinceMs ? Number(query.sinceMs) : undefined;
-    const limit = query.limit ? Number(query.limit) : 200;
+    const limit = query.limit ? Number(query.limit) : 2000;
     const rawEvents = ctx.gateBlocksRepo.listSince({
       sinceMs: Number.isFinite(sinceMs) ? sinceMs : undefined,
       source: query.source?.trim() || undefined,
       symbol: query.symbol?.trim() || undefined,
-      limit: Number.isFinite(limit) ? Math.min(1000, Math.max(1, limit)) : 200,
+      limit: Number.isFinite(limit) ? Math.min(5000, Math.max(1, limit)) : 2000,
     });
     const events = rawEvents.map((e) => ({ ...e, reason: e.gate_reason }));
     sendJson(res, 200, { events });

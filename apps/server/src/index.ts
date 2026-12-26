@@ -513,6 +513,7 @@ export async function bootstrapServer(): Promise<{
         sentimentScore: sentEval.score,
         sentimentBias:
           sentEval.bias === 'BULLISH' || sentEval.bias === 'BEARISH' ? sentEval.bias : 'NEUTRAL',
+        compositeScore: qCtx?.confluenceEngine.getSnapshot(sym)?.compositeScore ?? null,
         economicEvents: economicEventGuard.getUpcomingEvents(168, nowRecMs - 24 * 3600_000),
       };
     },
